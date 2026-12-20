@@ -1,0 +1,8 @@
+{
+  "export": "/srv/example/history",
+  "store": "/srv/example/collectors",
+  "ais": "/srv/example/ais",
+  "choices": "/srv/example/viewer/choices.json",
+  "lock": "/srv/example/writer.lock",
+  "fints": {}
+}

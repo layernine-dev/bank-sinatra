@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Konten · Bank Sinatra</title>
+<link rel="icon" href="/logo.svg" type="image/svg+xml">
+<meta name="color-scheme" content="light dark">
+<script src="/bank-cache.js"></script>
+<script src="/theme.js"></script>
+<link rel="stylesheet" href="/daisy.css">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/filters.css">
+<link rel="stylesheet" href="/categories.css">
+<link rel="stylesheet" href="/views.css">
+<script defer src="/filters.js"></script>
+<script defer src="/rule_import.js"></script>
+<script defer src="/categories.js"></script>
+<script defer src="/views.js"></script>
+<script defer src="/transactions.js"></script>
+<script defer src="/app.js"></script>
+<header>
+  <div class="brand"><img src="/logo.svg" width="30" height="30" alt=""><strong>Bank Sinatra</strong></div>
+  <div class="modes bs-join" role="group" aria-label="Ansicht">
+    <button class="bs-join-item bs-btn bs-btn-sm" id="transactions">Umsätze</button>
+    <button class="bs-join-item bs-btn bs-btn-sm" id="trend">Verlauf</button>
+    <button class="bs-join-item bs-btn bs-btn-sm" id="breakdown">Auswertung</button>
+  </div>
+  <label class="bs-input bs-input-sm search">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6"/></svg>
+    <input type="search" id="search" placeholder="Suchen" aria-label="Umsätze durchsuchen">
+  </label>
+  <button id="keys">Hilfe</button>
+  <button id="settings" title="Einstellungen" aria-label="Einstellungen">
+    <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+  </button>
+  <div hidden id="themeHolder"><select id="theme" aria-label="Erscheinungsbild">
+    <option value="auto">System</option><option value="light">Hell</option><option value="dark">Dunkel</option>
+  </select></div>
+</header>
+<main inert>
+<aside>
+  <nav id="accounts" aria-label="Konten"></nav>
+  <div class="tools"><button id="holdings" hidden>Depots</button><button id="rules">Regeln</button><button id="bankRefresh" hidden>Bankabruf …</button></div>
+  <details id="tree" open><summary>Kategorien</summary><nav id="categories" aria-label="Kategorien"></nav></details>
+</aside>
+<section>
+  <div id="summary">
+    <div class="line"><h1 id="title">Umsätze</h1><strong id="balance"></strong></div>
+    <div class="line"><span id="caption"></span><span id="available"></span></div>
+    <div id="chart"></div>
+  </div>
+  <div id="portfolio" hidden></div>
+  <div class="toolbar">
+    <div class="line">
+      <div class="filters" role="group" aria-label="Buchungsfilter">
+        <button data-filter="all">Alle</button><button data-filter="unread">Ungelesen</button><button data-filter="read">Gelesen</button>
+        <button data-filter="open">Ohne Kategorie</button><button data-filter="pending">Vorgemerkt</button><button data-filter="pairs">Umbuchungen</button>
+      </div>
+      <select id="quickFilter" aria-label="Buchungsfilter"></select>
+      <button id="columns">Spalten</button>
+      <button id="resetFilters" title="Filter und Suche zurücksetzen">Zurücksetzen</button>
+    </div>
+    <div class="line">
+      <select id="year" aria-label="Buchungsjahr"></select>
+      <div id="advancedFilters"></div>
+      <button id="clear" hidden></button>
+    </div>
+  </div>
+  <div id="list" tabindex="0" role="grid" aria-label="Umsatzliste" aria-multiselectable="true">
+    <table role="presentation"><thead id="head" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
+  </div>
+  <div class="line footer"><span id="info" role="status">Konten werden geladen …</span></div>
+  <div id="inspector" hidden></div>
+</section>
+</main>
+<dialog id="popup" aria-labelledby="heading">
+  <div class="line"><h2 id="heading"></h2><form method="dialog"><button>Schließen</button></form></div>
+  <div id="content"></div>
+</dialog>
+</html>

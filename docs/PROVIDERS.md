@@ -1,0 +1,268 @@
+# Read-only providers
+
+Use a private installation directory outside the source checkout. Copy the required modules
+there and add a trusted, operator-owned `banking_site.py` next to `provider_settings.py`.
+This optional Python module overrides the documented defaults in `provider_settings.py`.
+Keep secrets in separate files readable only by the collector. Never install a site module
+from an account export. Directly executed adapters also support `BANK_LIB` pointing to the
+trusted installation. Use Python 3.11 or later. Run each collector with the minimum local
+permissions for its private state. Keep the web service separate from bank credentials.
+
+In the private site module set the exact unique account names for enabled
+collectors only. HALL, MILES, AMEX, AMAZON, ADVANZIA, SUTOR and RAISIN select
+accounts from the export. TR_ACCOUNT and TR_CASH select the two brokerage
+accounts. Set VR_NAME to the institution label used for statement filenames.
+Account selectors are unset in the distribution.
+
+* Enable Banking AIS requires OpenSSL, an active read-only application, a registered
+  callback URL ending in `/callback`, and `application-id` plus `private.key` under
+  `AIS_CONFIG`. Configure `BANKS` as a mapping from German bank names to their PSU type
+  (`personal` or `business`). Create private `STORE` and the parent of `PAYPAL_WINDOW`;
+  only the latter window may be shared with the ledger. Run `python3 enable_banking.py serve`
+  behind a private TLS proxy to loopback port 18444. Use `authorize BANK` only with the
+  owner present. Treat the result as a secret. Schedule `fetch` for existing sessions.
+  For optional renewal reminders set `PUBLIC_URL`, `NOTIFY` (argument list reading a
+  message from stdin) and the reminder process's private `STATE_DIRECTORY`.
+* FinTS uses fints-backup. Set `TOOL` to its CLI, `LOGIN` to the FinTS environment
+  file and `FINTS_PYTHON` to the Python interpreter in that installation if it
+  differs from the writer's interpreter. For Miles also set `MILES_ENABLED = True`,
+  `MILES_LOGIN` (JSON with FINTS_USER_ID, FINTS_PIN and medium) and `MILES_COMMAND`
+  (Python in the fints-backup environment running miles_card.py). Configure the writer
+  before running `python3 fints_sync.py`. Initialize each login with the owner present
+  using `--tan` for accounts or `--miles --tan` for the card in a private terminal.
+  Never schedule these commands or the owner batch commands below.
+  The Miles card reader supplies bookings and balance only. For independent
+  PDFs, add a Miles & More command running portals.py miles in the owner-started
+  statement batch. It requires the same bank login, BestSign and the Ardia browser.
+  It selects statements by masked card suffix and date, then signs out.
+* Schedule `amazon.py --transactions` only with a dedicated browser profile. It
+  opens the transaction view and skips a redirect to login without entering
+  credentials, requesting approval, opening documents or updating the export.
+  The collector closes its own tab and leaves the profile session intact.
+  Register `amazon.py` without arguments in `COMMANDS` for statements. Only the
+  batch sets `BANK_OWNER_STARTED=1` after consuming a fresh owner request.
+  Never set that flag in the service environment. An interrupted or unexpected
+  portal flow leaves the pause marker for the next successful owner batch.
+* For statement collection set `COMMANDS` to a map of bank names to argument lists.
+  Each command must write dated PDF files to the working directory `PRIVATE`.
+  Set `STATEMENT_MIN_PDFS` by command label in the private site module. The
+  default is one. Set two for Trade Republic. Set zero only for data-only
+  collectors such as Raisin or incremental readers such as `vr_statements.py`
+  that can legitimately finish without files. These commands must exit nonzero
+  on incomplete reads. A successful exit below the minimum leaves the bank
+  pending for an explicit retry. `CARD_STATEMENT_FILES` maps each card's exact
+  export account name to a filename regular expression with `{date}` or
+  `{month}` placeholders. It defaults to empty, so no archived PDF is compared.
+  A file must match exactly one card; set it only in the private site module.
+  The portal collectors need Ardia and their own browser profile, private
+  `CARDS` JSON and a writable download directory. Use
+  `python3 statement_batch.py prepare` to stage the current month or add newly configured
+  providers to a completed month. Use `remind` to send a private start link. The callback
+  service and collector share the batch state and request paths. Have a path watcher
+  invoke `collect` on creation of `STORE/statements.request`. Never schedule collection
+  directly. Run publication as the owner of `INBOX`, with read access to `ARCHIVE`.
+  Optional `PUBLISH` is the privilege-dropping command including the batch script itself.
+  Preserve its stdout receipt (`delivered` or `duplicate`). Only newly delivered
+  files increment `counts`. State `outcomes` distinguishes `no_new` (including
+  verified duplicates), `missing`, `staged`, `delivered`, `paused` and `failed`.
+  Outstanding delivery receipts survive retries. `SYNC` may queue archive
+  ingestion. Completion confirms the configured collection and handoff only.
+  It cannot establish that an issuer offered every document or that a queued
+  archive sync finished.
+
+## Interactive readers and Amex setup
+
+Register `vr_statements.py` without arguments under the fints-backup interpreter.
+For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
+`schwaebisch`, `sutor`, `advanzia` or `raisin`. These commands belong in
+`COMMANDS` only. They require the confirmed batch's `BANK_OWNER_STARTED=1`.
+
+Install `amex.py` and `amex_reader.py` together. Set `AMEX_COMMAND` to run
+`amex.py` without arguments in the confirmed batch. Give the wrapper access to
+`amex_user` and `amex_password` in the private `CARDS` JSON. Use `BOT` to run
+the internal reader as the owner of the dedicated Ardia `PROFILE`. The wrapper
+checks the start before switching users and passes an explicit mode and private
+stdin payload. Never invoke or schedule the internal reader directly.
+
+* With the owner present, run `python3 /path/to/amex.py --setup` as the collector
+  from `PRIVATE` for the first collection or after a login pause. Never schedule
+  setup. It can sign in, register a trusted device and publish transactions.
+  The setup PDF stays in `PRIVATE` for delivery by the next confirmed batch.
+  Only a complete collection creates `amex-ready`
+  beside `STATE`. A login pause removes it. Never set it manually. Use batch
+  preparation to add the ready reader to a completed month.
+* Schedule only `amex.py --transactions` for unattended Amex reads. It passes
+  no credentials and uses only the signed-in profile. A login redirect skips
+  the refresh without restoring cookies, signing in or changing readiness.
+* The profile stays signed in. Successful reads also save Amex cookies in
+  `~/.local/share/banking-amex/session.json` (0600) under the **reader's** home.
+  An interactive run can restore these cookies before login. Protect the profile,
+  this directory and its temporary PDF downloads in `statements/` as private data.
+* Optional external processing applies only to interactive sign-in. Without
+  `openai_api_key` in `CARDS`, an image challenge pauses collection without
+  sending a screenshot to OpenAI. Configure that key only with explicit permission
+  to send the reCAPTCHA grid screenshot, task text and selection hints to OpenAI
+  for image analysis. `openai_model` optionally selects the model.
+
+## FinTS reads and approval
+
+For an offline check run the installed reader wrapper with `--status` as
+the collector, or `python3 fints_sync.py --status` with the same environment.
+It checks saved parameters, pauses, login file metadata, private source data
+and the matching publication. It cannot confirm live access. It never loads
+credentials, creates a client, changes markers or publishes data.
+
+The [FinTS 3.0 PIN/TAN specification](https://www.hbci-zka.de/dokumente/spezifikation_deutsch/fintsv3/FinTS_3.0_Security_Sicherheitsverfahren_PINTAN_2020-07-10_final_version.pdf)
+describes decoupled initialization in B.4.3.4 and orders in B.4.2.2.1.
+HKTAN version 7 process 4 accompanies HKIDN or a read such as HKCAZ or HKKKU.
+It contains no TAN. The bank may grant an exemption (3076) or send an approval
+request to the app **before** the reader sees 3955. Process S checks its status.
+0030 indicates an outstanding authorization. 9075 rejects weak authentication.
+An earlier exemption cannot predict the next decision. Neither `--no-tan`
+nor a dry run prevents the first request.
+
+* Schedule the reader without arguments under the same exclusive lock as
+  the owner batch (`STATE.parent / 'lock'`, also used as `BANK_REFRESH_LOCK`).
+  Before loading credentials it checks cached HIPINS separately for each
+  enabled source. Only explicitly TAN-free reads qualify for an automatic
+  attempt. The transport also checks nested segments, blocks every HKTAN
+  and rejects unknown commands. An approval response pauses the affected
+  source. Other enabled sources can still publish.
+* An explicit HKTAN requirement with a saved decoupled method allows the hourly
+  check to report a skip without contacting the bank. This requires a verified
+  direct read within 36 hours, including a complete account sync and matching
+  balances or a valid card window, and matching direct export timestamps.
+  The published years must cover the booked amounts by account, date and
+  currency, including repeated amounts. Company exports must match their
+  private source. Published balances must match in amount and currency unless
+  a newer import supplies the balance. Neither an import nor a file modification
+  can extend the direct read deadline. A skip alone never
+  calls the writer. Unknown policy, pauses, missing evidence, future timestamps
+  and stale data fail the check. Route failures with the service journal to
+  operations. For stale data, offer the existing confirmed FinTS start.
+* A real attempt sets `read-incomplete` beside its state until both collection
+  and publication are verified against that attempt's start time. An
+  interrupted or failed attempt therefore cannot be hidden by a previous
+  fresh window. Never clear this file manually.
+* When upgrading an existing owner socket installation, expose its
+  `BANK_REFRESH_DIR` to the reader wrapper. Older timers could overwrite
+  `last-run.json` with a local policy refusal before any account dialog.
+  Only that exact refusal with zero attempted accounts can use the completed
+  socket worker's account receipt. All configured balances, sync cursors and
+  booking files must fit the confirmed read interval and match the exports.
+  Age starts at the oldest direct balance in this case. A missing receipt
+  (including after a reboot with volatile state) or any other error fails
+  the check. A new read always requires its own successful sync report.
+  A recorded failed or interrupted card attempt also blocks a skip until
+  a newer verified card window is available.
+* Deploy the wrapper and reader together. Run the installed wrapper with
+  `--status` as the collector. Verify the policy and direct age for each
+  source. For a required HKTAN, check the next scheduled service journal
+  for a skip without bank contact and confirm the normal monitor result.
+  Verify that the direct timestamps are unchanged. Never start an owner
+  read, modify markers or send a manual success ping to verify deployment.
+* For sources requiring HKTAN, add **separate** data-only entries to the
+  owner-started statement batch. In `COMMANDS` give each a distinct visible
+  label for transactions, separate from the PDF commands. Define the two
+  commands in `FINTS_READERS` and expand that mapping into `COMMANDS`. Use the installed
+  `fints_sync.py --owner-started` for accounts and
+  `fints_sync.py --owner-started --miles` for the card. Set each label to
+  zero in `STATEMENT_MIN_PDFS`. The batch must consume a fresh single-use
+  request and set `BANK_OWNER_STARTED=1` for its children only. Never set it
+  in an unattended service. Preparing or viewing the batch cannot start a read.
+  The batch restores the selected decoupled method and configured card medium.
+  It permits process 4 only for login and the selected reader's commands, then
+  polls for app approval within the bank's limits. A failed step stays pending.
+  For independent, owner-confirmed reads of both sources, see the optional
+  [FinTS socket integration](API.md#optional-owner-started-fints-refresh).
+* After a successful owner read only that reader clears its pause. Never remove
+  a pause manually. Confirm the new fetch time, balances, booked window and
+  writer publication independently. A continued HKTAN requirement means
+  future refreshes still need an owner start. Provide regular start offers
+  and monitor actual source age. Do not count an offline check or a skipped
+  read as a successful refresh. A monthly batch alone cannot keep an hourly
+  feed current.
+
+The adapters use python-fints 5.0.1 internals and fints-backup's bootstrap
+and approval hooks in dedicated processes. Review these when upgrading.
+
+## Holdings
+
+Cash account access does not imply access to a securities account. Import only a complete
+snapshot from a verified custodian statement or export. Do not infer holdings from a
+rolling cash window, purchase confirmations, or dividend notices.
+
+Run `python3 positions.py import FILE --store DIR` as the owner of the private positions
+directory. FILE is a JSON object with a stable `account` label, an RFC 3339 `as_of`
+timestamp and a `positions` array. Each entry contains five strings, `isin`, `name`,
+`quantity`, `price` (per unit, in the stated currency) and `currency` (three uppercase
+letters). Use nonnegative decimals with a dot. Aggregate tax lots per ISIN first.
+An empty array explicitly records a verified empty account. No file means no coverage.
+Imports retain prior snapshots and reject conflicting values at the same instant.
+The latest snapshot per account is exposed independently from spending and cash balances.
+
+### Portfolio valuation history
+
+Keep one primary value per portfolio and calendar day in `BANK_VALUATIONS`.
+A verified `Depotauszug` takes precedence over same-day refreshes. Only the
+primary value feeds the SQLite index, charts and totals. On the same record,
+optional `alternatives` list other documented valuations in the same currency.
+Each has a `source` (`MoneyMoney`, `Kontenexport` or `Depotauszug`), a decimal
+string `value` and a three-letter `currency`. Include `quote_date` (YYYY-MM-DD)
+only when documented and no later than the valuation day. The writer keeps
+the latest original MoneyMoney balance per refresh day before provider
+overlays. Its private `at` timestamp prevents older imports from replacing it.
+The viewer omits this timestamp and hides amounts equal to the primary value.
+Never infer holdings from a valuation.
+
+## Trade Republic
+
+Configure TR_ACCOUNT as the unique portfolio account name and TR_LOGIN as an
+owner-only JSON file containing phone (German international format) and pin
+(strings). Register `portals.py tr` under Trade Republic only in the interactive
+batch. The English web portal requires app approval. The reader requests the
+current net worth statement and the default account statement period, checks
+cash, position count and total value in the German PDFs and publishes the
+securities snapshot alongside CHECKS as positions.json. Set BANK_HOLDINGS and
+the reconciliation option --holdings to that file. Set TR_CASH to the unique cash account name to publish both
+statement balances through the same writer. Use the same OS owner for the
+snapshot and writer. The available amount stays on its existing feed. No additional cash rows are created. Older holdings remain
+visible with their timestamp if a collection fails. Missing, empty or unsupported
+statement layouts require review.
+
+## Sutor
+
+The owner-started Sutor reader verifies the active contract's holdings, totals
+and zero separate cash before publishing either the balance or positions.
+Both use the same observation time. The positions file is written first next
+to CHECKS as sutor-positions.json. The two file replacements are independent.
+Include each portfolio file in BANK_HOLDINGS using the OS path separator and repeat
+--holdings for each file in the audit command. When a reference omits ISINs,
+the comparison requires unique exact fund names and matching quantities.
+Any supplied reference ISIN must also match. Quote dates belong to the
+individual positions. A statement from an earlier quarter only documents
+the holdings on its own date.
+
+## Adapter contract
+
+Run these commands from the assembled release. Each portal reader exposes
+a no-argument function registered in `portals.py`. The dispatcher checks the
+owner-started batch, serializes browser access and closes tabs it opened.
+The shared `portal_session.py` handles browser operations, prompts and publishing.
+Use the same command names in the private configuration after upgrades.
+
+| Command | Reader | Output |
+| --- | --- | --- |
+| `portals.py schwaebisch` | portal_schwaebisch.py | Balance, bookings, annual statements |
+| `portals.py sutor` | portal_sutor.py | Portfolio and statements |
+| `portals.py raisin` | portal_raisin.py | Balance and bookings |
+| `portals.py advanzia` | portal_advanzia.py | Card activity and statements |
+| `portals.py tr` | portal_trade_republic.py | Portfolio, cash and statements |
+| `portals.py miles` | portal_miles.py | Statements, separate from FinTS card activity |
+
+FinTS and Enable Banking use their own transport and consent lifecycle.
+Their snapshots and portal windows meet in `bank_transactions.py`, which
+validates account bindings and publishes the method, timestamp and observed
+capabilities in each account's `direct` field. Keep unavailable data absent.
+See [writer mappings](WRITER.md) for supported AIS issuers. Adding a reader
+requires reviewing those bindings, its evidence rules and distribution.txt.

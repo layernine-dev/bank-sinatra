@@ -1,0 +1,73 @@
+from datetime import date
+from decimal import Decimal
+import re
+import subprocess
+import provider_settings as site
+from portal_session import BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
+
+
+def advanzia_data(data, pdf, month):
+    try:
+        from banking_statements import advanzia as parse_statement
+    except ModuleNotFoundError:
+        from statements import advanzia as parse_statement
+    text = subprocess.check_output(BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
+                                   cwd='/var/tmp', timeout=20).decode()
+    end, entries = parse_statement(text)
+    # The portal labels the spending month. The statement closes early next month.
+    if (end.year * 12 + end.month) - (month.year * 12 + month.month) != 1:
+        raise ValueError('Advanzia statement month differs')
+    total = data['total']
+    publish(site.ADVANZIA, -Decimal(total.replace('.', '').replace(',', '.')), entries)
+
+
+def advanzia():
+    origin = 'https://id.gebuhrenfrei.com'
+    open_page('https://mein.gebuhrenfrei.com/')
+    wait("document.querySelector('#username')")
+    submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
+    try:
+        wait("document.body.innerText.includes('Authentifizierung über App')||location.hostname==='mein.gebuhrenfrei.com'")
+        if run("return await page.evaluate(()=>location.hostname==='id.gebuhrenfrei.com')"):
+            run("await page.click('text=Authentifizierung über App');return true")
+            wait("document.body.innerText.includes('folgenden Code')||location.hostname==='mein.gebuhrenfrei.com'")
+            code = run(r"""return await page.evaluate(()=>document.body.innerText.match(/öffnen:\s*([0-9]\s*[0-9]\s*[0-9])/)?.[1].replace(/\s/g,'')||'')""")
+            if re.fullmatch('[0-9]{3}', code):
+                prompt('Advanzia · Bestätige nur, wenn die App denselben Code zeigt · ' + code)
+        wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
+        PROMPT.unlink(missing_ok=True)
+        run("await sleep(1500);return true")
+        data = run("""return await page.evaluate(()=>{
+ if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
+ const t=document.body.innerText
+ return {total:t.split('Saldo')[1].split('/')[0].trim()}
+})""")
+        run("await page.click('text=Auszüge');return true")
+        wait("document.body.innerText.includes('Monatsabrechnung')")
+        text = run("return await page.evaluate(()=>document.body.innerText.split('Monatsabrechnung')[0].trim().split('\\n').at(-1))")
+        month, year = text.split()
+        from amazon import MONTHS
+        day = date(int(year), MONTHS.index(month.upper()) + 1, 1)
+        run("await page.click('text=Monatsabrechnung');return true")
+        wait("document.body.innerText.includes('Herunterladen PDF')")
+        pdf = download(f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf', r"""
+          await page.evaluate(()=>{
+            if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
+            const visible=[...document.querySelectorAll('body *')].filter(e=>
+              e.offsetWidth&&e.offsetHeight&&e.innerText?.trim().replace(/\s+/g,' ')==='Herunterladen PDF')
+            const leaves=visible.filter(el=>!visible.some(other=>other!==el&&el.contains(other)))
+            const controls=new Set(leaves.map(el=>el.closest('button,a,[role=button]')||el))
+            if(controls.size!==1)throw Error('ambiguous download')
+            const [control]=controls
+            control.scrollIntoView({block:'center'})
+            control.click()
+          })""")
+        advanzia_data(data, pdf, day)
+    finally:
+        PROMPT.unlink(missing_ok=True)
+        # A timed-out confirmation is still on the identity page. There is no
+        # authenticated dashboard or logout control in that case.
+        if run("return await page.evaluate(()=>location.origin==='https://mein.gebuhrenfrei.com')"):
+            run("""await page.click('button[class*="navigation-sidebar__user"]');await sleep(500)
+              await page.click('text=Ausloggen');return true""")
+            wait("location.origin==='https://id.gebuhrenfrei.com'")

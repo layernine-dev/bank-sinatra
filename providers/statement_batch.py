@@ -1,0 +1,287 @@
+"""Monthly statement collection. Only a fresh button press starts a bank dialog."""
+import fcntl
+import grp
+import hashlib
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import date
+
+import provider_settings as site
+from provider_settings import STATE, PRIVATE, ARCHIVE
+
+REQUEST = site.STORE / 'statements.request'
+COMMANDS = site.COMMANDS.copy()
+MIN_PDFS = site.STATEMENT_MIN_PDFS
+AMEX_READY = STATE.with_name('amex-ready')
+if site.AMEX_COMMAND and AMEX_READY.exists():
+    COMMANDS['Amex'] = site.AMEX_COMMAND
+
+
+def save(state):
+    with tempfile.NamedTemporaryFile('w', dir=STATE.parent, delete=False) as f:
+        json.dump(state, f)
+        if site.GROUP:
+            os.fchown(f.fileno(), -1, grp.getgrnam(site.GROUP).gr_gid)
+        os.fchmod(f.fileno(), 0o640)
+    os.replace(f.name, STATE)
+
+
+def remind(state, prepare=False):
+    month = date.today().strftime('%Y-%m')
+    if not state or state['status'] == 'done':
+        previous = state if state.get('month') == month else {}
+        if previous and not prepare:
+            return
+        if prepare and (REQUEST.exists() or state.get('active') or state.get('pending') or state.get('delivery')):
+            print('Preparation skipped: outstanding statement work', file=sys.stderr)
+            return
+        counts = previous.get('counts', {})
+        outcomes = previous.get('outcomes', {})
+        # A skipped Amex read becomes eligible only after explicit setup and preparation.
+        resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
+        pending = [bank for bank in COMMANDS if bank not in counts or (bank == 'Amex' and resume_amex)]
+        if not pending:
+            if prepare:
+                print('Preparation skipped: no additional reads', file=sys.stderr)
+            return
+        # Older completed batches have counts but no outcomes. Zero is a valid result.
+        if (outcomes.keys() | previous.get('recovery', {}).keys()) - counts.keys():
+            raise ValueError('Inconsistent completed statement batch')
+        for bank, count in counts.items():
+            if bank in previous.get('recovery', {}) and (type(count) is not int or count <= 0):
+                raise ValueError('Statement recovery requires a positive PDF count')
+            if count == 'paused':
+                valid = ('paused',)
+            elif type(count) is int and count >= 0:
+                valid = ('delivered',) if count else ('refreshed', 'no_new')
+            else:
+                raise ValueError('Invalid completed statement count')
+            if bank in outcomes and outcomes[bank] not in valid:
+                raise ValueError('Inconsistent completed statement outcome')
+        metadata = {key: previous[key] for key in ('recovery', 'sent') if key in previous}
+        if 'sent' in metadata:
+            # Keep the receipt without suppressing a later reminder for the new link.
+            metadata['sent_for_previous_link'] = True
+        state = dict(metadata, month=month, pending=pending, counts={**counts, **dict.fromkeys(pending)},
+                     outcomes={bank: result for bank, result in outcomes.items() if bank not in pending},
+                     token=secrets.token_urlsafe(), nonce=secrets.token_urlsafe(), status='ready')
+        save(state)
+        if prepare:
+            print(f'Prepared a new link (pending reads: {len(pending)}). '
+                  'Previous statement links are invalid. Run remind to send the new link.', file=sys.stderr)
+            return
+    elif prepare:
+        print('Preparation skipped: existing statement batch is not complete', file=sys.stderr)
+        return
+    if state['status'] == 'running':
+        # The exclusive lock proves that an earlier collector was interrupted.
+        state.update(status='failed', nonce=secrets.token_urlsafe())
+        save(state)
+    if state.get('sent') == date.today().isoformat() and not state.get('sent_for_previous_link'):
+        return
+    url = site.public_url() + '/statements/' + state['token']
+    banks = ', '.join(state['pending'])
+    if banks:
+        additional = state['status'] == 'ready' and state.get('counts', {}).keys() - set(state['pending'])
+        scope = 'Zusätzliche Abrufe' if additional else 'Offene Abrufe'
+        action = f'{scope} · {banks}\nStarte den Abruf, wenn du deine Bank-Apps zur Hand hast.'
+    else:
+        action = 'Bitte versuche erneut, den Monatsabruf abzuschließen.'
+    message = f'Bank Sinatra · Kontoauszüge\n{action}\n{url}'
+    subprocess.run(site.NOTIFY,
+                   input=message, text=True, check=True, stdout=subprocess.DEVNULL, timeout=45)
+    state['sent'] = date.today().isoformat()
+    state.pop('sent_for_previous_link', None)
+    save(state)
+
+
+def publish():
+    # Run as the archive owner. Never let a user-controlled archive path redirect a privileged write.
+    name = Path(sys.argv[2]).name
+    year = date.fromisoformat(name[:10]).year
+    folder = site.INBOX
+    data = sys.stdin.buffer.read()
+    if not data.startswith(b'%PDF-') or b'%%EOF' not in data[-1024:]:
+        raise ValueError('Invalid PDF')
+    digest = hashlib.sha256(data).digest()
+    # Amex regenerates PDF metadata on each download. Compare the rendered text
+    # for the same statement day before placing another copy in the inbox.
+    if name.endswith(' American Express.pdf'):
+        def content(pdf):
+            return subprocess.check_output([site.PDFTEXT, '-layout', '-', '-'], input=pdf)
+        for directory in (folder, ARCHIVE / str(year)):
+            existing = directory / name
+            if existing.is_file():
+                text = content(data)
+                if text.strip() and text == content(existing.read_bytes()):
+                    return 'duplicate'
+                raise ValueError('Different Amex statement for the same date')
+    for path in [*folder.glob('*.pdf'), *(ARCHIVE / str(year)).glob('*.pdf')]:
+        if path.stat().st_size == len(data) and hashlib.sha256(path.read_bytes()).digest() == digest:
+            return 'duplicate'
+    with tempfile.NamedTemporaryFile(dir=folder, prefix='.einliefern-', delete=False) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    try:
+        os.link(f.name, folder / name)
+    finally:
+        os.unlink(f.name)
+    return 'delivered'
+
+
+def staged():
+    # A retry may atomically replace an existing file under the same name.
+    result = {}
+    for path in PRIVATE.iterdir():
+        if path.suffix != '.pdf':
+            continue
+        info = path.stat()
+        result[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
+    return result
+
+
+def delivery_key(path):
+    # The callback service can read state. Keep statement filenames private.
+    return hashlib.sha256(os.fsencode(path.name)).hexdigest()
+
+
+def collect(state):
+    with os.fdopen(os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+        REQUEST.unlink()
+        if not 0 <= time.time() - os.fstat(f.fileno()).st_mtime <= 60:
+            return
+        nonce = json.loads(f.read(256))
+    if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
+        return
+    state.update(status='running', nonce=secrets.token_urlsafe())
+    save(state)
+    errors = []
+    state.setdefault('counts', dict.fromkeys(COMMANDS))
+    delivery = state.setdefault('delivery', {})
+    outcomes = state.setdefault('outcomes', {})
+    for bank in state['pending'].copy():
+        if bank == 'Amex' and not AMEX_READY.exists():
+            state['pending'].remove(bank)
+            state['counts'][bank] = 'paused'
+            outcomes[bank] = 'paused'
+            save(state)
+            continue
+        state['active'] = bank
+        save(state)
+        try:
+            minimum = MIN_PDFS.get(bank, 1)
+            if type(minimum) is not int or minimum < 0:
+                raise ValueError('Invalid minimum PDF count')
+            reader = bank in site.FINTS_READERS
+            before = {} if reader else staged()
+            subprocess.run(COMMANDS[bank], cwd=PRIVATE, check=True, timeout=480,
+                           env=dict(os.environ, DEST_FOLDER=str(PRIVATE), DEST_YEAR='false',
+                                    BANK_OWNER_STARTED='1'))
+            files = [] if reader else [p for p, info in staged().items() if before.get(p) != info]
+            if len(files) < minimum:
+                outcomes[bank] = 'missing'
+                errors.append(f'{bank}: expected at least {minimum} PDFs, received {len(files)}')
+                save(state)
+                continue
+            delivery.update({delivery_key(p): bank for p in files})
+            state['counts'][bank] = 0
+            outcomes[bank] = 'refreshed' if reader else 'staged' if files else 'no_new'
+            state['pending'].remove(bank)
+            save(state)
+        except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            if bank == 'Amex' and not AMEX_READY.exists():
+                state['pending'].remove(bank)
+                state['counts'][bank] = 'paused'
+                outcomes[bank] = 'paused'
+                save(state)
+                print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
+            else:
+                outcomes[bank] = 'failed'
+                errors.append(f'{bank}: {error}')
+    state['active'] = 'delivery'
+    save(state)
+    # A bank may have acknowledged a file before another account failed. Retry delivery independently.
+    try:
+        staged_paths = list(staged())
+        missing = delivery.keys() - {delivery_key(path) for path in staged_paths}
+    except OSError as error:
+        # A temporarily inaccessible directory is not evidence that a file was lost.
+        staged_paths, missing = [], set()
+        errors.append(f'Unable to inspect staged statements: {error}')
+    for key in missing:
+        bank = delivery.pop(key)
+        if bank not in state['pending']:
+            state['pending'].append(bank)
+        outcomes[bank] = 'missing'
+        errors.append(f'{bank}: staged statement missing before delivery')
+    for path in staged_paths:
+        try:
+            with path.open('rb') as f:
+                receipt = subprocess.check_output(
+                    (site.PUBLISH or [sys.executable, sys.argv[0]]) + ['publish', path.name], stdin=f).strip()
+            if receipt not in (b'delivered', b'duplicate'):
+                raise ValueError('Missing publication receipt')
+            bank = delivery.pop(delivery_key(path), None)
+            if bank is not None:
+                if receipt == b'delivered':
+                    state['counts'][bank] += 1
+                if bank not in delivery.values() and bank not in state['pending']:
+                    outcomes[bank] = 'delivered' if state['counts'][bank] else 'no_new'
+                save(state)
+            path.unlink()
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            errors.append(str(error))
+    if delivery:
+        errors.append('Statement delivery incomplete')
+    if site.SYNC:
+        try:
+            subprocess.run(site.SYNC, check=True)
+        except (OSError, subprocess.SubprocessError):
+            errors.append('Unable to queue archive sync')
+    state.pop('active', None)
+    state['status'] = 'failed' if errors or state['pending'] else 'done'
+    save(state)
+    if errors:
+        raise SystemExit('\n'.join(errors))
+
+
+def main():
+    os.umask(0o077)
+    if sys.argv[1] == 'publish':
+        print(publish())
+    else:
+        with (STATE.parent / 'lock').open('a') as lock:
+            if sys.argv[1] == 'collect':
+                # Never queue an interactive start behind an earlier bank dialog.
+                refused = STATE.with_name('start-refused')
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    refused.touch(mode=0o600)
+                    REQUEST.unlink(missing_ok=True)
+                    return
+                refused.unlink(missing_ok=True)
+            elif sys.argv[1] == 'prepare':
+                # Never replace the link immediately after an active collection releases the lock.
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    raise SystemExit('Statement batch is busy') from None
+            else:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+            state = json.loads(STATE.read_text()) if STATE.exists() else {}
+            if sys.argv[1] == 'collect':
+                collect(state)
+            elif sys.argv[1] in ('remind', 'prepare'):
+                remind(state, sys.argv[1] == 'prepare')
+
+
+if __name__ == '__main__':
+    main()

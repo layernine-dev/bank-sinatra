@@ -1,0 +1,73 @@
+# Category order and automatic assignments
+
+Use **Kategorien → Sortieren** to choose a level and move siblings with the
+arrow buttons or by dragging. Alphabetical order uses German collation with
+numeric sorting. A custom level keeps new entries at the end in alphabetical
+order. Reset one level or all levels with the A–Z buttons. Only **Reihenfolge
+speichern** commits the draft to this browser's local storage. No ledger
+records change. The tree and category pickers share this order.
+
+## Conditional rules
+
+Select **Regel** next to a category or open **Bedingungsregeln** in the rule
+manager. Choose a target and combine up to ten conditions with all or any.
+Name and purpose support normalized equality and substring matching. Account
+conditions use the opaque account key. Amount comparisons use unsigned euro
+amounts, with no thousands separators. Zero matches neither direction.
+Transfers cannot be targets. Up to 100 conditional rules can be saved.
+
+**Vorschau** posts the proposed and previous rule to /api/v1/filters with
+preview enabled. The server evaluates the old and new match sets over all
+stored years on active accounts. The count covers changed categories, including
+removals. At most the first 100 changed bookings are returned. The other
+counts cover protected bookings and remaining conflicts in the match sets.
+A rule with no changes can still affect future bookings.
+
+Manual choices, source categories and merchant rules take precedence. Pending
+items, statement summaries, likely internal transfers and other protected
+bookings are excluded. If several matching rules agree on a category it is
+applied once. Different targets leave the booking uncategorized. Use
+**Widersprüche** to open the competing rules. Narrow a rule or assign
+the booking manually. Deleting a rule also requires a preview and can
+restore another rule's result.
+
+Changing an input discards the preview. Only the final save or delete sends
+the exact proposed change with the preview revision and preview disabled.
+Reload and preview again if the server rejects a stale change. Closing the
+dialog before confirmation cancels the draft. No bank collection is requested.
+
+## Merchant rules
+
+**Händlerregeln** lists eligible payment partners across all years, grouped
+by the server's rule ID. Include partners without rules to
+create a rule. The same account, normalized name, currency and direction
+(negative or nonnegative) match across all years. The preview lists potentially
+affected rows from the full snapshot. Deletion can uncover a conditional rule, so the
+preview identifies potential changes without predicting a replacement.
+Manual decisions and original assignments remain intact.
+
+After a background refresh, saving rechecks only the selected merchant
+groups, their account identities and target categories. Changes to group
+membership, evidence or protection flags require a new review. Changes to
+read markers or unrelated bookings leave the preview usable.
+
+**Regelvorschläge prüfen** offers optional batch review for
+categories with historical expressions. Only the paths are used. Expressions
+are never shown or executed. Historical assignments do not prove which rule
+caused them. Merchant rules ignore the amount and purpose, so inspect the
+bookings before approving a broader match.
+
+- The review uses the full authenticated snapshot independently of visible
+  date and list filters. It refuses an incomplete range. No extra reads are
+  needed. The batch sends the year of each representative booking.
+- Require three distinct bookings with the same manual or original category.
+  Suggestions and automatic assignments supply no evidence. Conflicting
+  assignments or sources, existing rules, automatic assignments, rule
+  conflicts, protected uncategorized bookings, possible transfers, changed
+  account names, ambiguous identities and invalid categories block a proposal.
+- Nothing is preselected. Search retains selections. Preview the entire batch
+  before saving. Only the final confirmation posts to /api/v1/category.
+  The [v1 API](API.md) limits batches to 5,000 changes and 2 MiB.
+- The server checks representative bookings and current rules. Other evidence
+  can change before saving. After a conflict or uncertain write outcome, reload
+  and review again. Remove individual rules in **Händlerregeln**.

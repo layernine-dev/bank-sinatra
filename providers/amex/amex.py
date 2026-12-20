@@ -1,0 +1,123 @@
+#!/usr/bin/env -S python3 -I
+"""Reconcile Amex transactions and statements."""
+import base64
+from collections import Counter
+from contextlib import ExitStack
+from datetime import date, datetime, timezone
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
+import provider_settings as site
+import bank_transactions as bank
+from amazon import amount
+
+
+def window(data):
+    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+                if a['name'] == site.AMEX)
+    today = date.today()
+    months = 'jan feb mär apr mai jun jul aug sep okt nov dez'.split()
+    copies = Counter()
+    items = []
+    for label, status, merchant, price in data['previous']['rows'] + data['current']['rows']:
+        if status not in ('', 'Gutschrift', 'Ausstehend'):
+            raise ValueError('Unknown Amex transaction status')
+        day, name = label.split()
+        month = months.index(name.lower()[:3].replace('mrz', 'mär')) + 1
+        booked = status != 'Ausstehend'
+        stamp = date(today.year - int(month > today.month), month, int(day.rstrip('.')))
+        if not 0 <= (today - stamp).days <= 95:
+            raise ValueError('Unexpected Amex transaction date')
+        value = bank.money(-amount(price))
+        key = hashlib.sha256(json.dumps([stamp.isoformat(), merchant, value, booked]).encode()).hexdigest()
+        copies[key] += 1
+        items.append(dict(booking_date=stamp.isoformat(), value_date=stamp.isoformat(), account=site.AMEX,
+                          account_number=account['number'], amount=value, name=merchant, purpose=None,
+                          id=f'amex:{key}:{copies[key]}', currency='EUR', booked=booked, category=[]))
+    account['balances'] = [dict(currency='EUR', amount=bank.money(-amount(data['current']['balance'])))]
+    account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    return dict(account=account, transactions=items)
+
+
+def publish(data):
+    day = date.fromisoformat(data['day'])
+    pdf = base64.b64decode(data['pdf'], validate=True)
+    if not pdf.startswith(b'%PDF-') or b'%%EOF' not in pdf[-1024:]:
+        raise ValueError('Invalid Amex PDF')
+    snapshot = window(data)
+    target = Path(f'{day} American Express.pdf')
+    if target.exists() and target.read_bytes() != pdf:
+        raise ValueError('Conflicting Amex statement')
+    bank.write(target, pdf, 0o600)
+    store(snapshot)
+
+
+def store(snapshot):
+    bank.AMEX.parent.mkdir(mode=0o700, exist_ok=True)
+    bank.write(bank.AMEX, bank.encode(snapshot).encode(), 0o600)
+    print(bank.install(None))
+
+
+def main():
+    args = sys.argv[1:]
+    if args == ['--transactions']:
+        start = None
+    elif args == ['--setup']:
+        start = 'setup'
+    elif not args and os.environ.get('BANK_OWNER_STARTED') == '1':
+        start = 'batch'
+    else:
+        raise SystemExit('Use --transactions, --setup or an owner-started batch')
+
+    ready = site.STATE.with_name('amex-ready')
+    with ExitStack() as stack:
+        if start == 'setup':
+            # A concurrent batch could attribute the setup PDF to another reader.
+            batch = stack.enter_context((site.STATE.parent / 'lock').open('a'))
+            try:
+                fcntl.flock(batch, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SystemExit('Statement batch is busy') from None
+        lock = stack.enter_context(ready.with_name('amazon.lock').open('a'))
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if start == 'setup' and ready.exists():
+            raise SystemExit('Amex already set up. Use the owner-started batch.')
+        if start == 'batch' and not ready.exists():
+            raise SystemExit('Amex requires explicit setup before the owner-started batch')
+        # Authorize before switching users. The reader needs no inherited batch flag.
+        mode = '--transactions'
+        payload = {}
+        if start is not None:
+            mode = '--statements'
+            credentials = json.loads(site.CARDS.read_text())
+            payload = dict(start=start, amex_user=credentials['amex_user'], amex_password=credentials['amex_password'])
+            for key in ('openai_api_key', 'openai_model'):
+                if key in credentials:
+                    payload[key] = credentials[key]
+        result = subprocess.run(site.BOT + [sys.executable, '-I',
+                                 str(Path(__file__).with_name('amex_reader.py')), mode],
+                                cwd='/var/tmp', input=json.dumps(payload), stdout=subprocess.PIPE, text=True)
+        if result.returncode == 75:
+            if start is None:
+                return
+            ready.unlink(missing_ok=True)
+            raise SystemExit(75)
+        result.check_returncode()
+        data = json.loads(result.stdout)
+        if start is None:
+            snapshot = window(data)
+            store(snapshot)
+            print(len(snapshot['transactions']), 'Amex transactions from active session')
+        else:
+            publish(data)
+            ready.touch(mode=0o600)
+
+
+if __name__ == '__main__':
+    main()

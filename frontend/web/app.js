@@ -1,0 +1,1069 @@
+const el = id => document.getElementById(id)
+function node(tag,text='',cls=''){
+  const x = document.createElement(tag)
+  x.textContent = text
+  x.className = cls
+  return x
+}
+function button(label,action,active=false){
+  const b=node('button',label,active?'active':'')
+  b.onclick=action
+  return b
+}
+const currencies=new Map()
+const decimalFormat=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:20})
+function euros(v,c){
+  if(v==null||String(v).trim()===''||!Number.isFinite(Number(v)))return '–'
+  if(!currencies.has(c)){
+    try{currencies.set(c,new Intl.NumberFormat('de-DE',{style:'currency',currency:c}).format)}
+    catch{currencies.set(c,n=>decimalFormat.format(n)+(c?' '+c:''))}
+  }
+  return currencies.get(c)(v)
+}
+function informational(row){
+  return !!row?.statement_summary||row?.observation_only===true
+}
+// Do not attach BigInts to the serializable ledger. A replacement row can be
+// collected independently, and mutable subtotal objects may change amount.
+const decimals=new WeakMap()
+function decimalParts(item){
+  const amount=item.amount,cached=decimals.get(item)
+  if(cached&&cached.amount===amount)return cached
+  const raw=String(amount).trim()
+  const match=/^([+-]?)(\d*)(?:\.(\d*))?(?:e([+-]?\d+))?$/i.exec(raw)
+  if(!match||!match[2]&&!match[3]||!Number.isFinite(Number(raw)))return
+  const fraction=match[3]||'',exp=Number(match[4]||0)
+  if(Math.abs(exp)>1000)return
+  const places=fraction.length-exp
+  let units=BigInt(match[1]+match[2]+fraction)
+  if(places<0)units*=10n**BigInt(-places)
+  const parts={amount,units,scale:Math.max(0,places)}
+  decimals.set(item,parts)
+  return parts
+}
+function decimalSum(items){
+  // Align each distinct precision once, even when a group mixes cents,
+  // whole units and higher precision values.
+  let sum=0n,scale=-1,other
+  for(const item of items){
+    const parts=decimalParts(item)
+    if(!parts)return 'NaN'
+    if(scale<0)scale=parts.scale
+    if(scale===parts.scale)sum+=parts.units
+    else{
+      other??=new Map()
+      other.set(parts.scale,(other.get(parts.scale)??0n)+parts.units)
+    }
+  }
+  if(scale<0)return '0'
+  if(other)for(const [places,units] of other){
+    if(places>scale){
+      sum*=10n**BigInt(places-scale)
+      scale=places
+    }
+    sum+=places===scale?units:units*10n**BigInt(scale-places)
+  }
+  const digits=String(sum<0n?-sum:sum).padStart(scale+1,'0')
+  return (sum<0n?'-':'')+(scale?digits.slice(0,-scale)+'.'+digits.slice(-scale):digits)
+}
+function totals(items){
+  const groups=new Map()
+  for(const entry of items){
+    if(informational(entry))continue
+    if(!groups.has(entry.currency))groups.set(entry.currency,[])
+    groups.get(entry.currency).push(entry)
+  }
+  return [...groups].map(([currency,rows])=>euros(decimalSum(rows),currency)).join(' · ')
+}
+const day=new Intl.DateTimeFormat('de-DE',{dateStyle:'medium'})
+const date=d=>day.format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(d)?d+'T12:00:00':d))
+const path=c=>c.join(' › ')
+const labels={
+  booking_date:'Datum',value_date:'Wertstellung',account:'Konto',party:'Empfänger / Auftraggeber',name:'Name',
+  purpose:'Verwendungszweck',category:'Kategorie',amount:'Betrag',status:'Status',assignment:'Zuordnung',
+  counterparty_account:'Gegenkonto',counterparty_bank:'BIC',comment:'Kommentar',
+  booking_text:'Buchungstext',end_to_end_reference:'End-to-End-Referenz',
+  mandate_reference:'Mandatsreferenz',creditor_id:'Gläubiger-ID',return_reason:'Rückgabegrund',source:'Quelle'
+}
+const defaults=['booking_date','party','category','amount']
+const weekday=new Intl.DateTimeFormat('de-DE',{weekday:'long',day:'numeric',month:'long',year:'numeric'})
+const storage='bank-sinatra.columns'
+let columns=defaults.slice()
+try{
+  const saved=JSON.parse(localStorage.getItem(storage))
+  if(Array.isArray(saved)&&saved.includes('amount')&&saved.every(k=>Object.hasOwn(labels,k)))columns=saved
+}catch{}
+try{
+  if(!columns.includes('category')&&!localStorage.getItem('bank-sinatra.columns-v2'))columns.splice(columns.indexOf('amount'),0,'category')
+}catch{}
+const advanced=window.createBankFilters(el('advancedFilters'),()=>filterChanged())
+let mode='transactions'
+const prefs={density:'compact',chart:true}
+try{Object.assign(prefs,JSON.parse(localStorage.getItem('bank-sinatra.view')))}catch{}
+document.documentElement.dataset.density=prefs.density
+let unboundDepot=false
+let data,account='',accountKey='',category=[],filter='all',year=new Date().getFullYear()
+let shown=[],sort='booking_date',direction=-1,cursor=-1,anchor=-1
+const selected=new Set()
+function popup(title){
+  if(!el('themeHolder').contains(el('theme')))el('themeHolder').append(el('theme'))
+  el('heading').textContent=title
+  el('content').replaceChildren()
+  if(!el('popup').open)el('popup').showModal()
+  return el('content')
+}
+let authVersion,pendingRead,saving=false,pageGeneration=0,locked=false
+function periodLabel(){
+  const [start,end]=advanced.bounds()
+  return advanced.isCrossYear()?(start||end?[start?date(start+'T12:00:00'):'…',end?date(end+'T12:00:00'):'…'].join(' – '):'Alle Jahre'):String(year)
+}
+function yearOptions(){
+  const across=advanced.isCrossYear(), label=periodLabel()
+  const options=data.years.map(y=>new Option(y,y,false,!across&&y===year))
+  options.unshift(new Option('Alle Jahre','all',false,across&&label==='Alle Jahre'))
+  if(across&&label!=='Alle Jahre')options.unshift(new Option(label,'',true,true))
+  el('year').replaceChildren(...options)
+  el('year').title=label
+}
+function filterChanged(){
+  if(!data)return
+  yearOptions()
+  render()
+}
+function matchesVersion(snapshot,version){
+  return snapshot?.version===1&&snapshot.scope===version.scope&&snapshot.revision===version.revision
+}
+function lockPage(ownerChanged=false){
+  if(locked)return
+  locked=true
+  pageGeneration++
+  document.body.hidden=true
+  pendingRead?.abort()
+  const removal=bankCache.discard(ownerChanged)
+  el('popup').close()
+  document.querySelector('.bf-dialog').close()
+  clearTimeout(confirmWrite)
+  authVersion=data=undefined
+  account=accountKey=''
+  category=[]
+  discardTransactions()
+  advanced.dispose()
+  bankCategories.dispose()
+  bankViews.dispose()
+  document.body.replaceChildren()
+  // A blocked IndexedDB connection must not prevent reauthentication.
+  const redirect=()=>location.replace('/')
+  if(removal)Promise.race([removal,new Promise(resolve=>setTimeout(resolve,500))]).then(redirect,redirect)
+  else redirect()
+}
+function checkedOwner(payload,scope=data?.scope){
+  // Some writes return {} and require a fresh GET. An explicit change of
+  // owner, however, must lock the old view even if the next GET would fail.
+  if(scope&&payload?.scope!=null&&payload.scope!==scope){
+    lockPage(true)
+    throw Error('Owner changed')
+  }
+  return payload
+}
+function counted(n,one,many){
+  return n+' '+(n===1?one:many)
+}
+function encodeBody(body){
+  const json=JSON.stringify(body)
+  if(new TextEncoder().encode(json).length>2097152)throw Object.assign(Error('Payload too large'),{status:413})
+  return json
+}
+async function request(endpoint,signal,body){
+  if(locked)throw Error('Viewer locked')
+  const options={cache:'no-store',mode:'same-origin',redirect:'error',signal}
+  if(body)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:encodeBody(body)})
+  // Use the same observation-aware scope for snapshots, version checks and writes.
+  if(['version','data','category','categories','filters','read'].includes(endpoint.split('?',1)[0]))
+    endpoint+=(endpoint.includes('?')?'&':'?')+'observations=1'
+  const first=endpoint==='version?observations=1'&&!body?bankCache.takeVersion(signal):null
+  const response=(await first)??await fetch('/api/v1/'+endpoint,options)
+  if([401,403].includes(response.status))lockPage()
+  if(!response.ok)throw Object.assign(Error('Request failed'),{status:response.status})
+  return response
+}
+async function versionForOwner(signal,scope=data?.scope){
+  const version=checkedOwner(await (await request('version',signal)).json(),scope)
+  if(version.version!==1||typeof version.scope!=='string'||!version.scope||
+     typeof version.revision!=='string'||!version.revision)throw Error('Missing version')
+  if(!partYears(version)){
+    delete version.parts
+    delete version.header
+  }
+  return version
+}
+function partYears(version){
+  const parts=version?.parts
+  if(!parts||typeof parts!=='object'||Array.isArray(parts)||typeof version.header!=='string'||!version.header)return
+  const years=Object.keys(parts).sort().reverse()
+  if(years.every(y=>/^[0-9]{4}$/.test(y)&&y!=='0000'&&typeof parts[y]==='string'&&parts[y]))return years
+}
+function sameYears(values,years){
+  return Array.isArray(values)&&values.length===years.length&&values.every((v,i)=>v===Number(years[i]))
+}
+function sameContent(version,previous){
+  const years=partYears(version)
+  return years&&previous?.scope===version.scope&&previous.header===version.header&&
+    Object.keys(previous.parts||{}).length===years.length&&years.every(y=>previous.parts?.[y]===version.parts[y])
+}
+async function requestSnapshot(signal,version,missing,pin=true){
+  let endpoint='data?year='+String(year).padStart(4,'0')+'&from_year=0001&to_year=9999'
+  if(pin)endpoint+='&revision='+encodeURIComponent(version.revision)
+  if(missing)endpoint+='&row_years='+missing.join(',')
+  return checkedOwner(await (await request(endpoint,signal)).json(),version.scope)
+}
+function checkSnapshot(snapshot,version,years,requested){
+  if(!matchesVersion(snapshot,version)||!Array.isArray(snapshot.rows)||!sameYears(snapshot.years,years)||
+      !sameYears(snapshot.loaded_years,requested))throw Error('Inconsistent snapshot')
+}
+async function assemble(version,years,signal,force){
+  let parts=new Map()
+  if(!data)parts=await bankCache.restore(version)
+  else if(!force&&authVersion?.scope===version.scope&&partYears(authVersion)){
+    const prior=bankCache.split(data.rows,Object.keys(authVersion.parts))
+    for(const y of years)if(authVersion.parts[y]===version.parts[y])parts.set(y,prior.get(y))
+    if(authVersion.header===version.header)parts.set('header',bankCache.headerOf(data))
+  }
+  signal.throwIfAborted()
+  const missing=years.filter(y=>!parts.has(y))
+  let header=parts.get('header')
+  if(missing.length||!header){
+    const snapshot=await requestSnapshot(signal,version,missing.length===years.length?null:missing)
+    checkSnapshot(snapshot,version,years,missing)
+    header=bankCache.headerOf(snapshot)
+    for(const [y,rows] of bankCache.split(snapshot.rows,missing))parts.set(y,rows)
+  }
+  if(header.version!==1||!sameYears(header.years,years))throw Error('Incomplete snapshot header')
+  const rows=[]
+  for(const y of years){
+    const group=parts.get(y)
+    if(!Array.isArray(group))throw Error('Missing booking year')
+    for(const row of group)rows.push(row)
+  }
+  return {...header,scope:version.scope,revision:version.revision,rows,loaded_years:header.years.slice()}
+}
+async function loadSnapshot(signal,force){
+  let version=await versionForOwner(signal)
+  signal.throwIfAborted()
+  if(!force&&(matchesVersion(data,version)||sameContent(version,authVersion))){
+    const changed=authVersion.revision!==version.revision||!authVersion.parts
+    data.revision=version.revision
+    authVersion=version
+    if(changed||bankCache.needsRefresh())bankCache.schedule(version,data)
+    if(advanced.rollForward()){
+      yearOptions()
+      render(false)
+    }
+    if(el('info').dataset.offline){
+      delete el('info').dataset.offline
+      if(list.hidden)bankViews.overview()
+      else el('info').textContent=listStatus
+    }
+    return true
+  }
+  let snapshot
+  for(let attempt=0;attempt<2&&!snapshot;attempt++){
+    const years=partYears(version)
+    if(!years)break
+    try{snapshot=await assemble(version,years,signal,force)}
+    catch(error){
+      signal.throwIfAborted()
+      if(error.status!==409||attempt===1){
+        if(error.status&&error.status!==409)throw error
+        break
+      }
+      version=await versionForOwner(signal,version.scope)
+    }
+  }
+  if(!snapshot){
+    // No part support, incomplete cache/response or a second revision race.
+    // Retry a complete range and validate the version that actually arrived.
+    signal.throwIfAborted()
+    snapshot=await requestSnapshot(signal,version,null,false)
+    if(!matchesVersion(snapshot,version))version=await versionForOwner(signal,version.scope)
+    const years=partYears(version)||snapshot.years
+    checkSnapshot(snapshot,version,years,years)
+  }
+  signal.throwIfAborted()
+  bankCache.schedule(version,snapshot)
+  delete el('info').dataset.offline
+  const initial=!data
+  authVersion=version
+  data=snapshot
+  if(!data.years.includes(year))year=data.years[0]||year
+  el('bankRefresh').hidden=!data.fints_refresh
+  el('holdings').hidden=!data.holdings?.length
+  if(!data.accounts.some(isCurrentAccount)&&!data.holdings?.some(d=>matchesDepot(d))){
+    account=accountKey=''
+    unboundDepot=false
+  }
+  advanced.update(data,year)
+  indexTransactions()
+  yearOptions()
+  sidebar()
+  document.querySelector('main').inert=false
+  render(initial)
+  return true
+}
+function follows(base,result){
+  return result?.scope===base.scope&&result.previous_revision===base.revision&&
+    typeof result.revision==='string'&&!!result.revision
+}
+// Category writes can replace complete rows but never insert, remove or move
+// bookings. Stage both responses when creating and assigning in one action.
+function mergeDelta(base,result){
+  if(!base||!follows(base,result)||!Array.isArray(result.rows)||
+     !Array.isArray(result.categories)||!result.categories.every(Array.isArray)||
+     !Array.isArray(result.filters))return
+  const changes=new Map()
+  for(const row of result.rows){
+    const original=byKey.get(row?.key)
+    if(!original||changes.has(row.key)||!Array.isArray(row.category)||row.read!==original.read||
+       row.account!==original.account||row.source!==original.source||typeof row.manual!=='boolean'||
+       row.observation_only!==original.observation_only||row.statement_summary!==original.statement_summary||
+       row.paypal_status!==original.paypal_status||row.paypal_payment!==original.paypal_payment||
+       row.account_key!==original.account_key||row.booking_date!==original.booking_date||
+       row.currency!==original.currency||row.amount!==original.amount||row.booked!==original.booked)return
+    changes.set(row.key,row)
+  }
+  const rows=changes.size?base.rows.map(r=>changes.get(r.key)||r):base.rows
+  return {...base,rows,revision:result.revision,categories:result.categories,filters:result.filters}
+}
+function acceptDelta(snapshot){
+  const changedRows=snapshot.rows!==data.rows
+  const changedTree=JSON.stringify(snapshot.categories)!==JSON.stringify(data.categories)||
+    JSON.stringify(snapshot.filters)!==JSON.stringify(data.filters)
+  if(!changedTree)snapshot.categories=data.categories
+  data=snapshot
+  if(changedRows)indexTransactions()
+  if(changedTree){
+    advanced.update(data,year)
+    bankCategories.render(el('categories'))
+  }
+  render(false)
+  cacheRevision(snapshot.revision)
+}
+function cacheRevision(revision){
+  delete el('info').dataset.offline
+  data.revision=revision
+  // The POST confirmed the delta but supplied no new fingerprints. Wait
+  // for a matching authenticated version before persisting this state.
+  authVersion={...authVersion,revision,parts:null,header:null}
+  bankCache.invalidate()
+  clearTimeout(confirmWrite)
+  confirmWrite=setTimeout(checkVersion,700)
+}
+let confirmWrite,writeQueue=Promise.resolve()
+function refresh(change,requested,background=false){
+  if(!change)return synchronize(null,requested,background)
+  const write=()=>synchronize(change,requested,false)
+  writeQueue=writeQueue.then(write,write)
+  return writeQueue
+}
+async function synchronize(change,requested,background){
+  if(locked||saving||background&&pendingRead)return false
+  const generation=pageGeneration
+  pendingRead?.abort()
+  const controller=pendingRead=new AbortController()
+  const {signal}=controller
+  const timer=setTimeout(()=>controller.abort(),30000)
+  const info=el('info')
+  saving=!!change
+  let saved=false,created=false
+  if(change)info.textContent='Änderung wird gespeichert …'
+  try{
+    if(change){
+      const read=change.endpoint==='read'
+      const body=read?change.body:{...change.body,delta:true}
+      let base=data
+      if(change.create){
+        encodeBody(body)
+        const response=await request('categories',signal,{category:change.create,delta:true})
+        created=true
+        base=mergeDelta(data,checkedOwner(await response.json()))
+      }
+      const response=await request(change.endpoint,signal,body)
+      saved=true
+      const result=checkedOwner(await response.json())
+      if(read){
+        if(follows(data,result)&&body.keys.every(key=>byKey.get(key)?.read===body.previous)){
+          for(const key of body.keys)byKey.get(key).read=body.read
+          cacheRevision(result.revision)
+          updateReadState(body)
+          return true
+        }
+      }else{
+        const snapshot=mergeDelta(base,result)
+        if(snapshot){
+          acceptDelta(snapshot)
+          return true
+        }
+      }
+    }
+    if(requested&&data?.years.includes(requested)){
+      year=requested
+      advanced.selectYear(year)
+    }
+    const ok=await loadSnapshot(signal,!background)
+    if(ok&&!document.hidden&&generation===pageGeneration)document.body.hidden=false
+    return ok
+  }catch(error){
+    if(locked||controller!==pendingRead)return false
+    if(change&&!signal.aborted&&error.status!==413){
+      try{if(await loadSnapshot(signal,true)&&saved)return true}catch{}
+    }
+    if(!change){
+      info.dataset.offline='true'
+      if(document.body.hidden)document.documentElement.dataset.offline='true'
+    }
+    info.textContent=saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
+      error.status===413?'Die Auswahl ist zu groß. Bitte wähle weniger Buchungen aus.':
+      created&&error.status?'Kategorie angelegt, aber die Buchungen konnten nicht zugeordnet werden. Bitte prüfe die Auswahl.':
+      created?'Kategorie angelegt. Bitte prüfe, ob die Buchungen zugeordnet wurden.':
+      error.status===409?'Die Daten wurden inzwischen aktualisiert. Bitte prüfe die Auswahl.':
+      change&&error.status?'Die Änderung konnte nicht gespeichert werden. Bitte prüfe die Auswahl.':
+      change?'Ob die Änderung gespeichert wurde, ist unklar. Bitte prüfe die Auswahl.':
+      'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.'
+    return false
+  }finally{
+    clearTimeout(timer)
+    if(pendingRead===controller){
+      saving=false
+      pendingRead=null
+      if((change||generation!==pageGeneration)&&document.body.hidden)checkVersion()
+    }
+  }
+}
+function checkVersion(){
+  if(locked||document.hidden||saving||pendingRead)return
+  delete document.documentElement.dataset.offline
+  refresh(null,null,true)
+}
+window.addEventListener('focus',checkVersion)
+window.addEventListener('online',checkVersion)
+document.addEventListener('visibilitychange',checkVersion)
+window.addEventListener('pagehide',()=>{
+  if(locked)return
+  pageGeneration++
+  document.body.hidden=true
+  el('popup').close()
+  document.querySelector('.bf-dialog').close()
+})
+window.addEventListener('pageshow',event=>{
+  if(event.persisted)checkVersion()
+})
+setInterval(checkVersion,20000)
+function matchesDepot(d,name=account,key=accountKey,unbound=unboundDepot){
+  if(unbound||d.unbound)return unbound&&d.unbound===true&&d.account===name
+  if(d.account_key)return d.account_key===key
+  return !!name&&d.account===name&&(!key||data.accounts.filter(a=>a.name===name).length===1)
+}
+function isCurrentAccount(a){
+  if(unboundDepot)return false
+  return accountKey?a.account_key===accountKey:
+    a.name===account&&data.accounts.filter(candidate=>candidate.name===account).length===1
+}
+function accountLabel(a){
+  const name=a.account||a.name
+  if(!name||data.accounts.filter(x=>x.name===name).length<2)return name
+  const group=path(a.group_path||[])
+  const peers=data.accounts.filter(x=>x.name===name&&path(x.group_path||[])===group)
+  const suffix=peers.length>1?' #'+(1+peers.findIndex(x=>x.account_key===a.account_key)):''
+  return [name+suffix,group].filter(Boolean).join(' · ')
+}
+function sidebar(){
+  const nav=el('accounts')
+  nav.replaceChildren()
+  function add(name,balances=[],updated,key='',label=name){
+    const depot=data.holdings?.some(d=>matchesDepot(d,name,key,false))
+    const b=button('',()=>{
+      unboundDepot=false
+      account=name
+      accountKey=key
+      mode=depot?'trend':'transactions'
+      for(const entry of nav.querySelectorAll('button'))entry.classList.toggle('active',entry===b)
+      render()
+    },!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
+    b.classList.toggle('depot',!!depot)
+    const icon=node('span','','accountIcon')
+    icon.classList.add(!name?'all':b.classList.contains('depot')?'securities':/visa|amex|mastercard|credit|advanzia|karte/i.test(name)?'card':/spar|tagesgeld|festgeld/i.test(name)?'saving':'bank')
+    b.append(icon,node('span',label||'Alle Konten'))
+    b.title=label||'Alle Konten'
+    if(updated)b.title+=' · Stand vom '+date(updated)
+    const totals=node('span')
+    for(const x of balances)totals.append(node('b',euros(x.amount,x.currency),Number(x.amount)<0?'negative':''))
+    b.append(totals)
+    nav.append(b)
+  }
+  add('')
+  let group
+  for(const a of data.accounts){
+    const fullPath=path(a.group_path||[a.group])
+    if(group!==fullPath)nav.append(node('h2',group=fullPath))
+    add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
+  }
+  bankCategories.render(el('categories'))
+}
+function createCategory(assign){
+  const assigning=typeof assign==='function'
+  const panel=popup('Neue Kategorie')
+  const form=node('form'),input=node('input')
+  input.required=true
+  input.maxLength=200
+  input.placeholder='Name'
+  input.setAttribute('aria-label','Name der Kategorie')
+  const parent=node('select')
+  parent.setAttribute('aria-label','Übergeordnete Kategorie')
+  parent.add(new Option('Hauptkategorie',''))
+  const ordered=bankCategories.ordered(data.categories)
+  ordered.forEach((c,i)=>parent.add(new Option('Unter '+path(c),i)))
+  form.append(parent,input,node('button',assigning?'Anlegen und zuordnen':'Anlegen','active'))
+  form.onsubmit=e=>{
+    e.preventDefault()
+    if(!input.value.trim())return
+    const base=parent.value===''?[]:ordered[parent.value]
+    el('popup').close()
+    const category=[...base,input.value.trim()]
+    if(assigning)assign(category,true)
+    else refresh({endpoint:'categories',body:{category}})
+  }
+  panel.append(form)
+  input.focus()
+}
+function sourceLabel(source){
+  switch(source){
+    case 'PSD2':case 'FinTS':return 'Bankabruf ('+source+')'
+    case 'Portal':return 'Online-Portal'
+    case 'MoneyMoney':return 'Import aus MoneyMoney'
+    case 'Kontenexport':return 'Kontostand'
+    default:return source||'Unbekannt'
+  }
+}
+function value(r,k){
+  switch(k){
+    case 'booking_date':case 'value_date':return r[k]?date(r[k]+'T12:00:00'):''
+    case 'account':return accountLabel(r)
+    case 'amount':return (r.statement_summary?'Abrechnung · ':'')+euros(r.amount,r.currency)
+    case 'purpose':return r.purpose==='Trade Republic · Buchung ohne Verwendungszweck'?
+      'Kein Verwendungszweck von der Bank übermittelt':r.purpose||''
+    case 'booking_text':return r.booking_text==='Payment'?'Zahlung':r.booking_text==='Purchase'?'Kauf':
+      r.booking_text==='Transfer'?'Übertragung':r.booking_text||''
+    case 'party':case 'name':return r.name||value(r,'booking_text')||'–'
+    case 'category':return path(r.category)||'–'
+    case 'source':return sourceLabel(r.source)
+    case 'status':return r.observation_only?'PayPal-Hinweis':r.booked?'Gebucht':'Vorgemerkt'
+    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+      r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
+      r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':'Ohne Kategorie'
+    default:return r[k]||''
+  }
+}
+function transferActions(panel,row,other){
+  const pair=[row,other]
+  const valid=other&&row.key!==other.key&&other.pair_key===row.key&&
+    row.pair===other.account&&other.pair===row.account&&
+    (row.account_key||row.account)!==(other.account_key||other.account)&&
+    byKey.get(row.key)===row&&
+    pair.every(r=>r.booked&&!r.source_conflict&&!r.paypal_status&&!informational(r))&&
+    row.currency===other.currency&&Number(row.amount)!==0&&Number(row.amount)===-Number(other.amount)
+  if(!valid){
+    panel.append(node('small','Keine eindeutige Gegenbuchung gefunden. Beide Buchungen können nicht gemeinsam zugeordnet werden.'))
+    return
+  }
+  const bothTransfers=pair.every(r=>r.category[0]==='Umbuchungen')
+  const undo=bothTransfers&&pair.every(r=>r.manual&&r.category.length===1)
+  if(bothTransfers&&!undo)return
+  if(!undo&&pair.some(r=>r.manual)){
+    panel.append(node('small','Mindestens eine Buchung hat bereits eine manuelle Kategorie. Entferne diese zuerst einzeln.'))
+    return
+  }
+  const label=undo?'Beide Zuordnungen zurücksetzen':'Beide als Umbuchung zuordnen'
+  panel.append(button(label+' …',()=>{
+    const review=popup(undo?'Umbuchung zurücksetzen':'Umbuchung prüfen')
+    for(const entry of pair){
+      const line=node('p',accountLabel(entry)+' · '+value(entry,'booking_date')+' · '+value(entry,'amount'))
+      line.append(node('small',[entry.name,value(entry,'purpose')].filter(Boolean).join(' · ')),
+        node('small','Aktuell: '+(path(entry.category)||'Ohne Kategorie')))
+      review.append(line)
+    }
+    review.append(node('p',undo?'Beide manuellen Kategorien entfernen. Danach gelten wieder die importierten Kategorien oder gespeicherten Regeln.':
+      'Beide Kategorien durch „Umbuchungen“ ersetzen. Die Buchungen zählen danach nicht als Einnahme oder Ausgabe.'))
+    review.append(button(label,()=>{
+      const changes=pair.map(r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,previous:r.category,category:undo?null:['Umbuchungen']}))
+      el('popup').close()
+      refresh({endpoint:'category',body:{year,changes}})
+    },true))
+  }))
+}
+const paypalReasons={
+  matched:'Abbuchung zugeordnet',ambiguous:'Mehrere mögliche Abbuchungen',refund:'Erstattung',
+  currency:'Währungswechsel prüfen',unmatched:'Passende Abbuchung noch offen',
+  balance:'Möglicherweise aus PayPal-Guthaben bezahlt',review:'Prüfung erforderlich'
+}
+function inspect(){
+  const panel=el('inspector')
+  panel.replaceChildren()
+  const summary=!selected.size&&informational(shown[cursor])
+  panel.hidden=!selected.size&&!summary
+  if(el('list').hidden){panel.hidden=true;return}
+  el('info').textContent=listStatus
+  if(panel.hidden)return
+  const rows=summary?[shown[cursor]]:Array.from(selected,i=>shown[i])
+  const single=rows.length===1
+  const r=rows[0]
+  const line=node('div','','line')
+  const booked=single?[]:rows.filter(row=>row.booked)
+  const pending=single?[]:rows.filter(row=>!row.booked)
+  const amount=single?value(r,'amount'):[booked.length?'Gebucht '+totals(booked):'',
+    pending.length?'Vorgemerkt '+totals(pending):''].filter(Boolean).join(' · ')
+  line.append(node('strong',single?r.name||r.account:rows.length+' Buchungen ausgewählt'),
+    node('b',amount),
+    button('Schließen',()=>{selectAll(false);el('list').focus()}))
+  panel.append(line)
+  panel.scrollTop=0
+  if(r.observation_only)panel.append(node('p','PayPal meldet diese Zahlung. Eine eindeutige Buchung fehlt. Der Betrag zählt nicht in Summen und Auswertungen mit.'))
+  else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))
+  if(single){
+    panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
+    if(r.purpose)panel.append(node('p',value(r,'purpose')))
+    if(r.source_conflict)panel.append(node('p','Die Quellen enthalten unterschiedliche Angaben. Bitte prüfe die Buchung vor dem Kategorisieren.'))
+    if(r.pair&&!summary){
+      const other=byKey.get(r.pair_key)
+      const title=(r.category[0]==='Umbuchungen'||r.paypal_status==='matched'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
+      panel.append(other?button(title,()=>{
+        advanced.reset(false)
+        yearOptions()
+        mode='transactions'
+        unboundDepot=false
+        account=other.account
+        accountKey=other.account_key||''
+        category=[]
+        filter='all'
+        el('search').value=''
+        sidebar()
+        render()
+        choose(shown.indexOf(other))
+        el('list').focus({preventScroll:true})
+      }):node('p',title))
+      if(!r.paypal_status)transferActions(panel,r,other)
+    }
+    if(r.paypal_status)panel.append(node('p','PayPal · '+(paypalReasons[r.paypal_status]||'Zuordnung prüfen')))
+    const fields=node('details')
+    const also=(r.sources||[]).filter(s=>s!==r.source)
+    fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
+    if(r.document_evidence?.date)fields.append(node('p','Durch Kontoauszug vom '+date(r.document_evidence.date+'T12:00:00')+' bestätigt'))
+    if(also.length)fields.append(node('p','Weitere Quellen · '+also.map(sourceLabel).join(', ')))
+    if(r.enriched_by?.length)fields.append(node('p','Ergänzt durch '+r.enriched_by.map(sourceLabel).join(', ')))
+    for(const k of ['value_date','booking_text','counterparty_account','counterparty_bank','mandate_reference','creditor_id','end_to_end_reference','return_reason','comment']){
+      if(r[k])fields.append(node('p',labels[k]+' · '+value(r,k)))
+    }
+    panel.append(fields)
+  }
+  if(summary)return
+  const read=rows.some(x=>!x.read)
+  panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
+  if(single&&r.filter_conflict)panel.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
+  if(single&&r.filter_id)panel.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
+  if(rows.length>5000){
+    panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
+    return
+  }
+  const suggested=single&&(r.category.length?r.category:r.pair?[]:r.suggestion||[])
+  if(single&&r.matches)panel.append(node('small','Vorschlag aus '+r.matches+' früheren Buchungen'))
+  if(single&&!r.booked)panel.append(node('small','Deine Kategorie bleibt erhalten, wenn sich die endgültige Buchung eindeutig zuordnen lässt.'))
+  panel.append(button('Kategorie wählen …',pickCategory))
+  function assign(category){
+    refresh({endpoint:'category',body:{key:r.key,year:Number(r.booking_date.slice(0,4)),category,previous:r.category}})
+  }
+  if(single&&!r.category.length&&suggested?.length)
+    panel.append(button('„'+path(suggested)+'“ übernehmen',()=>assign(suggested)))
+  if(single&&r.manual)panel.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
+  if(single&&r.can_rule)panel.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
+  panel.scrollTop=0
+}
+function sources(panel){
+  const accounts=data.accounts.filter(a=>!account||isCurrentAccount(a))
+  if(!accounts.length){
+    panel.append(node('small',account?'Dieses Depot ist keinem Konto eindeutig zugeordnet.':'Keine Konten vorhanden.'))
+    return
+  }
+  const details=node('details','')
+  const count=accounts.filter(a=>a.direct).length
+  const time=d=>new Date(d).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})
+  const title=a=>a.direct?sourceLabel(a.direct.method)+' · '+time(a.direct.at):'Kein Bankabruf'
+  details.append(node('summary',account&&accounts.length?title(accounts[0]):
+    'Datenquellen · '+count+' von '+counted(accounts.length,'Konto','Konten')+' mit Bankabruf'))
+  for(const a of accounts){
+    const row=node('p',accountLabel(a)+' · '+title(a))
+    const features={bookings:'Buchungen',balance:'Kontostand',pending:'Vormerkungen',available:'Verfügbarer Betrag',payments:'Zahlungen',expected_balance:'Voraussichtlicher Kontostand',holdings:'Depotpositionen',documents:'Dokumente'}
+    if(a.direct?.capabilities)row.append(node('small',a.direct.capabilities.map(k=>features[k]||k).join(' · ')))
+    if(a.updated&&(!a.direct||Date.parse(a.updated)!==Date.parse(a.direct.at)))
+      row.append(node('small','Kontostand vom '+time(a.updated)))
+    details.append(row)
+  }
+  panel.append(details)
+}
+el('holdings').onclick=()=>{
+  const panel=popup('Depots')
+  panel.append(node('small','Letzter übermittelter Stand, unabhängig vom Buchungsjahr. Fehlende Daten bedeuten keinen Nullbestand.'))
+  if(!data.holdings?.length)panel.append(node('p','Keine Depotdaten übermittelt.'))
+  const validNumber=v=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))
+  for(const depot of data.holdings||[]){
+    const group=node('details')
+    group.open=true
+    const owner=!depot.unbound&&depot.account_key&&data.accounts.find(a=>a.account_key===depot.account_key)
+    group.append(node('summary',[owner?accountLabel(owner):depot.account,depot.unbound?'Separater Import':'',sourceLabel(depot.source),depot.as_of?date(depot.as_of):'Stand unbekannt'].filter(Boolean).join(' · ')))
+    group.append(button('Depotverlauf',()=>{
+      const matches=(data.holdings||[]).filter(d=>d.source===depot.source&&(d.unbound===true)===(depot.unbound===true)&&
+        (depot.account_key?d.account_key===depot.account_key:!d.account_key&&d.account===depot.account))
+      const dated=matches.filter(d=>d.as_of===depot.as_of)
+      const current=data.holdings?.includes(depot)?depot:dated.length===1?dated[0]:matches.length===1?matches[0]:null
+      if(!current){
+        el('holdings').click()
+        el('content').prepend(node('p','Der Depotbestand hat sich geändert. Bitte wähle das Depot erneut aus.'))
+        return
+      }
+      el('popup').close()
+      unboundDepot=current.unbound===true
+      account=current.account
+      const matching=data.accounts.filter(a=>a.name===account)
+      accountKey=unboundDepot?'':current.account_key||(matching.length===1?matching[0].account_key:'')
+      mode='trend'
+      el('portfolio').dataset.depotIndex=String(data.holdings.indexOf(current))
+      sidebar();render()
+    }))
+    if(!depot.positions?.length)group.append(node('p','Keine Positionen übermittelt.'))
+    for(const entry of depot.positions||[]){
+      const line=node('p',entry.name||entry.isin)
+      const quantity=!validNumber(entry.quantity)?'Stückzahl unbekannt':String(entry.quantity).replace('.',',')+' Stück'
+      const price=validNumber(entry.price)&&entry.currency?'Kurs '+String(entry.price).replace('.',',')+' '+entry.currency:'Kurs unbekannt'
+      const marketValue=validNumber(entry.value)&&entry.value_currency?'Wert '+euros(entry.value,entry.value_currency):''
+      const quoted=entry.quote_date?'Kurs vom '+date(entry.quote_date):''
+      line.append(node('small',[entry.isin,quantity,price,quoted,marketValue].filter(Boolean).join(' · ')))
+      group.append(line)
+    }
+    panel.append(group)
+  }
+}
+function reports(){
+  if(data?.private_diagnostics!==true)return
+  const panel=popup('Diagnose')
+  const checks=data.audit?.checks||[]
+  const timestamp=data.audit?.generated_at
+  const stand=timestamp?new Date(timestamp).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'}):'unbekannt'
+  const cutover=data.audit?.cutover
+  const reasons=Array.isArray(cutover?.reasons)?cutover.reasons:[]
+  const age=Date.now()-Date.parse(timestamp)
+  panel.append(node('h2','Optionaler Vergleich'),node('p',cutover?.ready===false?
+    'Prüfungen sind noch offen. Behalte das bisherige Programm vorerst bei.':
+    cutover?.ready===true&&age>=0&&age<86400000&&!reasons.length?
+    'Alle Prüfungen bestanden. Du kannst jetzt über den Wechsel entscheiden.':'Der Stand des Vergleichs ist noch offen.'),
+    node('small','Letzte Prüfung · '+stand))
+  if(reasons.length){
+    const list=node('ul')
+    for(const reason of reasons){
+      const affected=checks.filter(c=>c.code===reason&&c.blocking===true&&c.scope!=='not_applicable')
+      if(!affected.length)continue
+      const first=affected[0]
+      const summary=[first.area,first.detail].filter(Boolean).join(' · ')
+      const extra=affected.length>1?' (+'+(affected.length-1)+' weitere)':''
+      list.append(node('li',summary+extra))
+    }
+    if(list.childElementCount)panel.append(list)
+  }
+  panel.append(node('h2','Prüfergebnisse'),node('small','Die Prüfung umfasst alle Konten und Jahre.'))
+  if(!checks.length)panel.append(node('p','Keine Prüfergebnisse vorhanden.'))
+  for(const [status,label] of [['warning','Prüfen'],['unknown','Offen'],['ok','OK'],['not_applicable','Nicht relevant']]){
+    const entries=checks.filter(check=>(check.scope==='not_applicable'?'not_applicable':check.status)===status)
+    if(!entries.length)continue
+    const group=node('details')
+    group.open=status==='warning'||status==='unknown'
+    group.append(node('summary',label+' · '+entries.length))
+    for(const check of entries){
+      const line=node('p',check.area)
+      line.append(node('small',check.detail))
+      group.append(line)
+    }
+    panel.append(group)
+  }
+  sources(panel)
+  if(unboundDepot)return
+  const current=data.accounts.find(isCurrentAccount)
+  panel.append(node('h2','PDF-Prüfungen · '+(current?accountLabel(current):account||'Alle Konten')))
+  const groups=new Map()
+  let ambiguous=0
+  for(const report of data.statements||[]){
+    const candidates=report.unbound?[]:data.accounts.filter(a=>report.account_key?a.account_key===report.account_key:a.name===report.account)
+    const owner=candidates.length===1?candidates[0]:null
+    if(account&&(!owner||owner!==current)){
+      if(!owner&&report.account===account)ambiguous++
+      continue
+    }
+    const key=owner||JSON.stringify([report.account,report.account_key])
+    if(!groups.has(key))groups.set(key,[])
+    groups.get(key).push(report)
+  }
+  if(ambiguous)panel.append(node('small','Nicht eindeutig zugeordnete PDFs findest du unter „Alle Konten“.'))
+  if(!groups.size&&!ambiguous)panel.append(node('small','Keine PDF-Prüfungen für diese Auswahl.'))
+  for(const [key,reports] of groups){
+    const card=typeof key==='string'?reports[0].account+' · Konto nicht eindeutig zugeordnet':accountLabel(key)
+    const details=node('details')
+    const count=reports.reduce((n,r)=>n+(r.count||0),0)
+    const gaps=reports.reduce((n,r)=>n+(r.missing?.length||0),0)
+    const errors=reports.filter(r=>r.error).length
+    details.append(node('summary',card+' · '+counted(reports.length,'PDF','PDFs')+' · '+(count-gaps)+' von '+counted(count,'Buchung','Buchungen')+' zugeordnet'+(errors?' · '+errors+' ungeprüft':'')))
+    for(const report of reports.reverse()){
+      const stamp=Number.isFinite(Date.parse(report.date))?date(report.date):'Datum unbekannt'
+      const line=node('p',stamp+' · '+(report.conflict?'Mehrere abweichende Auszüge für dasselbe Datum':
+        report.incomplete_export?'Buchungsjahr im Export unvollständig':
+        report.error?'PDF konnte nicht geprüft werden':counted(report.count||0,'Buchung','Buchungen')))
+      for(const m of report.missing||[])line.append(node('small','Fehlt in den Umsätzen · '+date(m.day)+' · '+m.merchant+' · '+euros(m.amount,'EUR')))
+      details.append(line)
+    }
+    panel.append(details)
+  }
+  if(data.paypal?.payments?.length){
+    const payments=data.paypal.payments
+    const details=node('details','')
+    const debits=payments.filter(p=>!p.credit&&p.status!=='refund')
+    const matched=debits.filter(p=>p.source).length
+    details.append(node('summary','PayPal-Abgleich · '+(debits.length?
+      matched+' von '+debits.length+' mit passender Abbuchung':'Nur Gutschriften')))
+    details.append(node('small','PayPal-Abruf bis '+date(data.paypal.as_of)+' · Zahlungen und zugeordnete Abbuchungen.'))
+    if(data.paypal.balances?.length)details.append(node('small','Voraussichtlicher Kontostand · '+data.paypal.balances.map(x=>euros(x.amount,x.currency)).join(' · ')))
+    for(const p of payments){
+      const line=node('p',date(p.day+'T12:00:00')+(p.credit?' · Gutschrift · ':' · ')+p.merchant+' · '+euros(p.amount,p.currency))
+      const reason=p.source?'Passende Buchung auf '+p.source:paypalReasons[p.status]||
+        (p.ambiguous?paypalReasons.ambiguous:'Zuordnung prüfen')
+      line.append(node('small',p.observation_only?'PayPal-Hinweis · Nicht mitgezählt · '+reason:reason))
+      details.append(line)
+    }
+    panel.append(details)
+  }
+}
+
+el('columns').onclick=()=>{
+  const panel=popup('Spalten')
+  const persist=()=>{
+    try{localStorage.setItem(storage,JSON.stringify(columns));localStorage.setItem('bank-sinatra.columns-v2','1')}catch{}
+    if(!columns.includes(sort)&&(sort!=='booking_date'||direction!==-1)){
+      sortTransactions('booking_date',-1)
+    }else table()
+    draw()
+  }
+  function draw(){
+    panel.replaceChildren()
+    for(const k of new Set([...columns,...Object.keys(labels)])){
+      const line=node('div','','line')
+      const label=node('label'),check=node('input')
+      check.type='checkbox'
+      check.checked=columns.includes(k)
+      check.disabled=k==='amount'
+      check.onchange=()=>{
+        columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
+        persist()
+      }
+      label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
+      line.append(label)
+      const i=columns.indexOf(k)
+      if(i>0){
+        const move=button('Nach links',()=>{
+          columns.splice(i,1)
+          columns.splice(i-1,0,k)
+          persist()
+        })
+        move.setAttribute('aria-label','Spalte '+labels[k]+' nach links verschieben')
+        line.append(move)
+      }
+      panel.append(line)
+    }
+    panel.append(button('Standard wiederherstellen',()=>{columns=defaults.slice();persist()}))
+  }
+  draw()
+}
+el('keys').onclick=()=>bankViews.help()
+document.onkeydown=e=>{
+  if(locked||el('popup').open||document.querySelector('main').inert)return
+  const mod=e.ctrlKey||e.metaKey
+  if(mod&&e.key.toLowerCase()==='f'||e.key==='/'&&!e.target.matches('input,select')){
+    e.preventDefault()
+    el('search').focus()
+    el('search').select()
+    return
+  }
+  if(!data||el('list').hidden||e.target.matches('select,input')&&!(e.target===el('search')&&e.key==='ArrowDown'))return
+  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+    e.preventDefault()
+    el('list').focus({preventScroll:true})
+    choose(cursor<0?0:cursor+(e.key==='ArrowDown'?1:-1),e.shiftKey)
+    if(mobileRail.matches)mounted.get(cursor)?.tr.scrollIntoView({block:'nearest',inline:'nearest'})
+  }else if(e.key.toLowerCase()==='m'&&!mod&&!e.altKey&&selected.size&&!e.repeat){
+    e.preventDefault()
+    const rows=Array.from(selected,i=>shown[i])
+    setRead(rows)
+  }else if(e.key==='Escape'){selectAll(false);el('list').focus()}
+  else if(e.target===el('list')&&mod&&e.key.toLowerCase()==='a'){
+    e.preventDefault()
+    selectAll(true)
+  }else if(e.key==='Enter'&&e.target===el('list')){
+    if(selected.size)pickCategory()
+  }
+}
+el('bankRefresh').onclick=()=>{
+  const panel=popup('Bankabruf')
+  const status=node('div')
+  const note=node('p','Der Abruf kann mehrere Freigaben erfordern. Bitte halte deine Bank-Apps bereit.')
+  const message=node('p')
+  const start=button('Abruf vorbereiten',prepare)
+  const cancel=button('Abbrechen',()=>el('popup').close())
+  const confirm=button('Abruf jetzt starten',null,true)
+  cancel.hidden=confirm.hidden=true
+  confirm.onkeydown=e=>{
+    if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault()
+  }
+  const labels={accounts:'Konten',miles:'Karte'}
+  const states={running:'Freigabe in der Bank-App prüfen',waiting:'Wartet',failed:'Fehlgeschlagen',ok:'Erfolgreich'}
+  const stamp=t=>new Date(t).toLocaleString('de-DE')
+  const times=node('div')
+  for(const a of data.accounts.filter(a=>a.direct?.method==='FinTS'&&a.direct.at)){
+    times.append(node('small',accountLabel(a)+' · Datenstand '+stamp(a.direct.at)))
+  }
+  const actions=node('div','','settingActions')
+  actions.append(start,cancel,confirm)
+  panel.append(note,times,status,message,actions)
+  const live=()=>!locked&&!!el('popup')?.open&&panel.contains(start)
+  let timer,working=false
+  async function poll(){
+    if(!live())return
+    clearTimeout(timer)
+    try{
+      // request() locks the viewer on 401/403 like every other API call.
+      const result=await (await request('fints')).json()
+      if(!live())return
+      status.replaceChildren()
+      if(result.active==='interrupted')status.append(node('p','Letzter Abruf unterbrochen. Bitte prüfe den Datenstand.'))
+      else for(const [key,name] of Object.entries(labels)){
+        if(result[key])status.append(node('p',name+' · '+(states[result[key]]||'Unbekannt')+(result[key+'_at']?' · '+stamp(result[key+'_at']):'')))
+      }
+      const running=result.active&&result.active!=='interrupted'
+      start.disabled=!!running||working
+      if(running)timer=setTimeout(poll,3000)
+    }catch{status.textContent='Der Abrufstatus konnte nicht geladen werden.';start.disabled=true}
+  }
+  async function post(body){
+    return (await request('fints',undefined,body)).json()
+  }
+  async function prepare(){
+    start.disabled=true
+    working=true
+    message.textContent=''
+    try{
+      const {nonce}=await post({action:'prepare'})
+      if(!live())return
+      message.textContent='Bitte bestätige den Start innerhalb von 60 Sekunden.'
+      start.hidden=true
+      cancel.hidden=confirm.hidden=false
+      cancel.focus()
+      confirm.disabled=true
+      setTimeout(()=>{if(live())confirm.disabled=false},700)
+      confirm.onclick=async()=>{
+        if(confirm.disabled||!live())return
+        confirm.disabled=true
+        cancel.hidden=confirm.hidden=true
+        try{
+          await post({action:'confirm',nonce})
+          message.textContent='Abruf gestartet. Neue Umsätze erscheinen automatisch.'
+        }catch{message.textContent='Der Start konnte nicht bestätigt werden. Bitte prüfe den aktuellen Status.'}
+        working=false
+        start.hidden=false
+        confirm.onclick=null
+        poll()
+      }
+    }catch{working=false;message.textContent='Der Abruf konnte nicht vorbereitet werden. Bitte versuche es erneut.';poll()}
+  }
+  start.disabled=true
+  poll()
+}
+el('year').onchange=()=>{
+  const requested=el('year').value
+  if(!requested)return
+  if(requested!=='all')year=Number(requested)
+  advanced.selectYear(year,requested==='all')
+  filterChanged()
+}
+el('search').oninput=()=>render()
+el('resetFilters').onclick=()=>{
+  filter='all'
+  category=[]
+  el('search').value=''
+  advanced.reset()
+}
+el('clear').onclick=()=>{category=[];render()}
+
+function tone(parts){
+  let hash=0
+  for(const char of parts.join('/'))hash=(hash*31+char.codePointAt(0))>>>0
+  return String(hash%8)
+}
+
+function pickCategory(explicit){
+  const rows=Array.isArray(explicit)?explicit:Array.from(selected,i=>shown[i])
+  if(!rows.length||rows.length>5000||rows.some(informational))return
+  const panel=popup(rows.length===1?'Kategorie wählen':rows.length+' Buchungen kategorisieren')
+  const search=node('input')
+  search.type='search'
+  search.placeholder='Kategorie suchen'
+  search.setAttribute('aria-label',search.placeholder)
+  const list=node('div','','pickList')
+  const apply=(c,create=false)=>{
+    const changes=rows.map(r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,category:c,previous:r.category}))
+    el('popup').close()
+    refresh({endpoint:'category',body:{year,changes},create:create?c:null})
+  }
+  const choices=bankCategories.ordered(data.categories)
+  const suggested=rows.length===1&&!rows[0].pair&&rows[0].suggestion
+  if(suggested?.length&&!choices.some(c=>path(c)===path(suggested)))choices.unshift(suggested)
+  function draw(){
+    list.replaceChildren()
+    const q=search.value.toLowerCase().trim()
+    for(const c of choices){
+      if(!path(c).toLowerCase().includes(q))continue
+      const b=button(path(c),()=>apply(c))
+      b.dataset.tone=tone(c)
+      if(rows.every(r=>path(r.category)===path(c)))b.append(node('span','✓'))
+      list.append(b)
+    }
+    if(!list.childElementCount)list.append(node('p','Keine passende Kategorie'))
+  }
+  search.oninput=draw
+  search.onkeydown=e=>{
+    if(e.key==='Enter'||e.key==='ArrowDown'){
+      e.preventDefault()
+      const first=list.querySelector('button')
+      if(e.key==='Enter')first?.click()
+      else first?.focus()
+    }
+  }
+  list.onkeydown=e=>{
+    if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return
+    e.preventDefault()
+    if(e.key==='ArrowDown')e.target.nextElementSibling?.focus()
+    else (e.target.previousElementSibling||search).focus()
+  }
+  panel.append(search,list)
+  if(rows.every(r=>r.manual))panel.append(button('Manuelle Kategorie entfernen',()=>apply(null)))
+  panel.append(button('Neue Kategorie …',()=>createCategory(apply)))
+  draw()
+  search.focus()
+}
+
+el('settings').onclick=()=>bankViews.settings()
+el('rules').onclick=()=>bankCategories.manageRules()
+for(const id of ['transactions','trend','breakdown']){
+  el(id).onclick=()=>{mode=id;render()}
+}
+refresh()

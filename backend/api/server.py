@@ -1,0 +1,1072 @@
+"""Owner-only API. Only a confirmed refresh can delegate to the separate bank reader."""
+from collections import Counter, OrderedDict, defaultdict
+import base64
+import gzip
+import hashlib
+import category_filters as cf
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.client import HTTPConnection, HTTPException
+from functools import lru_cache
+from datetime import date, datetime
+from decimal import Decimal
+import hmac
+import json
+import os
+from pathlib import Path
+import secrets
+import subprocess
+import threading
+import socket
+import sqlite3
+import ssl
+import sys
+import time
+import zlib
+from urllib.parse import urlsplit, parse_qs, urlencode
+
+from ledger import CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
+from storage import Changed, Index, stamp as file_stamp
+from web_assets import assets
+import positions
+from reference import supplemental
+
+os.umask(0o077)
+root = Path(__file__).parent
+folder = Path(os.environ['BANK_EXPORT'])
+state = Path(os.environ['STATE_DIRECTORY'])
+state.mkdir(mode=0o700, parents=True, exist_ok=True)
+choices = state / 'choices.json'
+documents = Path(os.environ['BANK_STATEMENTS']).with_name('document-evidence.json') if os.getenv('BANK_STATEMENTS') else None
+index = Index(state, folder)
+lock = threading.Lock()
+port = int(os.getenv('PORT', '8083'))
+token = None
+session = secrets.token_urlsafe(32)
+cache_secret = secrets.token_bytes(32)
+if 'BANK_TOKEN_FILE' in os.environ:
+    path = Path(os.environ['BANK_TOKEN_FILE'])
+    if path.stat().st_mode & 0o077:
+        raise PermissionError('Restrict the token file to its owner')
+    token = path.read_text().strip()
+    if len(token) < 32 or not token.isascii():
+        raise ValueError('Expected at least 32 ASCII characters')
+    address = '127.0.0.1'
+    hosts = {f'{name}:{port}' for name in (address, 'localhost')}
+else:
+    node = json.loads(subprocess.check_output(['tailscale', 'status', '--json']))['Self']
+    address = next(ip for ip in node['TailscaleIPs'] if ':' not in ip)
+    hosts = {f'{name}:{port}' for name in (address, node['HostName'], node['DNSName'].rstrip('.'))}
+
+
+def decisions():
+    return json.loads(choices.read_text()) if choices.exists() else {}
+
+
+def report(name, default):
+    path = os.getenv(name)
+    return json.loads(Path(path).read_text()) if path and Path(path).is_file() else default
+
+
+def statement_report():
+    try:
+        contents = report('BANK_STATEMENTS', {})
+        if not isinstance(contents, dict):
+            raise ValueError
+        for group in contents.values():
+            if not isinstance(group, list):
+                raise ValueError
+            for item in group:
+                if not isinstance(item, dict) or not isinstance(item.get('missing', []), list):
+                    raise ValueError
+                for missing in item.get('missing', []):
+                    if not isinstance(missing, dict) or not isinstance(missing.get('day'), str):
+                        raise ValueError
+                    date.fromisoformat(missing['day'])
+        return contents
+    except (OSError, ValueError):
+        print('Optional statement report unavailable', file=sys.stderr)
+        return None
+
+
+def audit_report():
+    path = os.getenv('BANK_AUDIT')
+    if path:
+        from reconciliation import read
+        try:
+            audit = json.loads(read(Path(path), {}, 'audit', local=token is not None))
+            if (not isinstance(audit, dict) or not isinstance(audit.get('checks'), list)
+                    or not all(isinstance(check, dict) for check in audit['checks'])):
+                raise ValueError
+            proofs = audit.get('statement_evidence', {})
+            if not isinstance(proofs, dict) or any(
+                    not isinstance(proof, dict) or not isinstance(proof.get('legs'), list)
+                    or not all(isinstance(leg, str) for leg in proof['legs']) for proof in proofs.values()):
+                raise ValueError
+            return audit
+        except (OSError, ValueError):
+            print('Optional audit unavailable', file=sys.stderr)
+            return dict(unavailable=True, checks=[dict(status='warning', code='audit_unavailable', blocking=True,
+                                     area='Diagnose', detail='Der Prüfbericht ist nicht verfügbar.')])
+    return {'checks': []}
+
+
+def public_audit(audit):
+    # The proof index links rows across years and stays in the protected report.
+    return {key: audit[key] for key in ('generated_at', 'modified', 'checks', 'coverage', 'paypal', 'cutover')
+            if key in audit}
+
+
+def attach_documents(rows):
+    if not documents:
+        return
+    try:
+        evidence = json.loads(documents.read_bytes())
+    except (ValueError, OSError):
+        return
+    if not isinstance(evidence, dict) or evidence.get('version') != 1 or not isinstance(evidence.get('rows'), dict):
+        return
+
+    def bucket(row):
+        return row['account_key'], row['booking_date'], Decimal(row['amount']), row['currency']
+    counts = Counter(bucket(r) for r in rows if r['booked'])
+    for row in rows:
+        proof = evidence['rows'].get(row['key'])
+        if not isinstance(proof, dict) or not row['booked'] or row.get('source_conflict') or counts[bucket(row)] != 1:
+            continue
+        fields = [row.get(k) for k in ('name', 'purpose', 'end_to_end_reference')]
+        if hashlib.sha256(json.dumps(fields).encode()).hexdigest() != proof.get('fingerprint'):
+            continue
+        try:
+            day = date.fromisoformat(proof['date']).isoformat()
+        except (KeyError, TypeError, ValueError):
+            continue
+        row['document_evidence'] = {'date': day}
+
+
+def direct_holdings():
+    for filename in os.getenv('BANK_HOLDINGS', '').split(os.pathsep):
+        if not filename:
+            continue
+        try:
+            snapshots = json.loads(Path(filename).read_bytes())
+            if not isinstance(snapshots, list):
+                raise ValueError
+            for snapshot in snapshots:
+                if (not isinstance(snapshot['account'], str) or not snapshot['account']
+                        or not isinstance(snapshot['positions'], list)
+                        or datetime.fromisoformat(snapshot['as_of']).tzinfo is None):
+                    raise ValueError
+                for position in snapshot['positions']:
+                    if not isinstance(position['value_currency'], str) or not Decimal(position['value']).is_finite():
+                        raise ValueError
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, TypeError, KeyError, ArithmeticError):
+            print('Optional holdings unavailable', file=sys.stderr)
+            continue
+        yield from snapshots
+
+
+def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=None):
+    metadata = snapshot_cache.categories.raw if snapshot_cache else None
+    audit = audit_report()
+    proofs = audit.get('statement_evidence', {})
+    if audit.get('unavailable') and cached is not None:
+        # Retain only the last trusted proof index. confirmed() still has to
+        # verify every leg against the current export before excluding a row.
+        proofs = cached.proofs
+    if snapshot_cache:
+        snapshot_cache.proofs = proofs
+    with index.open() as db:
+        index.refresh(db)
+        reference = Path(os.getenv('BANK_REFERENCE', state / 'reference.json'))
+        paths, rules, holdings = [], [], []
+        if reference.is_file():
+            paths, rules, holdings = supplemental(reference, file_stamp(reference))
+        data = load(folder, year, current, extra_categories=index.categories(db) + paths, reader=index.reader(db),
+                    statement_evidence=proofs, selected_years=selected_years,
+                    year_range=year_range, metadata=metadata,
+                    category_index=snapshot_cache.categories if snapshot_cache else None)
+        data['audit'] = public_audit(audit)
+        if os.getenv('BANK_AUDIT'):
+            data['private_diagnostics'] = True
+        direct = list(direct_holdings())
+        account_rows = list(index.reader(db)(folder / 'Konten.jsonl'))
+        active = [a for a in account_rows if a.get('portfolio') and 'Gelöscht' not in a['group']]
+        portfolios = Counter(a['name'] for a in active)
+        all_portfolios = Counter(a['name'] for a in account_rows if a.get('portfolio'))
+        names = {account_key(a): a['name'] for a in active}
+        # A name-based valuation can belong to an archived portfolio. Keep
+        # evidence of earlier bindings even if a future export drops that account.
+        db.execute('''create table if not exists valuation_bindings(
+            name text, account_key text, primary key(name,account_key))''')
+        bindings = {(a['name'], account_key(a)) for a in account_rows if a.get('portfolio')}
+        # A reused UUID can conceal two distinct records under one digest.
+        bindings.update((name, '') for name, count in all_portfolios.items() if count > 1)
+        bindings.update((h['account'], h['account_key']) for h in holdings if h.get('account_key'))
+        db.executemany('insert or ignore into valuation_bindings values(?,?)', bindings)
+        history_keys = defaultdict(set)
+        for name, key in db.execute('select name,account_key from valuation_bindings'):
+            history_keys[name].add(key)
+        # Never change the reference cache or attach a deleted account by name.
+        holdings = [h.copy() for h in holdings]
+        for snapshot in holdings:
+            key = snapshot.get('account_key')
+            if key in names:
+                snapshot.update(account=names[key], history=[])
+            else:
+                snapshot.pop('account_key', None)
+                snapshot.update(unbound=True, history=[])
+        for snapshot in direct:
+            matched = [a for a in data['accounts'] if a['name'] == snapshot['account']]
+            # A direct snapshot is known by name only. An archived portfolio or
+            # an earlier binding under the same name makes it ambiguous: never
+            # move its balance or positions onto the active account.
+            if (len(matched) != 1 or portfolios[snapshot['account']] != 1
+                    or all_portfolios[snapshot['account']] != 1
+                    or matched[0]['account_key'] not in names
+                    or history_keys[snapshot['account']] != {matched[0]['account_key']}):
+                snapshot.pop('account_key', None)
+                snapshot.update(unbound=True, history=[])
+                continue
+            account, = matched
+            snapshot.update(account_key=account['account_key'], history=[])
+            stamp = snapshot['as_of']
+            account['direct'] = dict(method='Portal', at=stamp, capabilities=['holdings', 'balance', 'documents'])
+            if not account['updated'] or datetime.fromisoformat(stamp) >= datetime.fromisoformat(account['updated']):
+                totals = {}
+                for row in snapshot['positions']:
+                    currency = row['value_currency']
+                    totals[currency] = totals.get(currency, Decimal(0)) + Decimal(row['value'])
+                account.update(updated=stamp, balances=[dict(currency=c, amount=str(v)) for c, v in totals.items()])
+                holdings = [h for h in holdings if h.get('account_key') != account['account_key']]
+        local = [dict(snapshot, source='Import', unbound=True, history=[])
+                 for snapshot in positions.read(state / 'positions')]
+        data.update(importedRules=rules, holdings=direct + local + holdings)
+        history = report('BANK_VALUATIONS', {})
+        positions.observe(history, account_rows)
+        bound = [s for s in data['holdings'] if not s.get('unbound')
+                 and history_keys[s['account']] == {s['account_key']}]
+        positions.attach_history(db, bound, history)
+        if metadata is not None:
+            rows = data['rows']
+            attach_documents(rows)
+            # Repeated keys get no hint of their own, but every repeated row
+            # that is not a pure observation still competes for a match.
+            competitors = [r for _, r in snapshot_cache.categories.duplicates if not r.get('observation_only')]
+            snapshot_cache.pending = pending_hints({k: r for k, r in metadata.items()
+                                                     if r and not r.get('observation_only')}, competitors)
+            attach_read_state(db, rows, metadata, snapshot_cache.pending, snapshot_cache.categories.duplicates)
+            snapshot_cache.db_version = index.version()
+            if snapshot_cache.inputs != input_stamps():
+                raise Changed
+        return data
+
+
+def valid(category):
+    return isinstance(category, list) and 0 < len(category) <= 32 and all(
+        isinstance(c, str) and c.strip() == c and 0 < len(c) <= 200 for c in category)
+
+
+class Conflict(Exception):
+    pass
+
+
+def input_stamps():
+    paths = [choices, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
+             *sorted((state / 'positions').glob('*.json'))]
+    paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW') if os.getenv(k))
+    optional = {Path(os.environ[k]) for k in ('BANK_STATEMENTS', 'BANK_AUDIT') if os.getenv(k)}
+    optional.update(Path(p) for p in os.getenv('BANK_HOLDINGS', '').split(os.pathsep) if p)
+    if documents:
+        optional.add(documents)
+    stamps = {}
+    for path in [*paths, *optional]:
+        try:
+            stamps[path] = file_stamp(path)
+        except FileNotFoundError:
+            stamps[path] = None
+        except OSError as error:
+            if path not in optional:
+                raise
+            stamps[path] = ('unavailable', error.errno)
+    return index.sources(), stamps
+
+
+def attach_read_state(db, rows, metadata, pending, duplicates=()):
+    def predecessors(raw):
+        # A category may move to a PayPal purchase. Read state follows
+        # the bank booking independently through its own reference.
+        chain = {k for k in (raw.get('previous_key'), *raw.get('previous_keys', ()), raw.get('decision_origin'))
+                 if k and k not in metadata}
+        if raw.get('paypal_payment') and type(raw['id']) is int:
+            prior = identity(dict(raw, paypal_payment=None))
+            if prior not in metadata:
+                chain.add(prior)
+        return chain
+
+    origins = defaultdict(set)
+    for row in rows:
+        key = row['key']
+        raw = metadata[key]
+        if not raw or row.get('source_conflict') or row.get('observation_only'):
+            continue
+        origins[key].update(predecessors(raw))
+    # Repeated rows never inherit a state, but still compete for each
+    # predecessor so an ambiguous successor cannot take it over.
+    competing = Counter()
+    for _, raw in duplicates:
+        if not raw.get('observation_only'):
+            competing.update(predecessors(raw))
+
+    # The expiry clock starts with disappearance, even if the last view
+    # stayed in memory for weeks. Retain ambiguous claims for eight days.
+    db.execute('create table if not exists pending_read(key text primary key, ref text, day text, expires integer)')
+    if 'expires' not in {r[1] for r in db.execute('pragma table_info(pending_read)')}:
+        db.execute('alter table pending_read add column expires integer')
+    now = int(time.time())
+    db.execute('delete from pending_read where expires < ?', (now,))
+    db.execute('update pending_read set expires=? where expires is null', (now + 8 * 86400,))
+    def retain_references(key, hint):
+        current = pending[key]
+        if current['merchant'] != hint.get('merchant'):
+            current['merchant'] = None
+        extra = (references(hint) | references(current)) - {current['reference']}
+        if extra:
+            current['corroborated'] = sorted(extra)
+
+    prior_pending = {}
+    for key, ref, day in db.execute('select key, ref, day from pending_read').fetchall():
+        # Older indexes stored just the reference digest.
+        hint = json.loads(ref) if ref.startswith('{') else dict(day=day, reference=ref, merchant=None)
+        if key not in metadata:
+            prior_pending[key] = hint
+        elif key in pending:
+            retain_references(key, hint)
+        elif metadata[key] and (metadata[key]['booked'] or metadata[key].get('source_conflict')):
+            db.execute('delete from pending_read where key=?', (key,))
+    if prior_pending:
+        def records():
+            yield from ((key, raw) for key, raw in metadata.items() if raw)
+            yield from duplicates
+        for key, prior in settlements(records(), prior_pending).items():
+            origins[key].add(prior)
+    claims = Counter(prior for keys in origins.values() for prior in keys)
+    claims.update(prior for prior in competing if prior in claims)
+    accepted = {k: [v for v in group if claims[v] == 1] for k, group in origins.items() if group}
+    index.attach_read_state(db, rows, accepted)
+    for key in pending.keys() & accepted.keys():
+        for prior in accepted[key]:
+            if prior in prior_pending:
+                retain_references(key, prior_pending[prior])
+    db.executemany('delete from pending_read where key=?', ((k,) for k, count in claims.items() if count == 1))
+    db.executemany('insert or replace into pending_read values(?,?,?,null)',
+                   ((key, json.dumps(h), h['day']) for key, h in pending.items()))
+
+
+def pending_hints(metadata, competitors=()):
+    pending = {key: settlement_hint(r) for key, r in metadata.items() if not r['booked']}
+    if not pending:
+        return pending
+    counts = Counter(h['merchant'] for h in pending.values())
+    counts.update(settlement_hint(r)['merchant'] for r in competitors if not r['booked'])
+    # Limit hashing to possible settlements, including across New Year.
+    candidates = {(r['account'], r['currency'], r['amount']) for r in metadata.values() if not r['booked']}
+    booked = defaultdict(set)
+    for r in [*metadata.values(), *competitors]:
+        if r['booked'] and (r['account'], r['currency'], r['amount']) in candidates:
+            booked[settlement_hint(r)['merchant']].add(date.fromisoformat(r['booking_date']))
+    for hint in pending.values():
+        day = date.fromisoformat(hint['day'])
+        if counts[hint['merchant']] > 1 or any(0 <= (d - day).days <= 7 for d in booked[hint['merchant']]):
+            hint['merchant'] = None
+    return {key: hint for key, hint in pending.items() if not metadata[key].get('source_conflict')}
+
+
+def encoded(value):
+    return json.dumps(value, ensure_ascii=False, default=str, separators=(',', ':')).encode()
+
+
+class Snapshot:
+    """One coherent all-year projection. All mutations run under the viewer lock."""
+    def __init__(self, inputs):
+        self.inputs = inputs
+        self.choices = decisions()
+        self.categories = CategoryIndex()
+        self.filter_values = []
+        self.reports = statement_report()
+        self.data = view(1, self.choices.copy(), year_range=(1, 9999), snapshot_cache=self)
+        if self.reports is None:
+            self.reports = {}
+            if self.data.get('private_diagnostics'):
+                self.data['audit']['checks'].append(dict(status='warning', code='statements_unavailable',
+                    area='PDF-Prüfungen', detail='Die PDF-Prüfergebnisse sind nicht verfügbar.'))
+        self.rows = {}
+        self.counts = Counter()
+        self.by_year = defaultdict(list)
+        for row in self.data['rows']:
+            key = row['key']
+            self.rows[key] = row if key not in self.rows else None
+            self.counts[tuple(row['category'])] += 1
+            self.by_year[int(row['booking_date'][:4])].append(row)
+        self.observation_years = {y for y, rows in self.by_year.items() if any(r.get('observation_only') for r in rows)}
+        self.parts = {}
+        self.digests = {}
+        for year in self.data['years']:
+            self.part(year, True)
+        self.payloads = OrderedDict()
+        self.invalidate()
+
+    def invalidate(self):
+        self.payloads.clear()
+        self.prepared = None
+        self.header_hash = None
+        self.revision = secrets.token_hex(16)
+
+    def valid(self):
+        return self.inputs == input_stamps() and self.db_version == index.version()
+
+    def version(self, scope):
+        return dict(version=1, scope=scope, revision=self.revision)
+
+    def part(self, year, observations):
+        if year not in self.parts:
+            rows = self.by_year[year]
+            full = encoded(rows)[1:-1]
+            legacy = full
+            if year in self.observation_years:
+                legacy = encoded([r for r in rows if not r.get('observation_only')])[1:-1]
+            self.parts[year] = legacy, full
+            digest = hashlib.sha256(full).hexdigest()
+            self.digests[year] = (digest if legacy is full else hashlib.sha256(legacy).hexdigest(), digest)
+        return self.parts[year][observations]
+
+    def manifest(self, scope, observations):
+        if self.header_hash is None:
+            self.header_hash = hashlib.sha256(encoded(self.header('0001', '9999'))).hexdigest()
+        parts = {}
+        for year in self.data['years']:
+            self.part(year, observations)
+            parts[f'{year:04d}'] = self.digests[year][observations]
+        return dict(self.version(scope), header=self.header_hash, parts=parts)
+
+    def recategorize(self, updated):
+        changed = {k for k in updated.keys() | self.choices.keys() if updated.get(k) != self.choices.get(k)}
+        updates = self.categories.project(self.rows, updated, changed)
+        if not self.valid():
+            raise Conflict
+        save_choices(updated)
+        if updates is None:
+            return None
+        # Only adopt our own replacement. A concurrent import or edit always
+        # forces a fresh view, even when it arrives during the file replacement.
+        written = file_stamp(choices)
+        if decisions() != updated:
+            return None
+        self.choices = updated
+        self.data['filters'] = cf.filters(updated)
+        for key, row in updates.items():
+            current = self.rows[key]
+            self.counts[tuple(current['category'])] -= 1
+            self.counts[tuple(row['category'])] += 1
+            current.clear()
+            current.update(row)
+            self.parts.pop(int(row['booking_date'][:4]), None)
+        self.filter_values.clear()
+        self.inputs[1][choices] = written
+        return list(updates.values())
+
+    def add_category(self, path):
+        with index.open() as db:
+            if not self.valid():
+                raise Conflict
+            db.execute('insert or ignore into categories values(?)', (json.dumps(path),))
+            version = index.version()
+        self.categories.catalog.add(tuple(path))
+        self.db_version = version
+        return []
+
+    def delta(self, scope, rows, requested, observations=False):
+        if rows is None:
+            return {}
+        previous = self.revision
+        self.invalidate()
+        active = {path for path, count in self.counts.items() if path and count}
+        self.data['categories'] = sorted(self.categories.catalog | active)
+        if not requested or not self.valid():
+            return {}
+        if not observations:
+            rows = [r for r in rows if not r.get('observation_only')]
+        return dict(self.version(scope), previous_revision=previous, rows=rows,
+                    categories=self.data['categories'], filters=self.data['filters'])
+
+    def header(self, start, end):
+        data = self.data.copy()
+        del data['rows']
+        del data['loaded_years']
+        data.update(version=1, fints_refresh=bool(refresh_dir))
+        data['statements'] = [r for y in sorted(self.reports) if start <= y <= end for r in self.reports[y]]
+        if 'paypal' in data:
+            payments = [p for p in data['paypal']['payments'] if start <= p['day'][:4] <= end]
+            data['paypal'] = dict(data['paypal'], payments=payments)
+        return data
+
+    def prefix(self, start, end, observations, row_years=None):
+        data = self.header(start, end)
+        data['revision'] = self.revision
+        data['loaded_years'] = [y for y in data['years'] if int(start) <= y <= int(end)
+                                and (row_years is None or y in row_years)]
+        blocks = [block for y in data['loaded_years'] if (block := self.part(y, observations))]
+        return b''.join([encoded(data)[:-1], b',"rows":[', b','.join(blocks), b'],"scope":'])
+
+    def payload(self, scope, start, end, compressed, observations=False, row_years=None):
+        key = scope, start, end, compressed, observations, row_years
+        if key in self.payloads:
+            self.payloads.move_to_end(key)
+            return self.payloads[key]
+        suffix = encoded(scope) + b'}'
+        if (compressed and row_years is None and start == '0001' and end == '9999' and self.prepared
+                and (observations or not self.observation_years)):
+            partial, state = self.prepared
+            stream = state.copy()
+            body = partial + stream.compress(suffix) + stream.flush()
+        else:
+            body = self.prefix(start, end, observations, row_years) + suffix
+            if compressed:
+                body = gzip.compress(body, compresslevel=1)
+        self.payloads[key] = body
+        if len(self.payloads) > 4:
+            self.payloads.popitem(last=False)
+        return body
+
+    def mark(self, change, scope, observations=False):
+        if 'keys' in change:
+            if not isinstance(change['keys'], list) or 'changes' in change or 'key' in change:
+                raise ValueError
+            items = [dict(read=change['read'], key=k) for k in change['keys']]
+            if 'previous' in change:
+                for item in items:
+                    item['previous'] = change['previous']
+        else:
+            if 'changes' in change and 'key' in change:
+                raise ValueError
+            items = change.get('changes', [change])
+        if not isinstance(items, list) or not items:
+            raise ValueError
+        writes = {}
+        for item in items:
+            key = item['key']
+            if (not isinstance(key, str) or key in writes or type(item['read']) is not bool
+                    or ('previous' in item and type(item['previous']) is not bool)):
+                raise ValueError
+            row = self.rows.get(key)
+            if (not row or (not observations and row.get('observation_only'))
+                    or ('previous' in item and item['previous'] != row['read'])):
+                raise Conflict
+            writes[key] = item['read']
+        previous = self.revision
+        with index.open() as db:
+            if not self.valid():
+                raise Conflict
+            edited = db.execute('select max(0,coalesce(max(edited),0))+1 from reading').fetchone()[0]
+            db.executemany('update reading set seen=?, edited=? where key=? and seen<>?',
+                           ((seen, edited, key, seen) for key, seen in writes.items()))
+            version = index.version()
+        for key, seen in writes.items():
+            row = self.rows[key]
+            row['read'] = seen
+            self.parts.pop(int(row['booking_date'][:4]), None)
+        if version != self.db_version:
+            self.db_version = version
+            self.invalidate()
+        return dict(self.version(scope), previous_revision=previous)
+
+
+cached = None
+
+
+def snapshot():
+    global cached
+    for _ in range(3):
+        try:
+            if cached is not None and cached.valid():
+                return cached
+            cached = Snapshot(input_stamps())
+            if cached.valid():
+                return cached
+        except (Changed, FileNotFoundError):
+            continue
+        except (OSError, sqlite3.Error, ValueError, LookupError, TypeError, ArithmeticError,
+                AttributeError, RuntimeError) as error:
+            print(f'Ledger snapshot unavailable ({type(error).__name__})', file=sys.stderr)
+            raise Changed from error
+    raise Changed
+
+
+def prewarm():
+    with lock:
+        current = snapshot()
+        if current.prepared:
+            return
+        revision = current.revision
+        prefix = current.prefix('0001', '9999', True)
+    # Compress immutable bytes off-lock. Each authenticated request appends
+    # its own scope and finishes a private copy of this gzip stream.
+    stream = zlib.compressobj(1, wbits=31)
+    partial = stream.compress(prefix)
+    with lock:
+        if cached is current and current.revision == revision and current.valid():
+            current.prepared = partial, stream
+
+
+def maintain_cache(stop):
+    while not stop.is_set():
+        try:
+            prewarm()
+        except Changed:
+            pass
+        except Exception as error:
+            print(f'Cache preparation failed ({type(error).__name__})', file=sys.stderr)
+        stop.wait(5)
+
+
+def update(change, snapshot):
+    year = int(change['year'])
+    changes = change.get('changes', [change])
+    if not isinstance(changes, list) or not 1 <= len(changes) <= 5000:
+        raise ValueError
+    targets = {item['key']: int(item.get('year', year)) for item in changes}
+    if any(not 1 <= y <= 9999 for y in targets.values()):
+        raise ValueError
+    current = snapshot.choices.copy()
+    rows = snapshot.rows
+    requested = {item['key'] for item in changes}
+    if any(not rows.get(key) or rows[key]['booking_date'][:4] != f'{targets[key]:04d}' for key in requested):
+        raise Conflict
+    if any(rows[key].get('statement_summary') or rows[key].get('observation_only') for key in requested):
+        raise Conflict
+    pending = snapshot.pending
+    seen = set()
+    categories = set(snapshot.data['categories'])
+    for item in changes:
+        key, category = item['key'], item['category']
+        row = rows[key]
+        if int(item.get('year', year)) != targets[key] or list(row['category']) != item['previous']:
+            raise Conflict
+        if category is not None and not valid(category):
+            raise ValueError
+        if item.get('rule'):
+            if 'expected_rule_id' in item and item['expected_rule_id'] != row.get('rule_id'):
+                raise Conflict
+            if not row.get('can_rule'):
+                raise ValueError
+            key = row['rule_id']
+            if not key or (category and category[0] == 'Umbuchungen'):
+                raise ValueError
+            if current.get(key) != item.get('previousRule'):
+                raise Conflict
+        elif row.get('settled_from'):
+            prior = row['settled_from']
+            current.pop(prior, None)
+            current.pop('pending:' + prior, None)
+        if key in seen:
+            raise ValueError
+        seen.add(key)
+        if category is None:
+            current.pop(key, None)
+            current.pop('pending:' + key, None)
+        elif tuple(category) in categories or category == row.get('suggestion'):
+            current[key] = category
+            if key in pending:
+                current['pending:' + key] = pending[key]
+            else:
+                current.pop('pending:' + key, None)
+        else:
+            raise ValueError
+    return snapshot.recategorize(current)
+
+
+def save_choices(current):
+    temp = choices.with_suffix('.tmp')
+    with temp.open('w') as stream:
+        stream.write(json.dumps(current, ensure_ascii=False))
+        stream.flush()
+        os.fsync(stream.fileno())
+    temp.replace(choices)
+    directory = os.open(choices.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+refresh_dir = Path(os.environ['BANK_REFRESH_DIR']) if os.getenv('BANK_REFRESH_DIR') else None
+refresh_ticket = None
+refresh_lock = threading.Lock()
+
+
+def refresh_status():
+    path = refresh_dir / 'status'
+    state = json.loads(path.read_text()) if path.exists() else {}
+    if state.get('active') and time.monotonic() - state['started'] > 900:
+        state['active'] = 'interrupted'
+    state.pop('started', None)
+    return state
+
+
+def request_refresh(client, change):
+    global refresh_ticket
+    if change == {'action': 'prepare'}:
+        code = secrets.token_urlsafe(32)
+        refresh_ticket = (client, code, time.monotonic() + 60)
+        return {'nonce': code}
+    if not isinstance(change, dict) or change.get('action') != 'confirm':
+        raise ValueError
+    if (not refresh_ticket or refresh_ticket[0] != client or time.monotonic() >= refresh_ticket[2]
+            or not hmac.compare_digest(refresh_ticket[1], change.get('nonce', ''))):
+        raise Conflict
+    refresh_ticket = None
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(5)
+        peer.connect(str(refresh_dir / 'request'))
+        peer.sendall(b'start')
+        if peer.recv(16) != b'ready':
+            raise Conflict
+        peer.sendall(b'confirm')
+        if peer.recv(16) != b'accepted':
+            raise OSError
+    return {'accepted': True}
+
+
+class Tailscale(HTTPConnection):
+    def connect(self):
+        self.sock = socket.socket(socket.AF_UNIX)
+        self.sock.settimeout(self.timeout)
+        self.sock.connect('/var/run/tailscale/tailscaled.sock')
+
+
+def whois(peer):
+    try:
+        client = Tailscale('local-tailscaled.sock', timeout=5)
+        try:
+            client.request('GET', '/localapi/v0/whois?' + urlencode({'addr': f'{peer[0]}:{peer[1]}'}))
+            response = client.getresponse()
+            if response.status != 200:
+                raise ValueError
+            return json.load(response)
+        finally:
+            client.close()
+    except FileNotFoundError:
+        return json.loads(subprocess.check_output(['tailscale', 'whois', '--json', peer[0]], timeout=5))
+
+
+def static_file(path, stamp):
+    font_digest = None
+    if path == root / 'style.css' and os.getenv('BANK_FONT'):
+        font = Path(os.environ['BANK_FONT'])
+        try:
+            _, font_digest, _ = asset_bytes(font, file_stamp(font), None)
+        except OSError:
+            pass
+    return asset_bytes(path, stamp, font_digest)
+
+
+@lru_cache(maxsize=32)
+def asset_bytes(path, stamp, font_digest):
+    body = path.read_bytes()
+    if path == root / 'style.css':
+        if font_digest:
+            body = body.replace(b"url('/inter.ttf')", f"url('/inter.ttf?v={font_digest}')".encode())
+        else:
+            body = body.replace(b"url('/inter.ttf') format('truetype')", b"local('Inter')")
+    compressed = gzip.compress(body, compresslevel=1) if len(body) > 1024 else None
+    return body, hashlib.sha256(body).hexdigest(), compressed
+
+
+def versioned_index():
+    body = (root / 'index.html').read_bytes()
+    for route in assets:
+        if route == '/':
+            continue
+        path = root / route[1:]
+        try:
+            _, digest, _ = static_file(path, file_stamp(path))
+        except FileNotFoundError:
+            continue
+        body = body.replace(f'"{route}"'.encode(), f'"{route}?v={digest}"'.encode())
+    return body
+
+
+class Handler(BaseHTTPRequestHandler):
+    timeout = 20
+    protocol_version = 'HTTP/1.1'
+    error_message_format = """<!doctype html><html lang="de"><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>Bank Sinatra</title><h1>Bank Sinatra</h1>
+        <p>Fehler %(code)d · %(explain)s</p></html>"""
+
+    def send_error(self, code, message=None, explain=None):
+        explanations = {400: 'Die Anfrage ist ungültig.', 403: 'Zugriff verweigert.',
+                        404: 'Die Seite wurde nicht gefunden.',
+                        415: 'Bitte sende UTF-8-JSON mit dem Typ application/json.',
+                        409: 'Die Daten haben sich geändert. Bitte lade die Ansicht neu.',
+                        503: 'Die Daten sind vorübergehend nicht verfügbar. Bitte versuche es später erneut.'}
+        super().send_error(code, explain=explanations.get(code, 'Die Anfrage konnte nicht verarbeitet werden.'))
+
+    @property
+    def scheme(self):
+        return 'https' if isinstance(self.connection, ssl.SSLSocket) else 'http'
+
+    def log_request(self, code='-', size='-'):
+        self.log_message('%s %s', self.command, code)
+
+    def authorized(self):
+        if self.headers.get('Host') not in self.server.hosts:
+            return False
+        principal = 'local'
+        if token:
+            if not (hmac.compare_digest(self.headers.get('Authorization', '').encode(), ('Bearer ' + token).encode())
+                    or any(hmac.compare_digest(c.strip().encode(), ('bs=' + session).encode())
+                           for c in self.headers.get('Cookie', '').split(';'))):
+                return False
+        else:
+            try:
+                who = whois(self.client_address)
+                user, node = who['UserProfile'], who['Node']
+                tag = os.getenv('OWNER_TAG')
+                if user.get('LoginName') != os.environ['OWNER'] and not (tag and tag in (node.get('Tags') or [])):
+                    return False
+                principal = [user.get('ID'), user.get('LoginName'), node['ID']]
+            except (OSError, HTTPException, subprocess.SubprocessError, KeyError, ValueError, TypeError, AttributeError):
+                return False
+        query = parse_qs(urlsplit(self.path).query, keep_blank_values=True)
+        self.observations = query.get('observations') == ['1']
+        context = encoded([self.scheme, self.headers['Host'], principal, self.observations])
+        self.scope = hmac.digest(cache_secret, b'scope:' + context, 'sha256').hex()
+        return True
+
+    def accepts_gzip(self):
+        for entry in self.headers.get('Accept-Encoding', '').lower().split(','):
+            name, *params = entry.split(';')
+            if name.strip() == 'gzip':
+                try:
+                    return not params or 0 < float(params[0].strip().removeprefix('q=')) <= 1
+                except ValueError:
+                    return False
+        return False
+
+    def send(self, body, mime='application/json', *, compressed=False, status=200, immutable=False):
+        if not compressed and len(body) > 1024 and self.accepts_gzip():
+            body = gzip.compress(body, compresslevel=1)
+            compressed = True
+        self.send_response(status)
+        if compressed:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Cache-Control', 'private, max-age=31536000, immutable' if immutable else 'no-store')
+        self.send_header('Content-Type', mime if mime.startswith('font/') else mime + '; charset=utf-8')
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        view = memoryview(body)
+        for offset in range(0, len(body), 65536):
+            self.wfile.write(view[offset:offset + 65536])
+
+    def login(self, failed=False):
+        error = '<p role="alert">Zugangsschlüssel ungültig. Bitte versuche es erneut.</p>' if failed else ''
+        html = f"""<!doctype html><html lang="de"><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width,initial-scale=1">
+            <title>Bank Sinatra</title><link rel="stylesheet" href="/style.css">
+            <body class="login"><form method="post" action="/session">
+            <h1>Bank Sinatra</h1>{error}<label>Zugangsschlüssel
+            <input type="password" name="token" autocomplete="current-password" required></label>
+            <button>Anmelden</button></form></body></html>"""
+        self.send(html.encode(), 'text/html', status=403 if failed else 200)
+
+    def asset(self, path, mime, query=''):
+        try:
+            body, digest, compressed = static_file(path, file_stamp(path))
+        except OSError:
+            return self.send_error(404)
+        if query.startswith('v=') and query != 'v=' + digest:
+            return self.send_error(404)
+        if compressed and self.accepts_gzip():
+            return self.send(compressed, mime, compressed=True, immutable=query == 'v=' + digest)
+        self.send(body, mime, immutable=query == 'v=' + digest)
+
+    def do_GET(self):
+        if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Length', '0') != '0':
+            return self.send_error(400)
+        url = urlsplit(self.path)
+        if token and url.path == '/style.css' and not url.query and self.headers.get('Host') in self.server.hosts:
+            return self.asset(root / 'style.css', 'text/css')
+        if not self.authorized():
+            if token and url.path == '/' and self.headers.get('Host') in self.server.hosts:
+                return self.login()
+            return self.send_error(403)
+        if url.path == '/api/v1/fints' and refresh_dir:
+            return self.send(json.dumps(refresh_status()).encode())
+        if url.path == '/api/v1/version':
+            try:
+                with lock:
+                    version = snapshot().manifest(self.scope, self.observations)
+            except Changed:
+                return self.send_error(503)
+            key = hmac.digest(cache_secret, b'cache:' + self.scope.encode(), 'sha256')
+            return self.send(encoded(dict(version, cache_key=base64.b64encode(key).decode())))
+        if url.path in ('/data', '/api/v1/data'):
+            query = parse_qs(url.query, keep_blank_values=True)
+            year = query.get('year', [''])[0]
+            start = query.get('from_year', [year])[0]
+            end = query.get('to_year', [year])[0]
+            revision = query.get('revision', [None])[0]
+            row_years = None
+            if len(query.get('revision', [])) > 1 or len(query.get('row_years', [])) > 1:
+                return self.send_error(400)
+            if 'row_years' in query:
+                if not revision or (start, end) != ('0001', '9999'):
+                    return self.send_error(400)
+                selection = query['row_years'][0]
+                row_years = selection.split(',') if selection else []
+            if start > end or not all(y.isascii() and y.isdigit() and len(y) == 4
+                                      for y in (year, start, end, *(row_years or []))):
+                return self.send_error(400)
+            if row_years is not None:
+                row_years = frozenset(map(int, row_years))
+            compressed = self.accepts_gzip()
+            try:
+                with lock:
+                    current = snapshot()
+                    if revision is not None and revision != current.revision:
+                        raise Conflict
+                    body = current.payload(self.scope, start, end, compressed, self.observations, row_years)
+                    if revision is not None and not current.valid():
+                        raise Conflict
+            except Conflict:
+                return self.send_error(409)
+            except (Changed, OSError, sqlite3.Error):
+                return self.send_error(503)
+            self.send(body, compressed=compressed)
+        elif url.path == '/inter.ttf' and os.environ.get('BANK_FONT'):
+            self.asset(Path(os.environ['BANK_FONT']), 'font/ttf', url.query)
+        elif url.path == '/':
+            self.send(versioned_index(), assets['/'])
+        elif url.path in assets:
+            self.asset(root / url.path[1:], assets[url.path], url.query)
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        origin = self.headers.get('Origin')
+        if self.headers.get('Host') not in self.server.hosts or (origin != self.scheme + '://' + self.headers['Host'] and
+                (origin is not None or self.headers.get('X-Bank-Sinatra') != '1')):
+            return self.send_error(403)
+        try:
+            if 'Transfer-Encoding' in self.headers or len(self.headers.get_all('Content-Length', [])) != 1:
+                raise ValueError
+            size = int(self.headers['Content-Length'])
+            if not 0 < size <= 2097152:
+                raise ValueError
+            if token and self.path == '/session':
+                supplied = parse_qs(self.rfile.read(size).decode()).get('token', [''])[0]
+                if not hmac.compare_digest(supplied.encode(), token.encode()):
+                    return self.login(failed=True)
+                self.send_response(303)
+                secure = '; Secure' if self.scheme == 'https' else ''
+                self.send_header('Set-Cookie', f'bs={session}; HttpOnly; SameSite=Strict; Path=/{secure}')
+                self.send_header('Location', '/')
+                self.send_header('Content-Length', '0')
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            if not self.authorized():
+                return self.send_error(403)
+            charset = self.headers.get_param('charset')
+            if (self.headers.get_content_type() != 'application/json'
+                    or charset is not None and str(charset).lower() != 'utf-8'):
+                return self.send_error(415)
+            change = json.loads(self.rfile.read(size))
+            if self.path == '/api/v1/fints' and refresh_dir:
+                if origin != self.scheme + '://' + self.headers['Host']:
+                    return self.send_error(403)
+                try:
+                    with refresh_lock:
+                        result = request_refresh((self.client_address[0], origin), change)
+                except OSError:
+                    return self.send_error(503)
+                return self.send(json.dumps(result).encode())
+            result = {}
+            path = urlsplit(self.path).path
+            delta = change.pop('delta', False)
+            if type(delta) is not bool:
+                raise ValueError
+            with lock:
+                updates = None
+                if path == '/api/v1/categories':
+                    if not valid(change['category']):
+                        raise ValueError
+                    current = snapshot()
+                    updates = current.add_category(change['category'])
+                elif path in ('/category', '/api/v1/category'):
+                    current = snapshot()
+                    updates = update(change, current)
+                elif path == '/api/v1/read':
+                    result = snapshot().mark(change, self.scope, self.observations)
+                elif path == '/api/v1/filters':
+                    current = snapshot()
+
+                    def save(updated):
+                        nonlocal updates
+                        updates = current.recategorize(updated)
+
+                    result = cf.update(change, current.choices, lambda *a, **kw: current.data, save, Conflict,
+                                       cache=current.filter_values)
+                else:
+                    return self.send_error(404)
+                if updates is not None:
+                    result = current.delta(self.scope, updates, delta, self.observations)
+        except (Changed, OSError, sqlite3.Error):
+            return self.send_error(503)
+        except Conflict:
+            return self.send_error(409)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            return self.send_error(400)
+        self.send(encoded(result))
+
+
+def start_tls():
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.load_cert_chain(os.environ['BANK_TLS_CERT'], os.environ['BANK_TLS_KEY'])
+    tls_port = int(os.environ['BANK_TLS_PORT'])
+    if not 1 <= tls_port <= 65535 or tls_port == port:
+        raise ValueError
+    server = ThreadingHTTPServer((address, tls_port), Handler)
+    server.hosts = {f'{name.rsplit(":", 1)[0]}:{tls_port}' for name in hosts}
+    if tls_port == 443:
+        server.hosts.update(name.rsplit(':', 1)[0] for name in hosts)
+    try:
+        server.socket = context.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
+    except Exception:
+        server.server_close()
+        raise
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+
+if __name__ == '__main__':
+    server = ThreadingHTTPServer((address, port), Handler)
+    server.hosts = hosts
+    if os.getenv('BANK_TLS_PORT'):
+        try:
+            start_tls()
+        except (KeyError, OSError, ValueError) as error:
+            server.server_close()
+            sys.exit(f'Configured HTTPS listener unavailable ({type(error).__name__})')
+    stop = threading.Event()
+    worker = threading.Thread(target=maintain_cache, args=(stop,), daemon=True)
+    worker.start()
+    try:
+        server.serve_forever()
+    finally:
+        stop.set()
+        worker.join()

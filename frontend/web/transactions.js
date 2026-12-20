@@ -1,0 +1,586 @@
+// The ledger arrives in descending booking order. Build other orders on demand
+// for matching rows only. Retain the result when changing views or columns.
+const byKey=new Map(),orders=new Map()
+const searchable=new WeakMap(),formatted=new WeakMap()
+const searchResults=new Map()
+let searchScope
+const collate=new Intl.Collator('de',{numeric:true}).compare
+const filterButtons=[...document.querySelectorAll('[data-filter]')]
+const quickFilter=document.getElementById('quickFilter')
+for(const b of filterButtons)quickFilter.add(new Option(b.textContent,b.dataset.filter))
+quickFilter.onchange=()=>{filter=quickFilter.value;render()}
+const mobileRail=window.matchMedia('(max-width:790px)')
+const tree=document.getElementById('tree')
+let desktopTreeOpen=tree.open
+function fitTree(){
+  if(mobileRail.matches){
+    desktopTreeOpen=tree.open
+    tree.open=false
+  }else tree.open=desktopTreeOpen
+}
+fitTree()
+mobileRail.addEventListener('change',fitTree)
+tree.addEventListener('click',event=>{
+  if(mobileRail.matches&&event.target.closest('[data-category]')){
+    tree.open=false
+    tree.querySelector('summary').focus({preventScroll:true})
+  }
+})
+const list=document.getElementById('list')
+let resultKey
+let listStatus='',selectable=0,counts,activeCategory
+const filteredKeys=new Set()
+function discardTransactions(){
+  list.hidden=true
+  // The reused spacer rows would otherwise keep the detached body and its rows alive.
+  document.getElementById('rows')?.replaceChildren()
+  topGap.remove()
+  bottomGap.remove()
+  list.replaceChildren()
+  tree.replaceChildren()
+  quickFilter.replaceChildren()
+  shown=[]
+  offsets=[]
+  windowStart=windowEnd=-1
+  labelAccounts=null
+  accountLabels=new WeakMap()
+  activeCategory=resultKey=searchScope=headerKey=null
+  listStatus=''
+  for(const collection of [byKey,orders,searchResults,filteredKeys,selected,mounted,plannedReads])collection.clear()
+}
+// Account labels number equal names (#2) across the whole account list. Rows can
+// outlive a refresh, so tie these labels to the account list they came from.
+let labelAccounts,accountLabels=new WeakMap()
+function display(row,k){
+  if(k==='account'){
+    if(labelAccounts!==data.accounts){
+      labelAccounts=data.accounts
+      accountLabels=new WeakMap()
+    }
+    let label=accountLabels.get(row)
+    if(label===undefined)accountLabels.set(row,label=accountLabel(row))
+    return label
+  }
+  let fields=formatted.get(row)
+  if(!fields)formatted.set(row,fields={})
+  return fields[k]??=value(row,k)
+}
+function searchDay(d){
+  return d?d.slice(8)+'.'+d.slice(5,7)+'.'+d.slice(0,4):''
+}
+function searchText(r){
+  const cached=searchable.get(r)
+  if(cached!==undefined)return cached
+  const amount=String(r.amount)
+  const purpose=value(r,'purpose'),booking=value(r,'booking_text')
+  const sameDate=r.value_date===r.booking_date
+  const text=[r.account,r.name,r.purpose,purpose===r.purpose?'':purpose,r.booking_text,booking===r.booking_text?'':booking,
+    r.booking_date,searchDay(r.booking_date),sameDate?'':r.value_date,sameDate?'':searchDay(r.value_date),
+    amount,amount.replace('.',','),r.currency,path(r.category),
+    r.counterparty_account,r.counterparty_bank,r.comment,r.end_to_end_reference,r.mandate_reference,
+    r.creditor_id,r.return_reason,r.source,r.sources,r.enriched_by,value(r,'source'),value(r,'status'),value(r,'assignment')].join(' ').toLowerCase()
+  searchable.set(r,text)
+  return text
+}
+function indexTransactions(){
+  orders.clear()
+  searchResults.clear()
+  byKey.clear()
+  const rows=data.rows
+  resultKey=null
+  for(const r of rows)byKey.set(r.key,byKey.has(r.key)?null:r)
+  let i=0
+  function prepare(){
+    if(rows!==data?.rows)return
+    const end=Math.min(i+400,rows.length)
+    for(;i<end;i++){
+      searchText(rows[i])
+      decimalParts(rows[i])
+    }
+    if(i<rows.length)(window.requestIdleCallback||setTimeout)(prepare)
+  }
+  ;(window.requestIdleCallback||setTimeout)(prepare)
+}
+function orderedRows(){
+  if(!orders.has(sort)){
+    const numeric=sort==='amount'
+    const entries=orders.get('booking_date').map(r=>({r,key:numeric?Number(r.amount):sort.endsWith('_date')?r[sort]||'':value(r,sort)}))
+    entries.sort(numeric?(a,b)=>a.r.currency===b.r.currency?b.key-a.key:collate(b.r.currency,a.r.currency):
+      (a,b)=>collate(b.key,a.key))
+    orders.set(sort,entries.map(entry=>entry.r))
+  }
+  const ordered=orders.get(sort)
+  return direction===-1?ordered:ordered.slice().reverse()
+}
+function filterCounts(){
+  for(const [i,b] of filterButtons.entries()){
+    const f=b.dataset.filter
+    b.classList.toggle('active',filter===f)
+    b.setAttribute('aria-pressed',String(filter===f))
+    b.dataset.label??=b.textContent
+    b.textContent=b.dataset.label+' '+counts[f]
+    quickFilter.options[i].textContent=b.textContent
+    b.onclick=()=>{filter=f;render()}
+  }
+  quickFilter.value=filter
+}
+function filterRows(){
+  const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
+  // Both full snapshots and in-place read updates advance the revision.
+  const scope=JSON.stringify([data.revision,unboundDepot,accountKey,account,category,advanced.signature()])
+  const query=q.join(' '),key=JSON.stringify([scope,filter,query])
+  if(key===resultKey)return
+  resultKey=key
+  if(scope!==searchScope){
+    searchResults.clear()
+    searchScope=scope
+  }
+  // Cached matches precede the quick filters so their counts remain correct.
+  // Adding characters to an AND query can only narrow the result.
+  let candidates=searchResults.get(query)
+  const collect=query&&!candidates?[]:null
+  if(collect)for(const [prefix,hits] of searchResults){
+    if(query.startsWith(prefix)&&(!candidates||hits.length<candidates.length))candidates=hits
+  }
+  const result=[]
+  filteredKeys.clear()
+  counts={all:0,open:0,unread:0,read:0,pending:0,pairs:0}
+  let proposals=0,summaries=0,observations=0
+  const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
+  for(const r of standalone?[]:candidates||data.rows){
+    if(!candidates){
+      if(accountKey?accountKey!==r.account_key:account&&account!==r.account)continue
+      if(category.length&&!category.every((v,i)=>v===r.category[i]))continue
+      if(!advanced.matches(r))continue
+    }
+    if(collect){
+      const text=searchText(r)
+      if(q.length===1?!text.includes(q[0]):!q.every(word=>text.includes(word)))continue
+      collect.push(r)
+    }
+    if(informational(r)){
+      if(filter==='all'){
+        if(r.observation_only)observations++
+        else summaries++
+        result.push(r)
+      }
+      continue
+    }
+    const open=!r.category.length,pairs=r.category[0]==='Umbuchungen'
+    const state=r.read?'read':'unread'
+    filteredKeys.add(r.key)
+    counts.all++
+    counts[state]++
+    if(open)counts.open++
+    if(pairs)counts.pairs++
+    if(!r.booked)counts.pending++
+    if(filter==='all'||filter===state||filter==='open'&&open||filter==='pairs'&&pairs||filter==='pending'&&!r.booked){
+      result.push(r)
+      if(r.suggestion)proposals++
+    }
+  }
+  if(collect){
+    if(searchResults.size>=4)searchResults.delete(searchResults.keys().next().value)
+    searchResults.set(query,collect)
+  }
+  selectable=result.length-summaries-observations
+  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?selectable+(selectable===1?' Buchung':' Buchungen')+
+    (proposals?' · '+proposals+(proposals===1?' Vorschlag':' Vorschläge'):'')+
+    (observations?' · '+observations+(observations===1?' PayPal-Hinweis nicht mitgezählt':' PayPal-Hinweise nicht mitgezählt'):'')+
+    (summaries?' · '+summaries+(summaries===1?' Kartenabrechnung nicht mitgezählt':' Kartenabrechnungen nicht mitgezählt'):''):'Keine passenden Buchungen'
+  filterCounts()
+  orders.clear()
+  orders.set('booking_date',result)
+}
+function render(reset=true){
+  if(!data)return
+  if(advanced.rollForward())yearOptions()
+  const a=data.accounts.find(isCurrentAccount)
+  el('title').textContent=a?accountLabel(a):account||'Alle Konten'
+  const id=JSON.stringify(category)
+  if(!activeCategory?.isConnected||activeCategory.dataset.category!==id){
+    activeCategory?.classList.remove('active')
+    activeCategory=[...el('categories').querySelectorAll('[data-category]')].find(item=>item.dataset.category===id)
+    activeCategory?.classList.add('active')
+  }
+  el('clear').hidden=!category.length
+  el('clear').textContent=path(category)+' ×'
+  el('clear').title='Filter für '+path(category)+' entfernen'
+  el('clear').setAttribute('aria-label',el('clear').title)
+  el('available').textContent=a?.available!=null?'Verfügbar'+(a.available_at?' (Stand '+date(a.available_at)+')':'')+' · '+euros(a.available,a.available_currency||'EUR'):''
+  const previous=reset||list.hidden?null:captureSelection()
+  if(mode==='trend'&&data.holdings?.some(d=>matchesDepot(d))){
+    bankViews.overview()
+    return hideTable()
+  }
+  filterRows()
+  const before=shown,prior=cursor
+  shown=mode==='breakdown'?orders.get('booking_date'):orderedRows()
+  bankViews.overview()
+  if(list.hidden)return hideTable()
+  table(previous)
+  if(!saving||!previous?.keys.size||!selectable)return
+  if(selected.size){
+    if(cursor!==prior)reveal(cursor)
+    return
+  }
+  // A rule or bulk edit can remove neighbours as well. Continue in the old
+  // reading order from the first selected booking that left the result.
+  const start=before.findIndex(row=>previous.keys.has(row.key))
+  // Avoid indexing the entire result when only the current row disappeared.
+  if(shown[start]&&!informational(shown[start])&&shown[start].key===before[start+1]?.key)return choose(start)
+  const remaining=new Map()
+  shown.forEach((row,i)=>{if(!informational(row))remaining.set(row.key,i)})
+  for(let i=start+1;i<before.length;i++){
+    const next=remaining.get(before[i].key)
+    if(next!==undefined)return choose(next)
+  }
+  for(let i=start-1;i>=0;i--){
+    const previousIndex=remaining.get(before[i].key)
+    if(previousIndex!==undefined)return choose(previousIndex)
+  }
+  choose(remaining.values().next().value)
+}
+function hideTable(){
+  selected.clear()
+  cursor=anchor=-1
+  list.removeAttribute('aria-activedescendant')
+  el('inspector').hidden=true
+}
+function captureSelection(){
+  const first=indexAt(list.scrollTop)
+  return {
+    keys:new Set(Array.from(selected,i=>shown[i].key)),
+    cursor:shown[cursor]?.key,anchor:shown[anchor]?.key,backwards:anchor>cursor,
+    first:list.scrollTop?shown[first]?.key:null,offset:list.scrollTop-(offsets[first]||0),top:list.scrollTop
+  }
+}
+function table(previous=captureSelection()){
+  if(list.hidden)return
+  selected.clear()
+  cursor=anchor=-1
+  let first=-1,lastSelected=-1
+  if(previous)for(let i=0;i<shown.length;i++){
+    if(selected.size===previous.keys.size&&(first>=0||previous.first==null)&&
+      (cursor>=0||previous.cursor==null)&&(anchor>=0||previous.anchor==null))break
+    const r=shown[i]
+    if(r.key===previous.first)first=i
+    if(r.key===previous.cursor)cursor=i
+    if(r.key===previous.anchor)anchor=i
+    if(!informational(r)&&previous.keys.has(r.key)){
+      selected.add(i)
+      lastSelected=i
+    }
+  }
+  if(selected.size&&(anchor<0||cursor<0)){
+    const firstSelected=selected.values().next().value
+    if(anchor<0)anchor=previous.backwards?lastSelected:firstSelected
+    if(cursor<0)cursor=previous.backwards?firstSelected:lastSelected
+  }
+  buildHeader()
+  inspect()
+  layout()
+  const target=first<0?previous?.top||0:offsets[first]+previous.offset
+  const top=Math.max(0,Math.min(target,offsets[shown.length]+el('head').offsetHeight-list.clientHeight))
+  paint(top,true)
+  list.scrollTop=top
+  mark()
+}
+function sortTransactions(column,order){
+  sort=column
+  direction=order
+  if(list.hidden)return
+  const previous=captureSelection()
+  previous.top=0
+  previous.first=null
+  shown=orderedRows()
+  table(previous)
+  reveal(cursor)
+}
+let headerKey
+function buildHeader(){
+  const signature=[...columns,sort,direction].join()
+  if(signature===headerKey)return
+  headerKey=signature
+  list.classList.toggle('standard',columns.join()===defaults.join())
+  const head=node('tr')
+  head.setAttribute('role','row')
+  head.setAttribute('aria-rowindex',1)
+  const all=node('input')
+  all.type='checkbox'
+  all.id='all'
+  all.setAttribute('aria-label','Alle Buchungen ohne Kartenabrechnungen und PayPal-Hinweise auswählen')
+  all.onchange=()=>selectAll(all.checked)
+  const first=node('th')
+  first.setAttribute('role','columnheader')
+  first.append(all)
+  head.append(first)
+  let min=55
+  const widths=columns.map(k=>{
+    const size={booking_date:104,value_date:118,amount:142,category:146,party:185}[k]||150
+    min+=size
+    return 'minmax('+size+'px,'+(k==='party'?4:k==='category'?1.5:1)+'fr)'
+  })
+  list.style.setProperty('--tracks','55px '+widths.join(' '))
+  list.style.setProperty('--minimum',min+'px')
+  for(const k of columns){
+    const cell=node('th','',k)
+    cell.setAttribute('role','columnheader')
+    if(k===sort)cell.setAttribute('aria-sort',direction===1?'ascending':'descending')
+    cell.append(button(labels[k]+(k===sort?(direction===1?' ↑':' ↓'):''),()=>{
+      sortTransactions(k,k===sort?-direction:1)
+      el('head').querySelector('[aria-sort] button').focus({preventScroll:true})
+    }))
+    head.append(cell)
+  }
+  el('head').replaceChildren(head)
+}
+
+// Fixed grid tracks make scroll offsets independent of the currently mounted
+// rows. Day headers have their own height and belong to the first row of a day.
+let offsets=[],dayHeight,rowHeight,windowStart=-1,windowEnd=-1
+const mounted=new Map()
+function startsDay(i){
+  return sort==='booking_date'&&prefs.days!==false&&shown[i].booking_date!==shown[i-1]?.booking_date
+}
+function layout(){
+  const style=getComputedStyle(list)
+  dayHeight=parseFloat(style.getPropertyValue('--day-height'))
+  rowHeight=parseFloat(style.getPropertyValue('--row-height'))
+  offsets=new Float64Array(shown.length+1)
+  let days=0
+  for(let i=0;i<shown.length;i++){
+    if(startsDay(i))days++
+    offsets[i+1]=(i+1)*rowHeight+days*dayHeight
+  }
+  list.setAttribute('aria-rowcount',1+shown.length+days)
+}
+function indexAt(y){
+  let lo=0,hi=shown.length
+  while(lo<hi){
+    const mid=(lo+hi)>>1
+    if(offsets[mid+1]<=y)lo=mid+1
+    else hi=mid
+  }
+  return lo
+}
+function dayHeader(i){
+  const day=shown[i].booking_date,booked=[],pending=[]
+  for(let j=i;shown[j]?.booking_date===day;j++){
+    const r=shown[j]
+    if(informational(r))continue
+    if(r.booked)booked.push(r)
+    else pending.push(r)
+  }
+  const header=node('tr','','day'),cell=node('th'),line=node('div','','line')
+  header.setAttribute('role','row')
+  cell.setAttribute('role','rowheader')
+  cell.colSpan=columns.length+1
+  const stamp=weekday.format(new Date(day+'T12:00:00'))
+  line.append(node('span',stamp))
+  if(booked.length)line.append(node('b',totals(booked)))
+  if(pending.length)line.append(node('b','Vorgemerkt '+totals(pending),'reserved'))
+  line.title=[...line.children].map(c=>c.textContent).join(' · ')
+  cell.append(line)
+  header.append(cell)
+  return header
+}
+function readButton(b,r){
+  b.classList.toggle('unread',!r.read)
+  b.title=r.read?'Gelesen · Als ungelesen markieren':'Ungelesen · Als gelesen markieren'
+  b.setAttribute('aria-label',b.title)
+}
+function mount(i){
+  const r=shown[i],tr=node('tr','','entry')
+  tr.id='entry-'+i
+  tr.setAttribute('role','row')
+  const check=node('input')
+  check.type='checkbox'
+  check.disabled=informational(r)
+  check.tabIndex=-1
+  check.setAttribute('aria-label',r.observation_only?'PayPal-Hinweis (nicht auswählbar)':r.statement_summary?'Kartenabrechnung (nicht auswählbar)':'Buchung auswählen')
+  const cell=node('td','','rowControls')
+  cell.setAttribute('role','gridcell')
+  cell.append(check)
+  const read=button('',e=>{
+    e.stopPropagation()
+    setRead([r])
+  })
+  read.className='read'
+  read.tabIndex=-1
+  if(!informational(r)){
+    readButton(read,r)
+    cell.append(read)
+  }
+  tr.append(cell)
+  for(const k of columns){
+    const text=display(r,k)
+    const td=node('td',text,k+(k==='amount'&&Number(r.amount)>0?' positive':''))
+    td.setAttribute('role','gridcell')
+    td.title=text
+    if(k==='category'&&!informational(r)){
+      const tag=button(r.category.at(-1)||'Zuordnen …',e=>{
+        e.stopPropagation()
+        if(!selected.has(i))choose(i)
+        pickCategory()
+      })
+      tag.className='ribbon'+(r.category.length?'':' empty')
+      tag.dataset.tone=tone(r.category)
+      tag.title=r.category.length?text:'Kategorie zuordnen'
+      td.replaceChildren(tag)
+    }
+    if(k==='party'&&r.purpose){
+      td.append(node('small',display(r,'purpose')))
+      td.title+='\n'+display(r,'purpose')
+    }
+    if(k==='amount'){
+      if(r.observation_only){
+        td.classList.add('noticeAmount')
+        td.append(node('small','PayPal-Hinweis'))
+        td.title+=' · Nicht mitgezählt'
+      }else if(!r.booked&&!columns.includes('status'))td.append(node('small','Vorgemerkt','reserved'))
+      if(r.source_conflict){
+        const flag=node('span','!','conflict')
+        flag.title='Abweichende Angaben aus verschiedenen Quellen'
+        flag.setAttribute('role','img')
+        flag.setAttribute('aria-label',flag.title)
+        td.prepend(flag)
+      }
+    }
+    tr.append(td)
+  }
+  tr.onclick=e=>{
+    list.focus({preventScroll:true})
+    choose(i,e.shiftKey,e.ctrlKey||e.metaKey||e.target===check)
+    if(mobileRail.matches&&e.detail&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.target!==check&&!el('inspector').hidden)
+      el('inspector').scrollIntoView({block:'nearest'})
+  }
+  const heading=startsDay(i)?dayHeader(i):null
+  const position=2+i+(offsets[i+1]-(i+1)*rowHeight)/dayHeight
+  tr.setAttribute('aria-rowindex',position)
+  heading?.setAttribute('aria-rowindex',position-1)
+  return {tr,check,read,heading}
+}
+const topGap=document.createElement('tr'),bottomGap=document.createElement('tr')
+for(const spacer of [topGap,bottomGap]){
+  spacer.className='gap'
+  spacer.setAttribute('aria-hidden','true')
+}
+function paint(top=list.scrollTop,force=false){
+  if(list.hidden)return
+  const start=Math.max(0,indexAt(top)-6)
+  const end=Math.min(shown.length,indexAt(top+list.clientHeight)+7)
+  if(!force&&start===windowStart&&end===windowEnd)return
+  windowStart=start
+  windowEnd=end
+  const body=el('rows')
+  if(force){
+    mounted.clear()
+    body.replaceChildren(topGap,bottomGap)
+  }
+  for(const [i,item] of mounted){
+    if(i>=start&&i<end)continue
+    item.tr.remove()
+    item.heading?.remove()
+    mounted.delete(i)
+  }
+  let before=bottomGap
+  for(let i=end-1;i>=start;i--){
+    if(!mounted.has(i)){
+      const item=mount(i)
+      mounted.set(i,item)
+      body.insertBefore(item.tr,before)
+      if(item.heading)body.insertBefore(item.heading,item.tr)
+      markRow(i)
+    }
+    const item=mounted.get(i)
+    before=item.heading||item.tr
+  }
+  topGap.style.height=offsets[start]+'px'
+  bottomGap.style.height=(offsets[shown.length]-offsets[end])+'px'
+  syncCursor()
+}
+function syncCursor(){
+  const item=mounted.get(cursor)
+  if(item)list.setAttribute('aria-activedescendant',item.tr.id)
+  else list.removeAttribute('aria-activedescendant')
+}
+list.addEventListener('scroll',()=>paint(),{passive:true})
+new ResizeObserver(()=>{
+  if(!offsets.length||list.hidden)return
+  const style=getComputedStyle(list)
+  if(rowHeight!==parseFloat(style.getPropertyValue('--row-height'))||
+      dayHeight!==parseFloat(style.getPropertyValue('--day-height')))table()
+  else paint()
+}).observe(list)
+function reveal(i){
+  if(!shown[i])return
+  const end=offsets[i+1],height=list.clientHeight-el('head').offsetHeight
+  if(offsets[i]<list.scrollTop)list.scrollTop=offsets[i]
+  else if(end>list.scrollTop+height)list.scrollTop=end-height
+  paint()
+}
+function choose(i,range=false,toggle=false){
+  if(!shown[i]||toggle&&informational(shown[i]))return
+  const prior=cursor,small=(!selected.size||selected.size===1&&selected.has(prior))&&!toggle&&!range
+  cursor=i
+  if(!toggle)selected.clear()
+  if(range&&anchor>=0){
+    for(let n=Math.min(i,anchor);n<=Math.max(i,anchor);n++)if(!informational(shown[n]))selected.add(n)
+  }else{
+    anchor=i
+    if(selected.has(i))selected.delete(i)
+    else if(!informational(shown[i]))selected.add(i)
+  }
+  mark(small?[prior,i]:mounted.keys())
+  inspect()
+  reveal(cursor)
+}
+function selectAll(on){
+  selected.clear()
+  if(on)shown.forEach((row,i)=>{if(!informational(row))selected.add(i)})
+  cursor=anchor=selected.values().next().value??-1
+  mark()
+  inspect()
+}
+function markRow(i){
+  const item=mounted.get(i)
+  if(!item)return
+  item.tr.classList.toggle('selected',selected.has(i)||cursor===i&&informational(shown[i]))
+  if(!informational(shown[i]))item.tr.setAttribute('aria-selected',String(selected.has(i)))
+  item.check.checked=selected.has(i)
+}
+function mark(indices=mounted.keys()){
+  syncCursor()
+  const all=el('all')
+  all.disabled=!selectable
+  all.checked=!!selected.size&&selected.size===selectable
+  all.indeterminate=!!selected.size&&!all.checked
+  for(const i of indices)markRow(i)
+}
+// Sequence rapid toggles against the last requested state, including writes
+// waiting in the queue. Persist and display only server-confirmed changes.
+const plannedReads=new Map()
+function setRead(rows,read){
+  const state=r=>plannedReads.get(r.key)?.read??r.read
+  read??=rows.some(r=>!state(r))
+  const keys=rows.filter(r=>!informational(r)&&state(r)!==read).map(r=>r.key)
+  if(!keys.length)return
+  const body={keys,read,previous:!read}
+  for(const key of keys)plannedReads.set(key,body)
+  refresh({endpoint:'read',body}).finally(()=>{
+    for(const key of keys)if(plannedReads.get(key)===body)plannedReads.delete(key)
+  })
+}
+function updateReadState({keys,read}){
+  if(list.hidden){
+    if(mode==='breakdown')render(false)
+    return
+  }
+  if(filter==='read'||filter==='unread')return render(false)
+  for(const [i,item] of mounted)readButton(item.read,shown[i])
+  for(const key of keys)if(filteredKeys.has(key))counts.read+=read?1:-1
+  counts.unread=counts.all-counts.read
+  filterCounts()
+  inspect()
+}

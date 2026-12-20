@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256">
+  <title>Bank Sinatra</title>
+  <g fill="#103e39">
+    <path d="M22 61h84l-5 8H27zM25 104h78l4 6H21zM18 114h92l4 7H14z"/>
+    <path id="column" d="M29 73h12l-1 27H30z"/>
+    <use href="#column" x="19"/><use href="#column" x="39"/><use href="#column" x="58"/>
+    <g transform="rotate(-9 64 46)">
+      <path d="M25 45l9-29q2-9 12-7l19 5 19-4q9-2 11 7l7 28z"/>
+      <path fill="#d68942" d="M28 34q36 8 71 0l3 11q-38 8-77 0z"/>
+      <path d="M4 39q54 13 119-1c-1 13-27 19-58 19S9 51 4 39Z"/>
+      <path fill="#faf6ea" d="M40 15l24 5 24-4q-12 8-24 8t-24-9"/>
+    </g>
+  </g>
+</svg>

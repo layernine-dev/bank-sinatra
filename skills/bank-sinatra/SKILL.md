@@ -1,0 +1,178 @@
+---
+name: bank-sinatra
+description: Set up, import, verify or explicitly upgrade a private Bank Sinatra viewer. Use for offline history, optional read-only collectors and migration checks.
+---
+
+# Local setup and upgrades
+
+Work on the owner's machine from a reviewed distribution. Read README.md and the guides in docs/
+(IMPORT.md, API.md and CATEGORY_FILTERS.md). Inspect the existing service,
+active release, Python installation (3.11+ with SQLite), data paths and
+permissions before changing anything. Do not reveal tokens, credentials, raw responses or personal records
+in chat or logs. Never upload inputs or publish a distribution during setup.
+
+## New offline viewer
+
+1. Use an unprivileged account and umask 077. Keep release directories,
+   export and state separate. Use the existing complete normalized export
+   or follow IMPORT.md with matching account and transaction plists into a
+   new directory. Include categories and portfolio when available. Preserve
+   the matching reference.json. Inventory years, active and inactive accounts,
+   currencies, booked and pending counts and duplicates. Report coverage gaps.
+2. Set `history` to the normalized export directory and
+   `state="$HOME/.local/share/bank-sinatra"` for the default location.
+   Run `python3 setup_local.py init --export "$history" --port 8083` from the
+   permanent release directory. For another state path use `--home "$state"`
+   before every subcommand. Never initialize over existing state. Inspect
+   owner and modes of the directory (0700), config.json and access-token
+   (0600) without displaying the token. Let the owner use the local file
+   with a password manager. Keep authentication separate from bank credentials.
+3. Run `python3 "$state/current/setup_local.py" serve`. Verify loopback binding,
+   denial of unauthenticated API access, authenticated v1 data and source
+   coverage. Check that the local scripts and styles load. On loopback or
+   trusted HTTPS, verify repeat loading with Web Crypto and IndexedDB where
+   available. Inspect request status only. The version response contains a
+   private cache key. Never copy browser storage between origins. Follow
+   RULES.md for requested merchant rule reviews. Imported
+   expressions are reference text only. Never save proposals as a side effect
+   of setup. Use the private owner session or a local client that reads the
+   token directly from the file. Keep bodies and headers out of logs.
+4. Stop the foreground instance. For login startup run
+   `python3 "$state/current/setup_local.py" install-service` and follow the
+   systemd user or launchd commands in README.md to enable it. Inspect
+   service status and verify access again. The native supervisor handles
+   restarts without a running AI agent. No collector is needed for browsing.
+
+## Existing installations
+
+For a requested software upgrade, stop the viewer, run
+`python3 setup_local.py upgrade` from the newly reviewed release with the
+same state path and restart via the existing service or current link.
+For direct server.py installations retain the existing command and environment
+and change only the release path. Never reinitialize, regenerate tokens,
+delete SQLite or reimport as part of an upgrade. Preserve the entire state,
+including choices.json, merchant rules, conditional filters, settlement hints,
+read status, custom categories, valuations and positions. Verify old years and
+known manual decisions in the restarted viewer. Report incompatible schemas
+and keep the previous release.
+
+For an offline data refresh, compare a new complete export with the previous
+source before switching the export path with the viewer stopped. Preserve
+account and booking identities. Recheck reference rules, holdings, manual
+choices and coverage after restart. Never append whole snapshots.
+
+## Optional integrations
+
+For direct Tailscale HTTPS follow README.md. Retain the owner's identity
+checks and original peer address on both listeners. Verify certificate
+renewal and access using the full DNS name. Never use a public endpoint,
+proxy or certificate override. Keep keys outside releases and logs.
+
+Only configure requested providers. Read PROVIDERS.md and WRITER.md first.
+Use separate collector credentials and direct server configuration for
+additional feeds. Derive account bindings from verified local inputs.
+Give one locked writer responsibility for publication. Schedule only
+noninteractive read-only jobs and publication after feed changes or atomic
+choices.json replacement. Use native timers and file events. Never trigger a
+challenge during setup, browsing, reconciliation or an unattended job.
+Require an explicit owner start for interactive collection. Never automate a
+payment or retry a rejected approval.
+
+Compare sources and downstream consumers using the README migration checklist.
+Report stale sources, missing evidence and blocked permissions separately.
+Keep the previous source active until the owner accepts the migration.
+
+### Statement directories and offline checks
+
+Before the first batch, resolve the paths in the trusted provider settings.
+Create missing directories with umask 077. Preserve existing files and verify
+the effective access of each service account.
+
+- The collector needs `STATE.parent` for the state and lock, and `PRIVATE`
+  for staged PDFs. Use mode 0700. If the callback runs separately, grant
+  only its dedicated group traversal of `STATE.parent` (0710) and read access
+  to the state and `challenge` files via `GROUP` (0640).
+- `STORE` (0700) holds AIS sessions and snapshots. The callback writes
+  `statements.request` and `challenge.reply` there as 0600. The collector
+  needs to read and unlink both files, and the publisher must be able to
+  list and read snapshots. For a single unprivileged installation use one
+  dedicated account for these three roles, separate from the viewer.
+  With separate accounts, retain the callback as owner and verify that
+  the collector and publisher already have the required access. Group
+  traversal alone cannot provide it. Never open up the AIS directory.
+- The archive owner needs a private writable `INBOX` (0700), read access
+  to `ARCHIVE` and a protected writable parent directory for `CHECKS`.
+  Allow the viewer to read only the required report files.
+
+For offline statement comparison, use the archive owner's account and
+`python3 -I "$BANK_LIB/statements.py"`. Export `BANK_LIB` as the absolute
+trusted installation directory with the matching modules and site settings.
+It and its parents must be real directories owned by root or the running
+user without group or other write access. Protect modules, link targets
+and bytecode caches as well. Keep code outside writable data directories.
+Isolated execution defaults to `/usr/local/lib`. Set
+`BANK_EXPORT` to the absolute published export path visible to this account.
+Both card checks and document evidence otherwise read `ARCHIVE / 'Umsätze'`.
+Verify that the archive owner can read `Konten.jsonl` and the year files.
+If `Konten.jsonl` is missing, the run stops before publishing any reports.
+Keep the writer configuration and bank credentials private to the collector.
+
+For card comparisons, reserve a distinct filename for each selected account
+in the private `banking_site.py`. Use these patterns only if the corresponding
+collector has exclusive use of those names across the archive.
+
+```python
+CARD_STATEMENT_FILES = {
+    AMEX: r'{date} American Express\.pdf',
+    ADVANZIA: r'{date} Advanzia Bank DEU-{month}_NORMAL\.pdf',
+}
+```
+
+Each key is an exact, unique export account name. The regular expression
+matches the entire filename. `{date}` and `{month}` expand to the initial
+ISO date and its year and month. Stay within the respective
+`* American Express.pdf` and `* Advanzia Bank DEU-*_NORMAL.pdf` file sets.
+For older filenames, an optional named group `legacy` may capture a stable
+identifier. Different values for the same card anywhere in the archive
+leave those legacy files unresolved. If another card could use the same
+names, omit the pattern until you can distinguish them. Missing or ambiguous
+bindings produce `unbound` reports without comparing bookings.
+
+Readable, bound statements use the closing year. An Advanzia statement
+for December spending that closes in January appears in the new year.
+When the closing date is unknown, unbound or unreadable files stay in
+their archive year. This can add an older year for the preceding December.
+Distinct files with the same card and closing date produce a `conflict`
+error. Keep exports for all booking years on each statement. If a required
+year file is missing or unreadable, the whole statement is marked
+`incomplete_export` and its bookings are left unchecked.
+
+### Optional owner-started FinTS socket
+
+Only enable the [owner refresh](../../docs/API.md#optional-owner-started-fints-refresh)
+when both the account and Miles & More readers are configured. Every
+confirmed start runs both in order, even if the first fails. Leave
+`BANK_REFRESH_DIR` unset on the viewer otherwise.
+
+1. Set the same absolute `BANK_REFRESH_DIR` for the direct viewer and worker.
+   Create this volatile directory before the socket starts, for example
+   with a `tmpfiles.d` entry `d <BANK_REFRESH_DIR> 2750 <collector> <viewer-group> -`.
+   The viewer must be able to read status and connect to the socket
+   without replacing files there.
+2. In a systemd socket unit use `ListenStream=<BANK_REFRESH_DIR>/request`
+   (substitute the actual path), `Accept=yes`, `SocketMode=0660` and
+   `SocketGroup=` set to the dedicated viewer group. In the matching
+   `@.service` template use `User=<collector>`, `StandardInput=socket`,
+   `StandardOutput=journal` and `ExecStart=<python> -I <installation>/owner_refresh.py`.
+   Substitute account names and absolute paths. Enable only the socket for activation.
+3. Give the worker `BANK_REFRESH_LOCK` pointing to the batch's
+   `STATE.parent / 'lock'`. The scheduled reader must take the same exclusive
+   lock. Set `BANK_REFRESH_READER` to the absolute path of **one executable
+   wrapper** controlled by the operator. It must forward its arguments to
+   the installed `fints_sync.py` without taking the lock again. The worker
+   passes `--owner-started` and then `--owner-started --miles`. Keep
+   `BANK_OWNER_STARTED` out of service settings. The worker supplies it
+   only after confirmation.
+
+Inspect unit configuration and permissions without connecting to the socket
+or starting a reader. Only the owner may initiate collection.

@@ -1,0 +1,328 @@
+# Bank Sinatra HTTP API v1
+
+The browser and native clients use the same JSON API. Reads use saved data.
+Only the optional, explicitly confirmed FinTS refresh can request bank
+approval. No endpoint initiates a payment.
+Native clients should store credentials in the OS credential store.
+
+Every API request requires the configured network identity (owner login or owner
+device tag on a private Tailscale interface), or authentication in standalone
+loopback mode. In that mode send `Authorization: Bearer <secret>` to 127.0.0.1
+with the configured port and matching Host. For remote use forward the same
+port over SSH. The web login posts a form to /session and receives an HttpOnly,
+SameSite=Strict cookie valid until server restart. Never expose the loopback
+HTTP listener to a network.
+
+Web writes require same-origin Origin. Native writes omit Origin and send
+`X-Bank-Sinatra: 1`. Send UTF-8 JSON with `Content-Type: application/json`
+(an optional charset must be utf-8) and a Content-Length of at most 2 MiB.
+Another media type returns 415. Successful API responses are marked
+no-store. Never log response bodies or tokens.
+
+An optional second HTTPS listener uses the same bind address and authorization.
+Set BANK_TLS_CERT and BANK_TLS_KEY to paths to a certificate chain and its
+private key and BANK_TLS_PORT to a distinct port. When BANK_TLS_PORT is set,
+invalid credentials or a listener failure stop startup. Omit the TLS settings
+for an HTTP-only instance. Restart the service after certificate
+or key renewal to load the new pair. The listener checks the actual socket,
+Host and Origin and ignores forwarded headers. Clients can request gzip.
+Only generic static files with a matching content hash in the URL allow
+private immutable caching. The HTML document and APIs always use no-store.
+One background worker checks saved inputs every five seconds and prepares
+the all-year index and gzip stream. Requests also check freshness directly.
+Only the local SQLite index is updated. The worker never contacts a bank.
+Every request still requires authorization before its scope is attached.
+
+## GET /api/v1/version
+
+The authenticated response contains integer version 1, opaque strings scope
+and revision, and cache_key (32 bytes in standard Base64). A scope is specific
+to the server process, authenticated identity, origin and device in network
+mode. Scope and key rotate on restart and differ between observation modes.
+Both remain stable across revisions in a given scope. The key is for local encryption only.
+Never persist or log it. Keep plaintext in memory only. Revalidate online
+before reuse, discard the view on authorization failure or scope change, and
+reload when the revision changes. Compare both strings against the actual data
+response as updates can occur between requests. FinTS status is independent.
+If inputs change during import or cannot be read, version and data can return
+503. Retry later and revalidate before displaying cached financial data.
+
+The optional `parts` object maps each four-digit booking year to an opaque
+content hash, including years with no rows. The `header` hash covers the
+all-year response except rows, scope, revision and loaded_years. Treat the
+hashes as private and reuse parts only within the same authenticated scope.
+Bind each encrypted part to its schema, scope, kind, year and hash using
+authenticated additional data. Save the manifest and parts atomically and
+remove obsolete parts. Write responses do not include these hashes.
+
+## GET /api/v1/data?year=YYYY
+
+The year selects bookings, PayPal payments and statement results.
+Available years include PayPal payment years even before the first booking
+file for that year exists. Unverified notices remain outside Budget.
+Optional `from_year` and `to_year` override the selection with an inclusive
+range of four-digit booking years. Each omitted boundary defaults to `year`.
+Category suggestions use all available history regardless of the displayed range.
+The response lists available years within this range in `loaded_years`.
+To reload changed parts, request the full range from 0001 to 9999 with
+`revision` from the version response and a comma-separated `row_years`
+selection, for example `row_years=2025,2026`. The response contains the
+complete all-year header, including all statements and PayPal payments.
+Only rows and loaded_years are restricted to the requested existing years.
+An empty `row_years=` returns the header with both arrays empty. Omitting
+row_years returns the usual full selection. A stale revision returns 409.
+
+Verify scope and revision before combining parts. Group by the first four
+characters of booking_date and preserve server order inside each year.
+Concatenate in the order of years (descending), then set loaded_years to
+years. Never display a partial view. On a race, get a new version and retry
+once before falling back to a complete fetch. After a write check the fresh
+manifest before persisting a partial update.
+For a value-date search request all booking years (`0001` through `9999`)
+and filter by value date on the client. Current
+balances, coverage, holdings, valuation history and rules are independent
+of year. The response includes these members.
+
+| Member | Contract |
+| --- | --- |
+| version, years | Integer 1 and available integer years in descending order |
+| scope, revision | Authenticated view identifiers as in the version endpoint |
+| filters | Ordered conditional category filters |
+| accounts | name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
+| rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, document_evidence, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
+| categories | Ordered arrays of category path components. Empty row path means uncategorized |
+| importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
+| holdings | Per-source account, as_of, source, positions and history. Each position has name, quantity, price, currency and optional isin, quote_date, value and value_currency |
+| audit | Latest reconciliation report. Without a report, only an empty checks array is returned |
+| private_diagnostics | Optional boolean indicating an explicitly configured report |
+| statements | Account, date and either error or count and missing entries (day, amount, merchant). Bound results and errors may include account_key. An ambiguous binding has error=true, unbound=true and no account_key. With error=true, conflict=true marks distinct statements for the same closing date and incomplete_export=true a booking year the export does not fully cover; neither is compared |
+| paypal | Optional observation window with as_of, payments and balances. Never add to row totals |
+
+Join rows to accounts by `account_key`, an opaque SHA-256 digest encoded as
+64 lowercase hexadecimal characters. Treat it as private. `group_path` lists
+the export's group names from outermost to innermost, defaulting to
+`["Konten"]`. The legacy `group` is the first component. `return_reason` can
+contain a bank return code. A true `source_conflict` flags a group of source
+records that could not be reconciled reliably. Review before counting them.
+Legacy exports must uniquely identify each account by its name and number
+even when the number is absent. The computed account_key must also be
+unique among active accounts. Ambiguous imports are rejected.
+
+An `observation_only` entry is a PayPal notice without a verified booking.
+Keep it available for review. Exclude it from both booked and pending items,
+balances, category suggestions, selections and all totals. A category or rule
+write targeting it rejects the entire batch with 409. Actual wallet bookings
+and verified purchases retain their normal booking status.
+By default these notices appear only in paypal.payments. To receive them
+in rows with booked=false, use the query parameter observations=1 consistently
+on version, data, read, category, categories and filters. Without this opt-in
+the read endpoint rejects notice keys. The FinTS endpoints are independent.
+
+`source` names the primary verified direct method when available and the
+original import otherwise. `sources` lists supporting sources
+for this booking, including an independently matched import when present.
+An unrecognized import has source Import and an empty sources list.
+`enriched_by` identifies adapters supplying additional fields or categorization.
+An enrichment alone does not establish a second observation. An account's
+current method is never evidence for a historical row. The publisher preserves
+the selected booking multiplicity and uses reciprocal identity, reference or
+description matches within an account, date, status, currency and amount.
+Never sum sources independently.
+
+An optional document-evidence.json beside BANK_STATEMENTS can corroborate
+a unique booked transaction without changing its sources. Only the date
+is exposed as document_evidence.date after rechecking the identity, text
+fingerprint, account, day, currency, amount and absence of conflicts.
+
+A true `statement_summary` marks an original MoneyMoney closing credit whose
+individual payments are already in the ledger. Show the source row separately.
+It is read-only. A category or rule request targeting it returns 409 and
+rejects the entire batch, including any other selected rows.
+Exclude it from income, selection totals, cash-flow charts, category analysis
+and payment counts. Keep the individual payments and apply normal transfer
+rules to them. Never infer this flag from a name, date or amount. A missing
+flag means no exclusion. Source rows, categories and bank balances are retained.
+
+Use decimal arithmetic for amounts (decimal strings or JSON numbers), keep
+currencies separate and preserve the sign. Dates are calendar dates, timestamps
+include offsets. A row's `key` identifies the booking. Pending entries may be
+replaced on settlement. A pair may be outside the selected year. The ledger
+includes observations for review. Budget consumes the publisher's files.
+Ignore unknown fields. Incompatible changes require a new version prefix.
+
+When present, direct.capabilities lists observed adapter features such as
+balance, available, bookings, pending, payments, expected_balance, holdings and
+documents. A capability does not guarantee historical coverage. day_balance
+is a derived end-of-day amount for supported cash accounts, computed backwards
+from the reported balance using booked entries. It excludes pending transactions.
+
+### Optional diagnostics
+
+Only an explicitly configured BANK_AUDIT enables private_diagnostics.
+Otherwise audit contains only an empty checks array. An inaccessible or invalid
+configured report returns a warning with code audit_unavailable. A valid report
+may include generated_at, modified, checks, coverage, paypal and cutover.
+The protected statement proof index stays on the server. Confirmed summaries
+require their linked bookings to remain present and unique.
+During a report outage the running server can revalidate the last trusted
+proofs against the current export. After a restart without valid evidence,
+unverified closing credits are included. Check the report before using totals.
+For missing Amex and Advanzia entries, statements[].missing[].merchant uses
+the placeholder “–” to avoid exposing unstructured statement text.
+Use the statement closing year for dated reports. A full-range request
+retains all reports even if row_years omits the corresponding booking years.
+
+### Portfolio valuations
+
+Each holdings snapshot has a `history` array of observations with date, value
+(decimal string), currency and source, oldest first across all years. Dates
+without evidence are omitted. Account values include deposits and withdrawals.
+They do not represent performance or daily market quotes.
+An unbound snapshot has unbound=true and no account_key. Display it separately
+without changing any account balance or joining history by name. Standalone
+position imports lack an account identifier and are always unbound.
+Reference snapshots require an unambiguous active portfolio with the same
+opaque account_key. A direct snapshot can supersede only that portfolio.
+A direct snapshot identified only by name stays unbound, without balance or
+position takeover, while an archived portfolio or an earlier binding shares
+that name.
+No name-based history is attached to portfolios sharing a name, including
+archived portfolios. The viewer remembers previously observed name bindings
+in SQLite so removing the older account cannot reassign its history.
+An optional nonempty history[].alternatives array preserves other documented
+values for the same day and currency. Entries contain only string fields
+source, value, currency and, when supported by evidence, quote_date (ISO
+calendar date). Use only the primary observation for charts and totals.
+The verified closing statement takes precedence.
+
+The viewer indexes dated portfolio balances in SQLite. To capture observations
+when the viewer is closed, set `VALUATIONS` in the writer's private provider
+settings and `BANK_VALUATIONS` in the server environment to the same protected
+JSON file. The writer owns it. Grant the viewer read-only access. The outer
+keys are unique portfolio names, inner keys are ISO calendar dates. Each record
+contains date, at (timestamp with offset), value, currency and source.
+A verified closing statement may use its calendar date for at and
+Depotauszug for source. It takes precedence over same-day refreshes.
+
+## POST /api/v1/read
+
+Send key and boolean read, or keys (a nonempty array) and one boolean read,
+or changes (a nonempty array of individual operations). Each operation may
+include previous, a boolean optimistic precondition. Keys are unique across
+all years. Unknown or ambiguous targets and stale preconditions return 409.
+Duplicate targets and malformed values return 400. The entire batch commits
+in one SQLite transaction. Summary rows permit read changes.
+
+The first complete view seeds existing entries as read once. New identities
+start unread unless linked to an earlier observation. A unique provider
+reference can follow a pending payment through changes of date and final
+settlement within seven days, including across years. Alternate references
+are retained as digests only when the same provider ID, end-to-end reference
+or a description other than the merchant name supports the union. A union by
+merchant alone combines sources for display but never supplies a reference.
+Earlier unversioned reference lists are ignored. A key that occurs more than
+once inherits no state, and each such row still competes for predecessors
+and pending matches. Without a usable reference, only a unique
+merchant match on the same account, currency and amount can link a final
+booking. Provider placeholders cannot establish identity. Opening a view never
+marks entries as read. Responses contain version, scope, revision and
+previous_revision. Apply the local change only if the scope and previous
+revision still match the displayed data. Otherwise fetch a new view.
+Only a publisher with a previous export can establish a new category link
+between booking keys. A pending choice requires a unique, uncontested
+reference in the preceding publication or an already confirmed link.
+A matching merchant alone cannot transfer a category. An explicit choice
+on the current authorization takes precedence over an older link. A standalone viewer
+consumes published links and keeps original choices on their original keys.
+After a missing or disputed predecessor, verify the booking and apply a new
+choice directly as needed. Changing a filter cannot restore a missing link.
+A category may move to a verified PayPal purchase
+while the bank debit retains the read state of the earlier authorization.
+
+Legacy keys based on placeholder IDs such as NOTPROVIDED can describe
+unrelated payments. Existing choices and read states under those keys remain
+stored. When no reliable link exists, verify the account, date, amount and
+counterparty, then set the category and read state on the current row.
+
+## POST /api/v1/filters
+
+Send year, previous (old filter or null), filter (replacement or null) and
+preview=true. Each filter has a client-generated canonical lowercase UUID id,
+an existing category path excluding transfers, match (all or any), and one
+to ten conditions with field, op and string value. Up to 100 filters can exist.
+
+| Field | Operations | Value |
+| --- | --- | --- |
+| name, purpose | equals, contains | Case and whitespace normalized text |
+| account_key | equals | Opaque account key |
+| direction | equals | in or out |
+| amount | equals, gte, lte | Absolute EUR amount with optional decimal point and up to two fractional digits |
+
+The preview returns count, conflicts, protected, up to 100 changed rows
+with category and after, and a revision. Repeat with preview=false and
+that revision to save. A stale preview returns 409. Filters apply across all
+years to eligible booked items. Original categories, explicit choices and
+merchant rules take priority. Identical destinations use the first filter_id.
+Different destinations leave the category empty and set filter_conflict and
+filter_ids with the matching IDs. filter_protected marks excluded empty rows.
+Categorized rows without filter_id are always protected and included in
+the protected count when matched.
+rule_id groups rows by the exact merchant rule key.
+
+## POST /api/v1/category
+
+Submit year, key, previous (displayed path), category (path or null to reset).
+Choose an existing category or the row's suggestion. Manual assignments support
+pending and booked items. When a choice follows a changed booking key after
+settlement or a provider change, `settled_from` identifies the earlier key.
+Edit or reset using the current key.
+
+For a merchant rule also send rule=true and previousRule (current rule or null).
+Include expected_rule_id with the exact rule_id shown during review or null
+if absent. A mismatch rejects the entire batch with 409, including when
+the booking key is unchanged. Earlier v1 clients may omit this precondition.
+Possible card closing credits are excluded from merchant rules.
+Rules require a booked row with can_rule and cannot create transfers. They fill
+uncategorized rows across years for the same account, normalized merchant,
+currency and direction. An explicit row choice wins. The [rule import](RULES.md)
+uses this same endpoint with representative rows. No expressions are submitted.
+Saved browser filter presets stay in browser storage.
+
+Alternatively submit year and changes, an array of up to 5000 operations
+with an optional per-operation year overriding the default. Use the year
+of each booking date, including for value-date filters. The entire batch is
+atomic across years. Target each row choice or rule at most once. Validation precedes
+one atomic file replacement. A missing or ambiguous booking, stale category
+or stale rule returns 409. Reload before retrying.
+
+## POST /api/v1/categories
+
+Send category as a nonempty array of up to 32 trimmed names of up to 200
+characters each. Repeating the same path is safe. Category writes and filter
+saves return {} by default. With delta=true they can return version, scope,
+previous_revision, revision, full replacement rows for changed keys (including
+affected suggestions), categories and filters. Apply the whole delta only to
+the matching all-year view. Re-fetch if the response is empty or the prior
+revision or scope differs. Changes involving settlements, transfer detection
+or payment links may require a full refresh. Publication to downstream consumers is
+asynchronous. Invalid input returns 400, denied access 403, unknown routes
+404, an unsupported request media type 415. Errors may be plain HTTP error
+pages. Treat transport failure after a write as indeterminate and reload before deciding whether to repeat it.
+
+## Optional owner-started FinTS refresh
+
+Only when fints_refresh is true, the authenticated GET /api/v1/fints reads
+volatile status. The fields accounts and miles are waiting, running, ok or
+failed. active is the current step, null on completion or interrupted after
+timeout. Results include completion timestamps accounts_at and miles_at.
+Use account direct.at for data freshness. Empty status means no recent run.
+
+POST /api/v1/fints requires the exact browser Origin even for native clients.
+Send {"action":"prepare"} for a single-use nonce bound to the peer and origin.
+After explicit confirmation send {"action":"confirm","nonce":"…"} within
+60 seconds. An accepted response means the job started. Neither GET nor
+preparation starts a bank dialog. On 409, 503 or lost response inspect
+status instead of retrying automatically. Each bank may request approval.
+The optional socket worker requires a trusted local service manager, a
+protected runtime directory and an exclusive lock shared by all schedulers.
+Leave BANK_REFRESH_DIR unset on installations without this integration.

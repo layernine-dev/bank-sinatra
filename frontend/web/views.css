@@ -1,0 +1,73 @@
+#summary #chart:not([hidden]){
+ display:block;
+ color:var(--ink);
+ background:var(--surface);
+ font-variant-numeric:tabular-nums;
+ font-size:.9rem;
+ margin-top:.4rem;
+ border-radius:.45rem;
+}
+.graph-bar{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;padding:.18rem .35rem}
+.graph-bar button,.graph-bar select{font:inherit;min-height:1.9rem;padding:.1rem .5rem}
+.graph-bar button[aria-label]{font-size:1.1rem;min-width:2.2rem;line-height:1}
+.graph-bar button[aria-expanded]{border-color:transparent;color:var(--green)}
+.graph-detail{margin-left:auto;text-align:right;font-weight:550}
+.graph-plot{display:flex;gap:.5rem;padding:.35rem .5rem .15rem}
+.graph-axis{
+ display:flex;flex-direction:column;justify-content:space-between;text-align:right;
+ padding-bottom:1.6rem;line-height:1;color:var(--muted);font-size:.92em;
+}
+.graph-scroll{
+ flex:1;min-width:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;
+ user-select:none;cursor:grab;overscroll-behavior-x:contain;touch-action:pan-x pan-y pinch-zoom;
+}
+.graph-scroll:active{cursor:grabbing}
+.graph-scroll:focus-visible{outline-offset:-2px}
+.graph-strip{position:relative}
+#summary #chart .graph-scroll svg{
+ display:block;position:sticky;left:0;max-width:none;
+ height:clamp(70px,11dvh,140px);
+}
+#summary.expanded #chart .graph-scroll svg{height:clamp(105px,20dvh,260px)}
+.graph-scroll path{fill:none;stroke:var(--green);stroke-width:5;stroke-linecap:round}
+.graph-scroll .outflow{stroke:light-dark(#a53732,#ff958e)}
+.graph-scroll .baseline,.graph-scroll .marker{stroke:var(--divider);stroke-width:1}
+.graph-scroll .marker{stroke:var(--ink);stroke-dasharray:2 3}
+.graph-scroll text{fill:var(--muted);font-size:11px;text-anchor:middle}
+#portfolio{flex:1;overflow:auto;min-height:0;font-variant-numeric:tabular-nums}
+#portfolio>.view-setting{padding:.35rem 1rem}
+#portfolio>button,#portfolio>p{margin:.65rem 1rem}
+#portfolio h2{padding:.55rem 1rem;font-size:1rem;background:var(--page);border-block:1px solid var(--line)}
+#portfolio .holding{
+ display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) max-content;gap:.7rem;
+ align-items:center;padding:.5rem 1rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere
+}
+#portfolio .holding b{text-align:right}
+.depot-evidence>summary{list-style:none}
+.depot-evidence>summary::-webkit-details-marker{display:none}
+.depot-evidence summary>span small{color:var(--green)}
+.depot-evidence summary>span small::before{content:'▸ ';font-weight:650}
+.depot-evidence[open] summary>span small::before{content:'▾ '}
+.depot-evidence>div{background:var(--page);border-inline-start:3px solid var(--green)}
+.view-group{margin-bottom:1rem}
+.view-group h3{
+ margin:0 0 .45rem;padding-bottom:.35rem;border-bottom:1px solid var(--line);
+ font-size:1rem;font-weight:650;
+}
+.view-group p{margin:.55rem 0}
+.view-group small{margin:.3rem 0 .6rem}
+.view-setting{display:flex;gap:.6rem;align-items:center;justify-content:space-between;min-height:2.4rem}
+.view-setting select{max-width:60%;text-overflow:ellipsis}
+.view-setting kbd{
+ border-radius:.3rem;border:1px solid var(--divider);border-bottom-width:2px;background:var(--page);
+ font:inherit;font-size:.92em;padding:.1rem .45rem;white-space:nowrap
+}
+.view-group>button{margin:.25rem .4rem .25rem 0}
+@media (max-width:720px){
+ .graph-bar{gap:.3rem}
+ .graph-detail{order:1;flex-basis:100%;text-align:left}
+ .graph-bar .graph-detail + button{margin-left:auto}
+ #summary #chart .graph-scroll svg{height:76px}
+ #summary.expanded #chart .graph-scroll svg{height:110px}
+ #portfolio .holding{padding:.4rem .6rem;gap:.45rem}
+}

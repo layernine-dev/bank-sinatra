@@ -1,0 +1,40 @@
+.catBar{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
+#categories .catBar{flex-wrap:nowrap;margin:0;gap:.2rem}
+#categories .catBar button{width:auto;overflow-wrap:anywhere;min-width:0}
+#categories .catBar button:first-child{flex:1}
+#categories .catBar button+button{flex:none;color:var(--green);font-size:.84rem;min-height:1.9rem}
+#categories .catGroup{margin-left:min(.85rem,5%);padding:0}
+#categories .catEdit{font-weight:550}
+#popup:has(.catView){width:min(94vw,48rem)}
+.catView{display:grid;grid-template-columns:minmax(0,1fr);gap:.8rem}
+.catView :is(button,input,select){min-height:2.25rem;min-width:0}
+.catView :is(button,select){overflow-wrap:anywhere}
+.catView button{white-space:normal;height:auto}
+.catView>button{justify-self:start}
+.catView :is(select,input){width:100%}
+.catView input[type=checkbox]{width:auto;min-height:0}
+.catView p{margin:0}
+.catView p:empty,.catResult:empty{display:none}
+.catView .catSort{border-bottom:1px solid var(--line);padding:.26rem 0;cursor:grab}
+.catSort span{flex:1}
+.catSort button{width:2.4rem}
+.catView .catRule{display:grid;gap:.22rem;text-align:left;width:100%;padding:.65rem .8rem;justify-content:stretch}
+.catView div .catRule+button{margin-top:.4rem}
+.catRule span{color:var(--green)}
+.catConditions,.catResult{display:grid;grid-template-columns:minmax(0,1fr);gap:.55rem}
+.catCondition{display:grid;gap:.4rem;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(0,1.55fr) 2.4rem}
+.catResult{background:var(--page);border:1px solid var(--line);border-radius:.5rem;padding:.85rem;scroll-margin-top:5rem}
+.catResult>button{justify-self:start}
+.catBooking{border-top:1px solid var(--line);padding:.55rem 0;overflow-wrap:anywhere}
+.catBooking .catBar{justify-content:space-between}
+.catBooking small{margin:.16rem 0}
+.catView small{overflow-wrap:anywhere}
+@media(max-width:660px){
+ .catCondition{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 2.5rem;background:var(--page);border-radius:.55rem;padding:.5rem}
+ .catCondition>*:first-child{grid-column:1/3}
+ .catCondition>*:nth-child(2){grid-column:1;grid-row:2}
+ .catCondition>*:nth-child(3){grid-column:2/4;grid-row:2}
+ .catCondition>*:last-child{grid-column:3;grid-row:1}
+ .catView :is(button,input,select){min-height:2.8rem}
+ .catView :is(input,select){font-size:16px}
+}

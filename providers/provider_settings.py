@@ -1,0 +1,63 @@
+"""Deployment settings for collectors. Put trusted overrides in banking_site.py alongside this module."""
+from pathlib import Path
+
+BASE = Path.home() / '.local/share/bank-sinatra'
+CONFIG = Path.home() / '.config/bank-sinatra'
+LIB = Path(__file__).parent
+STORE = BASE / 'ais'
+AIS_CONFIG = CONFIG / 'enablebanking'
+PAYPAL_WINDOW = BASE / 'paypal.json'
+BANKS = {}
+PAGES = {}
+STATE = BASE / 'batch/state'
+PRIVATE = BASE / 'statements'
+ARCHIVE = BASE / 'archive'
+EXTRA_ARCHIVES = []
+INBOX = BASE / 'inbox'
+VALUATIONS = None
+CHECKS = BASE / 'checks.json'
+COMMANDS = {}
+FINTS_READERS = {}
+STATEMENT_MIN_PDFS = {}
+CARD_STATEMENT_FILES = {}
+AMEX_COMMAND = []
+GROUP = None
+PUBLIC_URL = ''
+NOTIFY = []
+SYNC = []
+PUBLISH = []
+BOT = []
+ARDIA = 'ardia-cli'
+PROFILE = 'banking'
+DOWNLOAD = BASE / 'downloads'
+CARDS = CONFIG / 'cards.json'
+# Select exact export account names only in the private site module.
+HALL = None
+MILES = None
+AMEX = None
+AMAZON = None
+ADVANZIA = None
+SUTOR = None
+RAISIN = None
+LOGIN = CONFIG / 'fints.env'
+TR_LOGIN = CONFIG / 'tr.json'
+TR_ACCOUNT = None
+TR_CASH = None
+MILES_ENABLED = False
+MILES_LOGIN = CONFIG / 'miles.json'
+MILES_COMMAND = ['python3', '-I', str(LIB / 'miles_card.py')]
+FINTS_PYTHON = None
+TOOL = 'fints-backup'
+VR_NAME = None
+PDFTEXT = 'pdftotext'
+try:
+    from banking_site import *
+except ModuleNotFoundError as error:
+    if error.name != 'banking_site':
+        raise
+
+
+def public_url():
+    if not PUBLIC_URL:
+        raise ValueError('Configure PUBLIC_URL before sending reminders')
+    return PUBLIC_URL() if callable(PUBLIC_URL) else PUBLIC_URL
