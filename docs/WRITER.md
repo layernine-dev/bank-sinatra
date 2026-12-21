@@ -13,7 +13,7 @@ outside the export and never allow web clients or imports to edit it.
 | store | FinTS and portal state directory, including adapter subdirectories. |
 | ais | Enable Banking snapshot directory (`STORE` in the provider settings). |
 | choices | The server's choices.json in STATE_DIRECTORY. It may be absent initially. |
-| lock | Lock file shared by every writer. Create its parent directory first. |
+| lock | Lock file shared by every writer. Create its parent directory first, on storage that survives a restart. The file also records unfinished steps. |
 | paypal | Optional minimized PayPal window. Use the same path for PAYPAL_WINDOW in the web service. |
 | owner | Optional OS account to own published files. Omit for an unprivileged single-user setup. |
 | after_write | Optional argument array to refresh downstream readers after changes. |
@@ -31,6 +31,15 @@ histories may cover different periods.
 The writer completes and syncs every changed file before it replaces the first one,
 so a full disk changes nothing. Published files have mode 0644. If the writer creates
 the export folder itself, it uses mode 0750. Grant the viewer's account access to it.
+
+After the replacement the writer updates the valuation file and the company export and
+runs `after_write`. Before the replacement it adds a line to the lock file
+and empties the file once all steps have succeeded. If a step fails, the remaining ones
+still run and the run ends with the error. Every later run repeats all steps until they
+succeed, even without a data change. `after_write` can therefore run more than once for
+the same change. If the valuation file fails during an import, the additional MoneyMoney
+value of a portfolio that a provider also reports follows with the next import. Do not
+empty the lock file by hand.
 
 ### Corrections and missing windows
 

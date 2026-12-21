@@ -25,6 +25,7 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 
 CONFIG = json.loads(Path(os.environ.get('BANK_WRITER_CONFIG', '/etc/banking/writer.json')).read_text(encoding='utf-8'))
 TARGET = Path(CONFIG['export'])
@@ -1464,12 +1465,29 @@ def record_valuations(composed, imported=None):
 
 def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> str:
     """Compose and write the folder from MoneyMoney's `files`, or from the files it holds when None
-    (a new FinTS fetch); returns what changed."""
+    (a new FinTS fetch); returns what changed.
+
+    The lock file is empty unless a run still owes the steps after the replacement: valuations, the
+    company export and `after_write`. The next run then repeats them, even without a change."""
     os.umask(0o022)
     changes = []
     account = pwd.getpwnam(CONFIG['owner']) if CONFIG.get('owner') else pwd.getpwuid(os.getuid())
-    with LOCK.open('a') as lock:
+    failure = None
+
+    def attempt(step, *args):
+        """One failed step must not keep the others from running."""
+        nonlocal failure
+        try:
+            return step(*args)
+        except Exception as error:
+            failure = failure or error
+
+    with LOCK.open('a+', encoding='utf-8', errors='replace') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        owed = due = lock.read()
+        if 'company' in owed and not company:
+            company = (*(iban for iban, item in FINTS.items() if item.company), *CONFIG.get('company_only', []))
         existing = current()
         if files is None and (ACCOUNTS not in existing or not year_lines(existing)):
             raise RuntimeError(f'{TARGET} holds no complete export yet; MoneyMoney\'s first export writes it')
@@ -1491,6 +1509,14 @@ def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> s
                 if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
                     continue
                 staged.append((stage(TARGET, data, 0o644, owner), path))
+            removed = [path for path in sorted(TARGET.iterdir())
+                       if YEAR_FILE.fullmatch(path.name) and path.name not in composed and not path.is_dir()]
+            if staged or removed or company:
+                # Append, so that an interrupted write keeps what an earlier run owes.
+                due += f"{time.time_ns()}{' company' if company else ''}\n"
+                lock.write(due[len(owed):])
+                lock.flush()
+                os.fsync(lock.fileno())
             while staged:
                 os.replace(*staged[0])
                 changes.append(staged.pop(0)[1].name)
@@ -1498,18 +1524,27 @@ def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> s
             for temporary, _ in staged:
                 Path(temporary).unlink(missing_ok=True)
             raise
-        for path in sorted(TARGET.iterdir()):
-            if YEAR_FILE.fullmatch(path.name) and path.name not in composed and not path.is_dir():
-                path.unlink()
-                changes.append(f'{path.name} (removed)')
+        for path in removed:
+            path.unlink()
+            changes.append(f'{path.name} (removed)')
         for path in [TARGET, *(TARGET / name for name in composed)]:
             if os.getuid() != account.pw_uid:
                 os.lchown(path, account.pw_uid, account.pw_gid)
         if site.VALUATIONS:
-            record_valuations(composed, files.get(ACCOUNTS) if files is not None else None)
+            attempt(record_valuations, composed, files.get(ACCOUNTS) if files is not None else None)
         if company:
-            changes.extend(publish_company(company, account))
-    if changes and CONFIG.get('after_write'):
-        subprocess.run(CONFIG['after_write'], check=True)
+            changes.extend(attempt(publish_company, company, account) or ())
+    if (changes or owed) and CONFIG.get('after_write'):
+        attempt(lambda: subprocess.run(CONFIG['after_write'], check=True))
+    if failure:
+        raise failure
+    if due:
+        with LOCK.open('a+', encoding='utf-8', errors='replace') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.seek(0)
+            if lock.read() == due:  # Otherwise a later run owes its own steps.
+                lock.truncate(0)
+    if owed:
+        notes.append('repeated the unfinished steps of an earlier run')
     return (f'Export changed: {", ".join(changes) or "nothing"}'
             + ''.join(f'; {note}' for note in notes))
