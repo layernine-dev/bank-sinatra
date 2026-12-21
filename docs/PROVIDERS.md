@@ -19,8 +19,9 @@ Account selectors are unset in the distribution.
   `AIS_CONFIG`. Configure `BANKS` as a mapping from German bank names to their PSU type
   (`personal` or `business`). Create private `STORE` and the parent of `PAYPAL_WINDOW`;
   only the latter window may be shared with the ledger. Run `python3 enable_banking.py serve`
-  behind a private TLS proxy to loopback port 18444. Use `authorize BANK` only with the
-  owner present. Treat the result as a secret. Schedule `fetch` for existing sessions.
+  behind a private TLS proxy to loopback port 18444. Links and callbacks carry secrets
+  in their path or query. Keep the proxy from logging request lines for this site.
+  Use `authorize BANK` only with the owner present. Treat the result as a secret. Schedule `fetch` for existing sessions.
   For optional renewal reminders set `PUBLIC_URL`, `NOTIFY` (argument list reading a
   message from stdin) and the reminder process's private `STATE_DIRECTORY`.
 * FinTS uses fints-backup. Set `TOOL` to its CLI, `LOGIN` to the FinTS environment
@@ -47,7 +48,8 @@ Account selectors are unset in the distribution.
 * For statement collection set `COMMANDS` to a map of bank names to argument lists.
   Each command must write dated PDF files to the working directory `PRIVATE`.
   Set `STATEMENT_MIN_PDFS` by command label in the private site module. The
-  default is one. Set two for Trade Republic. Set zero only for data-only
+  default is one. It does not apply with a private `STATEMENT_PLAN`, where a
+  missing document stays eligible for the next batch. Set two for Trade Republic. Set zero only for data-only
   collectors such as Raisin or incremental readers such as `vr_statements.py`
   that can legitimately finish without files. These commands must exit nonzero
   on incomplete reads. A successful exit below the minimum leaves the bank
@@ -61,8 +63,11 @@ Account selectors are unset in the distribution.
   directly. Run publication as the owner of `INBOX`, with read access to `ARCHIVE`.
   Optional `PUBLISH` is the privilege-dropping command including the batch script itself.
   Preserve its stdout receipt (`delivered` or `duplicate`). Only newly delivered
-  files increment `counts`. State `outcomes` distinguishes `no_new` (including
-  verified duplicates), `missing`, `staged`, `delivered`, `paused` and `failed`.
+  files increment `counts`. State `outcomes` distinguishes `refreshed` (data-only
+  FinTS reads), `no_new` (including verified duplicates), `missing`, `staged`,
+  `delivered`, `paused` and `failed`. With `STATEMENT_PLAN` a failed
+  document check outside `WEEKLY` and `WEEKLY_READS` is stored as `no_new`
+  with an entry in `failures`. Both interfaces show it as failed.
   Outstanding delivery receipts survive retries. `SYNC` may queue archive
   ingestion. Completion confirms the configured collection and handoff only.
   It cannot establish that an issuer offered every document or that a queued
@@ -72,7 +77,7 @@ Account selectors are unset in the distribution.
 
 Register `vr_statements.py` without arguments under the fints-backup interpreter.
 For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
-`schwaebisch`, `sutor`, `advanzia` or `raisin`. These commands belong in
+`schwaebisch`, `sutor`, `advanzia`, `raisin` or `fyrst`. These commands belong in
 `COMMANDS` only. They require the confirmed batch's `BANK_OWNER_STARTED=1`.
 
 For scheduled data only, use `portals.py sutor --transactions` or
@@ -115,7 +120,8 @@ It checks saved parameters, pauses, login file metadata, private source data
 and the matching publication. It cannot confirm live access. It never loads
 credentials, creates a client, changes markers or publishes data.
 
-The [FinTS 3.0 PIN/TAN specification](https://www.hbci-zka.de/dokumente/spezifikation_deutsch/fintsv3/FinTS_3.0_Security_Sicherheitsverfahren_PINTAN_2020-07-10_final_version.pdf)
+The FinTS 3.0 PIN/TAN specification (Sicherheitsverfahren PIN/TAN, 2020-07-10,
+listed under [FinTS specifications](https://www.fints.org/de/spezifikation))
 describes decoupled initialization in B.4.3.4 and orders in B.4.2.2.1.
 HKTAN version 7 process 4 accompanies HKIDN or a read such as HKCAZ or HKKKU.
 It contains no TAN. The bank may grant an exemption (3076) or send an approval
@@ -128,6 +134,10 @@ until a new account publication is verified.
 An earlier exemption cannot predict the next decision. Neither `--no-tan`
 nor a dry run prevents the first request.
 
+* A rejected or locked login (3938, 9330, 9340, 9910, 9930, 9931 or 9942)
+  pauses automatic reads after one attempt, because banks block access after
+  a few wrong PINs. Correct the saved login before the next owner start.
+  Account and statement readers in one batch each use up their own attempt.
 * Schedule the reader without arguments under the same exclusive lock as
   the owner batch (`STATE.parent / 'lock'`, also used as `BANK_REFRESH_LOCK`).
   Before loading credentials it checks cached HIPINS separately for each
@@ -184,7 +194,8 @@ nor a dry run prevents the first request.
   in an unattended service. Preparing or viewing the batch cannot start a read.
   The batch restores the selected decoupled method and configured card medium.
   It permits process 4 only for login and the selected reader's commands, then
-  polls for app approval within the bank's limits. A failed step stays pending.
+  polls for app approval within the bank's limits, or for about three minutes
+  if the bank sets no maximum. A failed step stays pending.
   For independent, owner-confirmed reads of both sources, see the optional
   [FinTS socket integration](API.md#optional-owner-started-fints-refresh).
 * After a successful owner read only that reader clears its pause. Never remove
@@ -235,7 +246,7 @@ owner-only JSON file containing phone (German international format) and pin
 batch. The English web portal requires app approval. The reader checks the displayed portfolio total against the position
 values and reads share quantities from each position. The implied price is
 the observed position value divided by shares, dated on the observation day.
-It publishes positions.json alongside CHECKS. Set BANK_HOLDINGS and the
+It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
 Only missing archive documents require PDF generation.
@@ -252,7 +263,7 @@ checks the account IBAN and statement end date before staging a PDF.
 The owner-started Sutor reader verifies the active contract's holdings, totals
 and zero separate cash before publishing either the balance or positions.
 Both use the same observation time. The positions file is written first next
-to CHECKS as sutor-positions.json. The two file replacements are independent.
+to `INVENTORY` as sutor-positions.json. The two file replacements are independent.
 Include each portfolio file in BANK_HOLDINGS using the OS path separator and repeat
 --holdings for each file in the audit command. When a reference omits ISINs,
 the comparison requires unique exact fund names and matching quantities.
@@ -276,6 +287,7 @@ Use the same command names in the private configuration after upgrades.
 | `portals.py advanzia` | portal_advanzia.py | Card activity and statements |
 | `portals.py tr` | portal_trade_republic.py | Portfolio, cash and statements |
 | `portals.py miles` | portal_miles.py | Statements, separate from FinTS card activity |
+| `portals.py fyrst` | portal_miles.py | Statements for the closed month in the plan |
 
 FinTS and Enable Banking use their own transport and consent lifecycle.
 Their snapshots and portal windows meet in `bank_transactions.py`, which
