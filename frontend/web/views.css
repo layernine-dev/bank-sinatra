@@ -11,7 +11,12 @@
 .graph-bar button,.graph-bar select{font:inherit;min-height:1.9rem;padding:.1rem .5rem}
 .graph-bar button[aria-label]{font-size:1.1rem;min-width:2.2rem;line-height:1}
 .graph-bar button[aria-expanded]{border-color:transparent;color:var(--green)}
-.graph-detail{margin-left:auto;text-align:right;font-weight:550}
+.graph-detail{flex:1 1 9rem;text-align:right;font-weight:550}
+/* A narrow pane gets a second line for the day and its arrows, whatever the amount's length. */
+@container pane (width<640px){
+ .graph-detail,.graph-detail~button{order:1}
+ .graph-detail{flex-basis:calc(100% - 7rem);text-align:left}
+}
 .graph-plot{display:flex;gap:.5rem;padding:.35rem .5rem .15rem}
 .graph-axis{
  display:flex;flex-direction:column;justify-content:space-between;text-align:right;
@@ -39,7 +44,7 @@
 #portfolio>button,#portfolio>p{margin:.65rem 1rem}
 #portfolio h2{padding:.55rem 1rem;font-size:1rem;background:var(--page);border-block:1px solid var(--line)}
 #portfolio .holding{
- display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) max-content;gap:.7rem;
+ display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(8rem,max-content);gap:.7rem;
  align-items:center;padding:.5rem 1rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere
 }
 #portfolio .holding b{text-align:right}
@@ -65,8 +70,6 @@
 .view-group>button{margin:.25rem .4rem .25rem 0}
 @media (max-width:720px){
  .graph-bar{gap:.3rem}
- .graph-detail{order:1;flex-basis:100%;text-align:left}
- .graph-bar .graph-detail + button{margin-left:auto}
  #summary #chart .graph-scroll svg{height:76px}
  #summary.expanded #chart .graph-scroll svg{height:110px}
  #portfolio .holding{padding:.4rem .6rem;gap:.45rem}

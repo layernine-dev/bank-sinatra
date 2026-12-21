@@ -71,7 +71,7 @@ header svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;w
 #settings:hover{background:var(--hover)}
 main{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);flex:1;min-height:0}
 aside{--rail-background:light-dark(#edf0f4,#24272c);overflow:auto;border-right:1px solid var(--divider);padding:.6rem;scrollbar-width:thin;background:var(--rail-background)}
-section{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface)}
+section{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface);container:pane/inline-size}
 nav button:not(.bs-btn){width:100%;border:0;background:none;text-align:left;justify-content:space-between;font-size:1rem;padding:.38rem .55rem}
 nav button.active:not(.bs-btn){background:light-dark(#d1e3fa,#324d6d);color:var(--ink);font-weight:620}
 nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650;color:var(--muted)}
@@ -101,7 +101,7 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 .accountIcon.securities{background:repeating-linear-gradient(90deg,currentColor 0 3px,transparent 3px 5px);height:1rem;clip-path:polygon(0 100%,0 60%,100% 0,100% 100%);color:#33927b}
 .accountIcon.all{background:var(--surface);border:1px solid var(--muted);box-shadow:-2px -2px var(--muted)}
 .tools{margin:.75rem 0 .4rem;flex-wrap:wrap;gap:.35rem}
-.tools button{flex:1;font-size:.88rem;white-space:nowrap}
+.tools button{flex:1 1 auto;min-width:0;font-size:.88rem}
 #categories button,.pickList button{justify-content:flex-start}
 [data-tone="0"]{--tone:#3e889e}
 [data-tone="1"]{--tone:#8a60b1}
@@ -123,9 +123,11 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 .toolbar{padding:.35rem .85rem .55rem;border-top:1px solid var(--line);background:var(--surface)}
 .toolbar .line{justify-content:flex-start}
 .toolbar .line+.line{margin-top:.38rem;flex-wrap:wrap}
-.toolbar button,.toolbar select{font-size:.9rem;white-space:nowrap;min-width:0}
+.toolbar button,.toolbar select{font-size:.9rem;white-space:nowrap;min-width:0;min-height:28px;padding-block:.15rem}
 #quickFilter{display:none}
 #year{flex-shrink:0;max-width:40%}
+#summary,.toolbar{order:-1}
+section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 #clear{color:var(--green);overflow:hidden;text-overflow:ellipsis}
 #resetFilters,#columns{background:none;color:var(--muted);border:0;flex-shrink:0}
 #columns{margin-left:auto}
@@ -208,10 +210,13 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  #accounts b{text-align:left;font-size:.85rem}
  .modes .bs-btn{padding:0 .55rem}
 }
-@media(max-width:1100px){
+@container pane (width<800px){
  .filters{display:none}
- #quickFilter{display:block;flex:1}
+ #quickFilter{display:block;flex:0 1 17rem}
  #resetFilters,#columns{padding-inline:.35rem}
+}
+@container pane (width<520px){
+ #quickFilter{flex:1}
 }
 @media(max-width:790px){
  header{gap:.42rem;padding:.4rem .55rem;flex-wrap:wrap}
