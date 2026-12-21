@@ -875,6 +875,21 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
         if bic == 'TRBKDEBB':
             # Available cash can differ from the booked closing balance. Preserve both timestamps.
             combined.update({k: direct_account[k] for k in ('available', 'available_at')})
+            # Roll the last closing balance forward only when the new booked
+            # movements independently explain the bank's available amount.
+            if (binding in previous and latest == previous[binding]
+                    and datetime.fromisoformat(data['fetched_at']) > datetime.fromisoformat(combined['refreshed_at'])
+                    and [b['currency'] for b in combined['balances']] == ['EUR']):
+                def booked_euros(lines):
+                    entries = (json.loads(line, parse_float=Decimal) for line in lines)
+                    return sum((r['amount'] for r in entries if r['booked'] and r['currency'] == 'EUR'), Decimal(0))
+
+                balance_eur = Decimal(combined['balances'][0]['amount'])
+                projected = balance_eur + booked_euros(base[binding]) - booked_euros(old[binding])
+                if projected == Decimal(combined['available']):
+                    combined['balances'][0]['amount'] = money(projected)
+                    combined['refreshed_at'] = data['fetched_at']
+
         latest = encode(combined) + '\n'
         if binding in incoming:
             accounts[accounts.index(incoming[binding])] = latest
