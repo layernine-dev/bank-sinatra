@@ -206,7 +206,10 @@ def booking_links(before, after):
 
 
 def corrected(prior, current):
-    """The same source reports one booking under another day or amount. An id alone can be reused."""
+    """The same source reports one booking under another day or amount.
+
+    An id can be reused, and a merchant can charge the same amount again. Require a matching
+    purpose or payment reference as well."""
     if (type(prior['id']) is not type(current['id']) or prior['id'] != current['id']
             or not banking_ledger.usable_reference(prior['id']) or prior['currency'] != current['currency']):
         return False
@@ -214,7 +217,8 @@ def corrected(prior, current):
     repriced = Decimal(prior['amount']) != Decimal(current['amount'])
     if days > 7 or bool(days) == repriced:
         return False
-    return bool(booking_links([dict(prior, id=None)], [dict(current, id=None)]))
+    a, b = dict(prior, id=None), dict(current, id=None)
+    return bool(booking_links([a], [b])) and corroborated(a, b)
 
 
 def corroborated(a, b):
@@ -321,13 +325,18 @@ def link_decisions(records, published, choices):
         for row in (row for rows in groups.values() for row in rows):
             index[row['account_number'], row['account'], type(row['id']), row['id']].append(row)
         return index
+
+    def alike(row, rows):
+        return sum(bool(booking_links([dict(row, id=None)], [dict(other, id=None)])) for other in rows)
     # A correction moves a booking to another bucket under its own id. Its earlier
     # version makes no claim on the bookings that remain in the bucket it left.
+    # If that bucket still holds as many similar bookings, the id may have been reused.
     corrections, final = {}, by_id(after)
     for key, old in by_id(before).items():
         new = final.get(key, [])
         old = [row for row in old if len(new) == 1 and corrected(row, new[0])]
-        if len(old) == 1 and not old[0].get('source_conflict'):
+        if (len(old) == 1 and not old[0].get('source_conflict')
+                and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
             corrections[id(old[0])] = old[0], new[0]
     for key, old in before.items():
         old = [row for row in old if id(row) not in corrections]
@@ -760,6 +769,8 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
         for row in (json.loads(line, parse_float=Number) for line in source):
             if row['booked']:
                 reported[type(row['id']), row['id']].append(row)
+        # A source can deliver less than requested. Before its first booking nothing is proven.
+        since = max(since, min((rows[0]['booking_date'] for rows in reported.values()), default=since))
         kept = []
         for line in items:
             row = json.loads(line, parse_float=Number)

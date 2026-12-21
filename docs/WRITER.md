@@ -35,8 +35,11 @@ the export folder itself, it uses mode 0750. Grant the viewer's account access t
 ### Corrections and missing windows
 
 - A source may report a booking again under the same id with another day (at most seven
-  days apart) or another amount, but not both. If the rest of the evidence agrees, the
-  new version replaces the old one and keeps its earlier keys and the owner's decision.
+  days apart) or another amount, but not both. The new version replaces the old one if
+  the purpose or payment reference matches, nothing else contradicts it and the source
+  also reports bookings from the old day or earlier. Otherwise both stay published.
+- The replaced version's keys and the owner's decision move along, unless as many similar
+  bookings as before remain on the old day. The decision then stays there.
 - An import does not contain bookings that only a direct source supplied. While that
   source has no usable window, for example after the account was created again, the
   writer keeps those bookings and a newer balance from the publication.
