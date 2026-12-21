@@ -978,7 +978,7 @@ async function updateRefreshBadge(){
     const rows=refreshRows(result)
     const n=rows.filter(r=>r.issue).length
     const docs=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
-    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':'Bankabruf'+(n?' · '+n+' Konten offen':'')+(docs?' · '+docs+' Auszüge offen':'')
+    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':'Bankabruf'+(n?' · '+counted(n,'Konto','Konten')+' offen':'')+(docs?' · '+counted(docs,'Auszug','Auszüge')+' offen':'')
   }catch{b.textContent='Bankabruf · Status fehlt'}
 }
 setInterval(updateRefreshBadge,120000)
@@ -1022,8 +1022,9 @@ el('bankRefresh').onclick=()=>{
     const balances=rows.filter(r=>r.issue).length
     const documents=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
     const open=balances+documents
-    planTitle.textContent='Zeitplan aller Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
-    summary.textContent=result.schedule_stale?'Abrufplan veraltet':rows.length+' Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
+    const pending=counted(balances,'Kontoabruf','Kontoabrufe')+' offen · '+counted(documents,'Auszug','Auszüge')+' offen'
+    planTitle.textContent='Zeitplan aller Konten · '+pending
+    summary.textContent=result.schedule_stale?'Abrufplan veraltet':counted(rows.length,'Konto','Konten')+' · '+pending
     filter.textContent=onlyOpen?'Alle anzeigen':'Nur offene'
     filter.disabled=!open&&!onlyOpen
     const table=node('table')
