@@ -32,6 +32,10 @@ CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --mi
 PLAIN_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
+DATA_AUTH = 'Anmeldung / Umsätze · TAN möglich'
+DOCUMENT_AUTH = None
+
+
 def plain_read_blocker(bpd, card):
     """Match python-fints 5.0.1 get_transactions: MT940 first, otherwise CAMT."""
     hipins, = bpd.find_segments('HIPINS', 1)
@@ -77,6 +81,18 @@ def sync_evidence(run, records, wanted, allow_receipt):
             and sorted(a['account'] for a in run['accounts'] if a['status'] == 'ok') == wanted):
         counts = {a['account']: a['existing_transactions_before'] + a['new_transactions'] for a in run['accounts']}
         return started, finished, counts
+
+    # A rejected dialog has no booking response. Verify the untouched prior
+    # windows against the export and use the oldest balance, never the failure time.
+    if (run['status'] == 'error' and run.get('error_type') == 'FinTSDialogInitError'
+            and run.get('accounts') == [] and run.get('allow_tan') is False):
+        stamps = [datetime.fromisoformat(r['balance']['fetched_at']) for r in records]
+        if max(stamps) >= started or max(stamps) - min(stamps) > timedelta(seconds=OWNER_TIMEOUT):
+            raise EvidenceError('Inconsistent balances after dialog refusal')
+        if any(date.fromisoformat(r['synced_through']) != t.astimezone().date()
+               for r, t in zip(records, stamps)):
+            raise EvidenceError('Booking cursor does not match balance date')
+        return min(stamps), max(stamps), None
 
     # Older timers overwrote last-run.json even when bootstrap stopped before the dialog.
     # Only this exact refusal can fall back to the independent owner worker receipt.
@@ -249,12 +265,9 @@ def inspect_state(card, *, scheduled=False):
                     and not state.get('selected_tan_medium')):
                 raise EvidenceError('Missing saved approval medium')
         print(f"{label}: paused={marker.exists()} policy={blocker or 'plain read candidate'}", flush=True)
-        if marker.exists():
-            reason = 'approval pause active'
-        elif scheduled and not blocker and datetime.now().hour in (site.CARD_HOURS if card else site.ACCOUNT_HOURS):
+        if (scheduled and not marker.exists() and not blocker
+                and datetime.now().hour in (site.CARD_HOURS if card else site.ACCOUNT_HOURS)):
             return PLAIN_READ
-        elif marker.with_name('read-incomplete').exists():
-            reason = 'previous read or publication did not complete'
         else:
             reason = 'missing, unreadable or empty login file'
             if any(not p.is_file() or not p.stat().st_size or not os.access(p, os.R_OK)
@@ -264,7 +277,7 @@ def inspect_state(card, *, scheduled=False):
                       'missing or failed last-run.json, account data or matching export')
             stamp = last_fetch(card, allow_receipt=bool(blocker))
             age = datetime.now(timezone.utc) - stamp
-            limit = timedelta(hours=site.CARD_MAX_HOURS if card else site.ACCOUNT_MAX_HOURS)
+            limit = timedelta(hours=(site.CARD_MAX_HOURS if card else site.ACCOUNT_MAX_HOURS) + site.READ_GRACE_HOURS)
             detail = (f'last verified read={stamp.isoformat()} age={age.total_seconds()/3600:.2f}h '
                       f'limit={limit.total_seconds()/3600:g}h')
             if timedelta() <= age <= limit:

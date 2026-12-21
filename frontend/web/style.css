@@ -265,7 +265,8 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 .refreshGrid thead th:first-child{left:0;z-index:3}
 .refreshGrid tbody tr:hover>*{background:var(--hover)}
 .refreshGrid tbody th{max-width:min(36vw,16rem);white-space:normal;overflow-wrap:anywhere}
-.refreshAuth{color:var(--green);font-weight:560}
+.refreshGrid small{font-size:.82rem;margin-top:.15rem}
+.refreshGrid td:nth-child(2){font-weight:600}
 .refreshPill{display:inline-block;font-size:.92em;font-weight:600;border-radius:1rem;padding:.19rem .58rem;color:var(--muted);background:color-mix(in srgb,currentColor 11%,transparent)}
 .refreshPill.ok{color:light-dark(#116943,#7adcac)}
 .refreshPill.action{color:var(--green)}

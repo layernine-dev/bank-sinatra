@@ -1,3 +1,5 @@
+import json
+import os
 from datetime import date, datetime
 import time
 import provider_settings as site
@@ -7,6 +9,10 @@ from portal_session import command, download, open_page, publish, run, select, s
 
 HALL = 'https://www.schwaebisch-hall.de'
 AUTH = 'https://login.schwaebisch-hall.de'
+
+
+DATA_AUTH = 'OTP automatisch'
+DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
 def hall_data(data):
@@ -61,8 +67,13 @@ def hall(*, documents=True):
           return text
         })""")
         if not info:
+            if os.getenv('BANK_STATEMENT_TARGETS'):
+                return
             raise ValueError('Missing annual statement')
         day = datetime.strptime(info.split()[0], '%d.%m.%Y').date()
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        if targets is not None and targets.get(site.HALL) != day.isoformat()[:7]:
+            return
         year = int(info.split()[-1])
         wait("document.querySelector('button.download')")
         download(f'{day} Schwäbisch Hall Kontoauszug {year}.pdf', "await page.click('button.download')")

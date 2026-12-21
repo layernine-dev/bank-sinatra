@@ -537,7 +537,7 @@ def main():
     transactions_only = args == ['--transactions']
     credentials = json.load(sys.stdin)
     if transactions_only:
-        if credentials != {} and not (site.CARD_LOGIN and credentials.get('start') == 'automatic'):
+        if credentials != {} and not (site.CARD_LOGIN and credentials.get('start') in ('automatic', 'batch')):
             raise SystemExit('Unexpected credentials for Amex session read')
     elif (not isinstance(credentials, dict) or credentials.get('start') not in ('batch', 'setup')
           or not all(isinstance(credentials.get(key), str) and credentials[key]

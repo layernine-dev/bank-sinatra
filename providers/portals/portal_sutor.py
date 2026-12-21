@@ -1,9 +1,15 @@
+import json
+import os
 from datetime import datetime, timezone
 from decimal import Decimal
 import re
 import provider_settings as site
 from amazon import amount
 from portal_session import download, open_page, publish, run, submit, wait
+
+
+DATA_AUTH = 'Automatisch'
+DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
 def sutor_snapshot(rows):
@@ -69,6 +75,9 @@ def sutor(*, documents=True):
         info = run("""return await page.evaluate(()=>[...document.links].find(e=>e.innerText.includes('Depotauszug per')).closest('tr').innerText)""")
         period, published = re.findall(r'\d{2}\.\d{2}\.\d{4}', info)
         day = datetime.strptime(published, '%d.%m.%Y').date()
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        if targets is not None and targets.get(site.SUTOR) != day.isoformat()[:7]:
+            return
         download(f'{day} Sutor Depotauszug per {period}.pdf',
                  "await page.evaluate(()=>[...document.links].find(e=>e.innerText.includes('Depotauszug per')).click())")
     finally:

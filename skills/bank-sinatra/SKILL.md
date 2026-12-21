@@ -156,7 +156,12 @@ unattended calls), with independent freshness limits. Only use `RECENT_CAMT`
 for bounded plain reads. Never set the owner flag on a timer.
 For recurring owner reads, map command labels in `WEEKLY` and supply a
 `WEEKLY_READS()` callback returning due labels from direct timestamps. Run
-`remind` daily. Monthly documents become eligible on day eight.
+`remind` daily. Configure the private `STATEMENT_PLAN()` per account with
+its reader, period, verified receipt and optional IBAN. Match the statement
+period independently of the collection date. A completed command with no
+matching PDF leaves the document eligible for the next confirmed batch.
+Use provider authentication metadata for the two columns. Set
+`READ_GRACE_HOURS` separately from the reader cadence.
 Publish the [schedule](../../docs/API.md#optional-owner-started-fints-refresh)
 atomically to `BANK_REFRESH_DIR/schedule` at least every ten minutes. Point
 the audit's `BANK_SCHEDULE` at that file. Keep credentials and approval

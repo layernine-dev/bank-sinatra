@@ -1,9 +1,15 @@
 from datetime import date
 from decimal import Decimal
 import re
+import os
+import json
 import subprocess
 import provider_settings as site
 from portal_session import BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
+
+
+DATA_AUTH = 'App möglich'
+DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
 def advanzia_data(data, pdf, month):
@@ -48,6 +54,18 @@ def advanzia():
         month, year = text.split()
         from amazon import MONTHS
         day = date(int(year), MONTHS.index(month.upper()) + 1, 1)
+        # The same closing statement can supply bookings over several balance reads.
+        # Read archived files as the archive owner, never as the privileged collector.
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        if targets is not None:
+            prefix = f'{day} Advanzia Bank DEU-{day:%Y-%m}'
+            for folder in (site.INBOX, site.ARCHIVE / str(day.year)):
+                matches = [p for p in folder.glob(prefix + '*_NORMAL.pdf')
+                           if re.fullmatch(re.escape(prefix) + r'(?:-\d{7})?_NORMAL\.pdf', p.name)]
+                if len(matches) == 1 and not matches[0].is_symlink():
+                    pdf = subprocess.check_output(BOT + ['cat', str(matches[0])], timeout=15)
+                    advanzia_data(data, pdf, day)
+                    return
         run("await page.click('text=Monatsabrechnung');return true")
         wait("document.body.innerText.includes('Herunterladen PDF')")
         pdf = download(f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf', r"""

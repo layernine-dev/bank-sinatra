@@ -48,7 +48,13 @@ def remind(state, prepare=False, *, preview=False):
         # A skipped Amex read becomes eligible only after explicit setup and preparation.
         resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
         pending = [bank for bank in COMMANDS if bank not in counts or (bank == 'Amex' and resume_amex)]
-        if recurring:
+        if site.STATEMENT_PLAN:
+            if preview or prepare:
+                due.update(site.WEEKLY)
+            if due:
+                due.update(item['reader'] for item in site.STATEMENT_PLAN().values() if not item['received'])
+            pending = [bank for bank in COMMANDS if bank in due]
+        elif recurring:
             if preview:
                 due.update(site.WEEKLY)
             monthly = date.today().day >= 8 and (not site.BATCH_VIEWER or bool(due))
@@ -189,6 +195,7 @@ def collect(state):
     state.setdefault('counts', dict.fromkeys(COMMANDS))
     delivery = state.setdefault('delivery', {})
     outcomes = state.setdefault('outcomes', {})
+    plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
     for bank in state['pending'].copy():
         if bank == 'Amex' and not AMEX_READY.exists():
             state['pending'].remove(bank)
@@ -204,9 +211,18 @@ def collect(state):
                 raise ValueError('Invalid minimum PDF count')
             reader = bank in site.FINTS_READERS
             before = {} if reader else staged()
-            subprocess.run(COMMANDS[bank], cwd=PRIVATE, check=True, timeout=480,
-                           env=dict(os.environ, DEST_FOLDER=str(PRIVATE), DEST_YEAR='false',
-                                    BANK_OWNER_STARTED='1'))
+            env = dict(os.environ, DEST_FOLDER=str(PRIVATE), DEST_YEAR='false', BANK_OWNER_STARTED='1')
+            if site.STATEMENT_PLAN:
+                missing = {name: item for name, item in plan.items()
+                           if item['reader'] == bank and not item['received']}
+                env['BANK_STATEMENT_IBANS'] = ','.join(item['iban'] for item in missing.values() if item['iban'])
+                env['BANK_STATEMENT_TARGETS'] = json.dumps({k: v['period'] for k, v in missing.items()})
+                # A successful mailbox check may have no statement yet. The next batch
+                # rechecks the actual archive, independently of this run's PDF count.
+                minimum = 0
+            if (not site.STATEMENT_PLAN or missing or reader or bank in site.WEEKLY
+                    or bank in (site.WEEKLY_READS() if site.WEEKLY_READS else ())):
+                subprocess.run(COMMANDS[bank], cwd=PRIVATE, check=True, timeout=480, env=env)
             files = [] if reader else [p for p, info in staged().items() if before.get(p) != info]
             if len(files) < minimum:
                 outcomes[bank] = 'missing'
@@ -225,6 +241,13 @@ def collect(state):
                 outcomes[bank] = 'paused'
                 save(state)
                 print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
+            elif site.STATEMENT_PLAN and bank not in site.WEEKLY and bank not in site.WEEKLY_READS():
+                # Keep an unavailable document eligible without blocking the next balance batch.
+                state['pending'].remove(bank)
+                state['counts'][bank] = 0
+                outcomes[bank] = 'no_new'
+                print(f'Statement check deferred ({type(error).__name__})', file=sys.stderr)
+                save(state)
             else:
                 outcomes[bank] = 'failed'
                 errors.append(f'{bank}: {error}')

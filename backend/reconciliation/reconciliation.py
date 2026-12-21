@@ -1005,8 +1005,6 @@ def main():
             maximum = plan.get('hours', args.max_age_hours)
             if plan.get('required_since'):
                 maximum = (now - datetime.fromisoformat(plan['required_since'])).total_seconds()/3600
-            if plan.get('paused'):
-                add(label, 'warning', 'Abruf pausiert · Anmeldung oder Freigabe prüfen', 'refresh_paused')
             evidence = attempt(label, lambda: coverage(add, label, key, original or ({}, defaultdict(list)),
                 published, maximum, monthly, now, windows, snapshot, wallet, proofs)) or {}
         reasons = sorted({c['code'] for c in checks[start:] if c['blocking']})

@@ -7,6 +7,10 @@ import bank_transactions as bank
 from portal_session import download, open_page, run, wait
 
 
+DATA_AUTH = 'BestSign möglich'
+DOCUMENT_AUTH = 'BestSign separat'
+
+
 def miles_statements():
     account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
                 if a['name'] == site.MILES)
@@ -23,8 +27,11 @@ def miles_statements():
         e.innerText.match(/\d{2}\.\d{2}\.\d{4}/)?.[0]))""".replace('LOOKUP', lookup))
     if not dates or len(dates) != len(set(dates)):
         raise ValueError('Missing or ambiguous Miles statements')
+    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
     for label in dates:
         day = datetime.strptime(label, '%d.%m.%Y').date()
+        if targets is not None and targets.get(site.MILES) != day.isoformat()[:7]:
+            continue
         name = f'{day} Deutsche Bank Kreditkartenabrechnung Miles & More.pdf'
         if Path(name).exists():
             pdf = Path(name).read_bytes()

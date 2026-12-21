@@ -138,20 +138,22 @@ nor a dry run prevents the first request.
   source. Other enabled sources can still publish.
 * An explicit HKTAN requirement with a saved decoupled method allows the hourly
   check to report a skip without contacting the bank. This requires a verified
-  direct read within `ACCOUNT_MAX_HOURS` or `CARD_MAX_HOURS`, including a complete account sync and matching
+  direct read within the source age limit plus `READ_GRACE_HOURS`, including matching
   balances or a valid card window, and matching direct export timestamps.
   The published years must cover the booked amounts by account, date and
   currency, including repeated amounts. Company exports must match their
   private source. Published balances must match in amount and currency unless
   a newer import supplies the balance. Neither an import nor a file modification
   can extend the direct read deadline. A skip alone never
-  calls the writer. Unknown policy, pauses, missing evidence, future timestamps
+  calls the writer. Unknown policy, missing evidence, future timestamps
   and stale data fail the check. Route failures with the service journal to
   operations. For stale data, offer the existing confirmed FinTS start.
 * A real attempt sets `read-incomplete` beside its state until both collection
-  and publication are verified against that attempt's start time. An
-  interrupted or failed attempt therefore cannot be hidden by a previous
-  fresh window. Never clear this file manually.
+  and publication are verified against that attempt's start time. A
+  pause prevents retries. It does not change the last successful timestamp.
+  A dialog initialization refusal before the first account leaves the old
+  window eligible only with consistent cursors, balances, booking files and
+  matching exports. Never clear the marker manually.
 * When upgrading an existing owner socket installation, expose its
   `BANK_REFRESH_DIR` to the reader wrapper. Older timers could overwrite
   `last-run.json` with a local policy refusal before any account dialog.

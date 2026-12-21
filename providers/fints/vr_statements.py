@@ -4,6 +4,10 @@ from pathlib import Path
 import sys
 
 
+DATA_AUTH = None
+DOCUMENT_AUTH = 'Anmeldung · TAN möglich'
+
+
 def main():
     if sys.argv[1:]:
         raise SystemExit('Volksbank statements take no arguments')
@@ -28,7 +32,10 @@ def main():
 
     with client:
         resolve(client.init_tan_response)
+        selected = os.getenv('BANK_STATEMENT_IBANS')
         for account in resolve(client.get_sepa_accounts()):
+            if selected is not None and account.iban not in selected.split(','):
+                continue
             for entry in resolve(client.get_statements(account)):
                 if not entry.collection_possible:
                     continue

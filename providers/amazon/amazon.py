@@ -26,6 +26,10 @@ CLI = site.BOT + [site.ARDIA]
 MONTHS = 'JANUAR FEBRUAR MÄRZ APRIL MAI JUNI JULI AUGUST SEPTEMBER OKTOBER NOVEMBER DEZEMBER'.split()
 
 
+DATA_AUTH = 'Automatisch'
+DOCUMENT_AUTH = 'Gemeinsamer Login'
+
+
 def browse(*args, script=None):
     cmd = CLI + ['--session', 'banking-amazon', 'browse', *args, '--json']
     response = subprocess.run(cmd, input=script, capture_output=True, text=True, cwd='/var/tmp', timeout=60)
@@ -189,6 +193,9 @@ def statement():
     if not info:
         raise ValueError('Latest document is not a card statement')
     day = date.fromisoformat(info)
+    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+    if targets is not None and targets.get(site.AMAZON) != day.isoformat()[:7]:
+        return
     previous = tabs()
     run("""await page.click('xpath=(//*[@data-testid="view-link"])[1]'); return true""")
     pdf = new_tab(previous, DOCUMENTS)
@@ -235,7 +242,8 @@ def collect(with_statement):
         if page == 'dashboard':
             run("await page.click('text=Alle anzeigen');return true")
         publish(transactions())
-        if with_statement:
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        if with_statement and (targets is None or site.AMAZON in targets):
             statement()
     finally:
         # Leave the dedicated profile's session intact for transaction-only reads.

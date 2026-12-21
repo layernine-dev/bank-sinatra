@@ -317,9 +317,11 @@ failed. active is the current step, null on completion or interrupted after
 timeout. Results include completion timestamps accounts_at and miles_at.
 Use account direct.at for data freshness. Empty status means no recent run.
 An optional `schedule` maps account names to display strings `rhythm`, `auth`
-and `documents`, flags `paused` and `waiting`, optional `next_at` and either
+and `documents`, optional flags `paused`, `owner_required`, `weekly_due`, `waiting`, optional `next_at` and either
 a `required_since` timestamp or a maximum age in `hours`. A stale projection
-returns `schedule_stale` instead. Neither field authorizes a read.
+returns `schedule_stale` instead. Optional `statement` contains the separate
+document `period`, `received` and `overdue` fields. Missing documents do not
+change the age of the balance. Neither field authorizes a read.
 
 POST /api/v1/fints requires the exact browser Origin even for native clients.
 Send {"action":"prepare"} for a single-use nonce bound to the peer and origin.

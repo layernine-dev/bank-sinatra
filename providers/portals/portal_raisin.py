@@ -8,6 +8,10 @@ from amazon import amount
 from portal_session import PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
 
 
+DATA_AUTH = 'mTAN möglich'
+DOCUMENT_AUTH = None
+
+
 def raisin_data(data):
     rows = []
     day = None

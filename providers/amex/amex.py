@@ -18,6 +18,10 @@ import bank_transactions as bank
 from amazon import amount
 
 
+DATA_AUTH = 'Automatisch · App bei Bedarf'
+DOCUMENT_AUTH = 'Gemeinsamer Login'
+
+
 def window(data):
     account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
                 if a['name'] == site.AMEX)
@@ -96,8 +100,10 @@ def main():
         paused = ready.with_name('amex-paused')
         if start is None and paused.exists():
             raise SystemExit('Amex login paused until a confirmed read succeeds')
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        documents = start is not None and (targets is None or site.AMEX in targets)
         if start is not None or site.CARD_LOGIN:
-            if start is not None:
+            if documents:
                 mode = '--statements'
             credentials = json.loads(site.CARDS.read_text())
             payload = dict(start=start or 'automatic', amex_user=credentials['amex_user'], amex_password=credentials['amex_password'])
@@ -116,7 +122,7 @@ def main():
             raise SystemExit(75)
         result.check_returncode()
         data = json.loads(result.stdout)
-        if start is None:
+        if not documents:
             snapshot = window(data)
             store(snapshot)
             print(len(snapshot['transactions']), 'Amex transactions from active session')

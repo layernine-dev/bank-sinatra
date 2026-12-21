@@ -10,6 +10,10 @@ import bank_transactions as bank
 from portal_session import BOT, command, open_page, run, save_positions, select, tabs, wait
 
 
+DATA_AUTH = '2FA · App'
+DOCUMENT_AUTH = 'Gemeinsame App-Freigabe'
+
+
 def tr_snapshot(wealth, cash, day):
     def number(value):
         return Decimal(value.replace('.', '').replace(',', '.'))
@@ -93,7 +97,10 @@ def tr():
         wealth, summary = tr_statement(tab, 'Net Worth')
         cash, statement = tr_statement(tab, 'Account statements')
         snapshot = tr_snapshot(summary, statement, day)
-        for label, pdf in [('Vermögensübersicht', wealth), ('Kontoauszug', cash)]:
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        for label, pdf, name in [('Vermögensübersicht', wealth, site.TR_ACCOUNT), ('Kontoauszug', cash, site.TR_CASH)]:
+            if targets is not None and name not in targets:
+                continue
             target = Path(f'{day} Trade Republic {label}.pdf')
             if target.exists() and target.read_bytes() != pdf:
                 raise ValueError('Conflicting staged Trade Republic statement')
