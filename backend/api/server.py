@@ -903,7 +903,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Length', '0') != '0':
             return self.send_error(400)
-        url = urlsplit(self.path)
+        try:
+            url = urlsplit(self.path)
+        except ValueError:
+            return self.send_error(400)
         if token and url.path == '/style.css' and not url.query and self.headers.get('Host') in self.server.hosts:
             return self.asset(root / 'style.css', 'text/css')
         if not self.authorized():
@@ -911,12 +914,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login()
             return self.send_error(403)
         if url.path == '/api/v1/fints' and refresh_dir:
-            result = refresh_status()
-            if url.query == 'batch=1' and result['batch_enabled']:
-                try:
+            try:
+                result = refresh_status()
+                if url.query == 'batch=1' and result['batch_enabled']:
                     result['batch'] = batch_request({'action': 'status'})
-                except (Conflict, OSError):
-                    return self.send_error(503)
+            except (Conflict, OSError, ValueError):
+                return self.send_error(503)
             return self.send(json.dumps(result).encode())
         if url.path == '/api/v1/version':
             try:
@@ -1040,7 +1043,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(503)
         except Conflict:
             return self.send_error(409)
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             return self.send_error(400)
         self.send(encoded(result))
 
