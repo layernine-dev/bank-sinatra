@@ -189,7 +189,10 @@ def collect(state):
         nonce = json.loads(f.read(256))
     if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
         return
-    state.update(status='running', nonce=secrets.token_urlsafe())
+    state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
+                 started_at=int(time.time()), failures={})
+    for bank in state['pending']:
+        state.get('outcomes', {}).pop(bank, None)
     save(state)
     errors = []
     state.setdefault('counts', dict.fromkeys(COMMANDS))
@@ -203,6 +206,7 @@ def collect(state):
             outcomes[bank] = 'paused'
             save(state)
             continue
+        STATE.with_name('step').unlink(missing_ok=True)
         state['active'] = bank
         save(state)
         try:
@@ -235,6 +239,7 @@ def collect(state):
             state['pending'].remove(bank)
             save(state)
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+            state['failures'][bank] = current_step() or 'read'
             if bank == 'Amex' and not AMEX_READY.exists():
                 state['pending'].remove(bank)
                 state['counts'][bank] = 'paused'
@@ -298,12 +303,19 @@ def collect(state):
         raise SystemExit('\n'.join(errors))
 
 
+def current_step():
+    try:
+        return STATE.with_name('step').read_text() or None
+    except FileNotFoundError:
+        return None
+
+
 def viewer_batch(change):
     """Only expose the reader list, progress and current challenge to the viewer."""
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     action = change.get('action')
     if action == 'status' or action == 'answer':
-        result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes')}
+        result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes', 'readers', 'started_at', 'failures')}
         if REQUEST.exists():
             result['status'] = 'queued'
         prompt = STATE.with_name('challenge')
@@ -319,6 +331,20 @@ def viewer_batch(change):
                 if entry['provider'] == 'raisin':
                     result['challenge'] = entry['nonce']
         if action == 'status':
+            if result['status'] == 'running':
+                result['step'] = current_step() if result['active'] != 'delivery' else None
+            elif result['status'] != 'queued':
+                candidate = remind(state, preview=True)
+                result['next'] = candidate['pending'] if candidate else None
+            # Keep the stored count compatible with older collectors, but distinguish
+            # a deferred document check from a successful empty mailbox.
+            if result['failures']:
+                result['outcomes'] = dict(result['outcomes'] or {})
+                for bank in result['failures']:
+                    if result['outcomes'].get(bank) == 'no_new':
+                        result['outcomes'][bank] = 'deferred'
+            result['sources'] = {name: ('miles' if '--miles' in command else 'accounts')
+                                 for name, command in site.FINTS_READERS.items()}
             return result
         code = change.get('code')
         if (not result.get('challenge') or change.get('challenge') != result['challenge']

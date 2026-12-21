@@ -71,3 +71,10 @@ def public_url():
     if not PUBLIC_URL:
         raise ValueError('Configure PUBLIC_URL before sending reminders')
     return PUBLIC_URL() if callable(PUBLIC_URL) else PUBLIC_URL
+
+
+def batch_step(step):
+    """Report only a fixed phase, never page text or credentials."""
+    import os
+    if os.getenv('BANK_OWNER_STARTED') == '1':
+        STATE.with_name('step').write_text(step)

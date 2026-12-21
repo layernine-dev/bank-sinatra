@@ -46,15 +46,31 @@ def raisin():
     origin = 'https://www.raisin.com'
     open_page(origin + '/de-de/login/')
     wait("document.querySelector('#username')")
+    site.batch_step('login')
     submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
     try:
-        otp = 'input#otp-code, input[autocomplete=one-time-code]'
-        wait(f"document.querySelector('{otp}')||location.pathname.startsWith('/de-de/dashboard')", 60)
+        otp = ('input#otp-code, #otp-code input, input[autocomplete=one-time-code], '
+               'input[name=otp], input[name=otpCode], input[name=mtan], input[name=tan]')
+        dashboard = "document.querySelector('#trigger-customerPrivateMenu')||location.pathname.startsWith('/de-de/dashboard')"
+        wait(f"location.origin==='{origin}'&&(document.querySelector('{otp}')||{dashboard})", 90)
         if run(f"return await page.evaluate(()=>location.origin==='{origin}'&&!!document.querySelector('{otp}'))"):
+            site.batch_step('sms')
             code = mtan()
             PROMPT.unlink(missing_ok=True)
-            submit(origin, f"await page.fill('{otp}',{json.dumps(code)});await page.press('Enter')")
-        wait("location.pathname.startsWith('/de-de/dashboard')&&document.body.innerText.includes('Mein Raisin-Konto')", 60)
+            count = run(f"return await page.evaluate(()=>document.querySelectorAll('{otp}').length)")
+            if count == 1:
+                submit(origin, f"await page.fill('{otp}',{json.dumps(code)});await page.press('Enter')")
+            elif count == 6:
+                submit(origin, f"""await page.evaluate(()=>document.querySelector('{otp}').focus())
+                    for(const digit of {json.dumps(code)}){{
+                      if(!await page.evaluate(()=>location.origin==='{origin}'&&document.activeElement.matches('{otp}')))throw Error('SMS field lost focus')
+                      await page.press(digit)
+                    }}""")
+            else:
+                raise RuntimeError('Ambiguous SMS fields')
+            site.batch_step('login')
+        wait(f"location.origin==='{origin}'&&document.querySelector('#trigger-customerPrivateMenu')", 60)
+        site.batch_step('transactions')
         run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu').click());await sleep(600)
           await page.evaluate(()=>document.querySelector('a[href*="account-transactions"]').click());return true""")
         wait("location.pathname==='/de-de/account-transactions/'&&document.querySelector('tr td')")

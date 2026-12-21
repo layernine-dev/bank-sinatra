@@ -334,7 +334,11 @@ protected runtime directory and an exclusive lock shared by all schedulers.
 Leave BANK_REFRESH_DIR unset on installations without this integration.
 
 With `batch_enabled`, GET `/api/v1/fints?batch=1` includes the shared
-collector status, pending readers and any current prompt. POST
+collector status, pending readers and any current prompt. The offline
+`next` list describes the next start. During a run, `readers` is the fixed
+scope, `active` and `step` identify progress and `outcomes` and `failures`
+describe results and failure phases. One explicit start click can prepare
+and confirm if the proposed list still matches the displayed scope. POST
 `{"action":"prepare_batch"}` returns the proposed reader list and a short-lived
 nonce. Show the list before sending the existing confirm action. A changed
 scope invalidates confirmation. For an active SMS challenge, POST the action

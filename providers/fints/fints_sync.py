@@ -314,12 +314,14 @@ def wait_for_app(client, response, allow_tan=True):
     method = client.get_tan_mechanisms()[client.get_current_tan_mechanism()]
     if not allow_tan or not response.decoupled or not method.automated_polling_allowed:
         raise RuntimeError('Manual approval required')
+    site.batch_step('approval')
     time.sleep(method.wait_before_first_poll or 5)
     for attempt in range(method.decoupled_max_poll_number or 1):
         if attempt:
             time.sleep(method.wait_before_next_poll or 5)
         result = client.send_tan(response, '')
         if not isinstance(result, core.NeedTANResponse):
+            site.batch_step('transactions')
             # Resuming HKCAZ bypasses get_transactions' booked-only conversion.
             # fints-backup would flatten both the booked and pending XML lists.
             if response.command_seg is not None and response.command_seg.header.type == 'HKCAZ':

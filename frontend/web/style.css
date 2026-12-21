@@ -272,3 +272,18 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 .refreshPill.action{color:var(--green)}
 .refreshPill.late{color:light-dark(#915000,#ffca77)}
 .refreshPill.error{color:var(--debit)}
+#popup:has(.readQueue):not(:has(details[open])){width:min(96vw,48rem)}
+.readBanner{padding:.85rem 1rem;margin-bottom:.75rem;background:var(--page);border-radius:.6rem;border-left:4px solid var(--green)}
+.readBanner strong{display:block;font-size:1.13rem;margin-bottom:.25rem}
+.readBanner.needsAction{background:light-dark(#fff2c9,#463613);border-color:#d9940c}
+.readBanner.needsAction strong+div{font-weight:650;font-size:1.08rem}
+.readBanner input{margin:.65rem .5rem 0 0;width:10rem}
+.readRow{display:grid;align-items:center;grid-template-columns:9rem 1fr auto;gap:.7rem;padding:.8rem;border-bottom:1px solid var(--line)}
+.readRow.current{background:var(--hover)}
+.readRow small{display:block;color:var(--debit)}
+.readHistory{color:var(--muted);font-size:.9rem;line-height:1.55;margin:1rem 0}
+.readHistory b{color:var(--ink)}
+@media(width<620px){
+ .readRow{grid-template-columns:1fr auto;gap:.3rem}
+ .readRow div{grid-column:1/-1;grid-row:2;font-size:.92rem}
+}

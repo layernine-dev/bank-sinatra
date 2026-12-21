@@ -24,7 +24,9 @@ def advanzia_data(data, pdf, month):
     if (end.year * 12 + end.month) - (month.year * 12 + month.month) != 1:
         raise ValueError('Advanzia statement month differs')
     total = data['total']
-    publish(site.ADVANZIA, -Decimal(total.replace('.', '').replace(',', '.')), entries)
+    site.batch_step('publish')
+    publish(site.ADVANZIA, -Decimal(total.replace('.', '').replace(',', '.')),
+            [(day, merchant, amount) for day, amount, merchant in entries])
 
 
 def advanzia():
@@ -35,6 +37,7 @@ def advanzia():
     try:
         wait("document.body.innerText.includes('Authentifizierung über App')||location.hostname==='mein.gebuhrenfrei.com'")
         if run("return await page.evaluate(()=>location.hostname==='id.gebuhrenfrei.com')"):
+            site.batch_step('approval')
             run("await page.click('text=Authentifizierung über App');return true")
             wait("document.body.innerText.includes('folgenden Code')||location.hostname==='mein.gebuhrenfrei.com'")
             code = run(r"""return await page.evaluate(()=>document.body.innerText.match(/öffnen:\s*([0-9]\s*[0-9]\s*[0-9])/)?.[1].replace(/\s/g,'')||'')""")
@@ -42,6 +45,7 @@ def advanzia():
                 prompt('Advanzia · Bestätige nur, wenn die App denselben Code zeigt · ' + code)
         wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
         PROMPT.unlink(missing_ok=True)
+        site.batch_step('transactions')
         run("await sleep(1500);return true")
         data = run("""return await page.evaluate(()=>{
  if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')

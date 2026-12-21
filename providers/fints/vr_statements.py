@@ -27,11 +27,13 @@ def main():
 
     def resolve(result):
         if isinstance(result, core.NeedTANResponse):
-            return core.ask_for_tan(client, result)
+            result = job.wait_for_app(client, result)
+            site.batch_step('documents')
         return result
 
     with client:
         resolve(client.init_tan_response)
+        site.batch_step('documents')
         selected = os.getenv('BANK_STATEMENT_IBANS')
         for account in resolve(client.get_sepa_accounts()):
             if selected is not None and account.iban not in selected.split(','):

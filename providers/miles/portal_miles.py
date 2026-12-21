@@ -69,7 +69,9 @@ def miles():
             wait(f"document.querySelector('input[name=password]')||{overview}")
             if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
                 enter('password', 'FINTS_PIN')
+        site.batch_step('bestSign')
         wait(overview, 210)
+        site.batch_step('documents')
         run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]').click());return true")
         miles_statements()
     finally:

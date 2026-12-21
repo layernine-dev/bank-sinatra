@@ -940,24 +940,25 @@ el('bankRefresh').onclick=()=>{
   const panel=popup('Bankabruf')
   const status=node('div'),message=node('div'),challenge=node('div')
   status.setAttribute('aria-live','polite')
-  const start=button('Abruf vorbereiten',()=>prepare(latest.batch_enabled),true)
-  const cancel=button('Abbrechen',()=>el('popup').close())
-  const confirm=button('Abruf jetzt starten',null,true)
-  cancel.hidden=confirm.hidden=true
-  confirm.onkeydown=e=>{
-    if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault()
-  }
+  const start=button('Abruf starten',startRead,true)
+  const queue=node('div','','readQueue')
+  const history=node('div','','readHistory')
+  const plan=node('details')
+  const banner=node('div','','readBanner')
+  banner.append(status,challenge)
+  message.setAttribute('role','alert')
   const stamp=t=>new Date(t).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
   const times=node('div','','refreshGrid')
   const summary=node('b')
   const filter=button('Nur offene',()=>{onlyOpen=!onlyOpen;showPlan(latest)})
   const actions=node('div','','settingActions')
-  actions.append(start,cancel,confirm)
+  actions.append(start,message)
   const heading=node('div','','refreshSummary')
   heading.append(summary,filter)
-  panel.append(actions,message,status,challenge,heading,times)
+  plan.append(node('summary','Zeitplan und Auszüge aller Konten'),heading,times)
+  panel.append(banner,actions,queue,history,plan)
   const live=()=>!locked&&el('popup').open&&panel.contains(start)
-  let timer,working=false,onlyOpen=false,latest,challengeId,submitted=false,finStarted=false
+  let timer,working=false,onlyOpen=false,latest,challengeId,finStarted=false,revision=0
   function showPlan(result){
     latest=result
     const rows=refreshRows(result)
@@ -1015,75 +1016,131 @@ el('bankRefresh').onclick=()=>{
     challenge.append(code,send)
     code.focus()
   }
+  const steps={approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
+    sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
+    wealth:'Vermögensübersicht erstellen',cash:'Kontoauszug erstellen',validate:'Depot prüfen',
+    publish:'Buchungen speichern',logout:'Abmeldung',read:'Abruf'}
+  const outcomes={refreshed:'Aktualisiert',staged:'Wird gespeichert',delivered:'Gespeichert',
+    deferred:'Prüfung fehlgeschlagen',paused:'Pausiert',failed:'Fehlgeschlagen',missing:'Auszug fehlt',no_new:'Kein neuer Auszug'}
+  function task(bank,batch){
+    const source=batch.sources?.[bank]
+    if(source==='accounts')return ['Volksbank','Kontostände und Umsätze · FinTS']
+    if(source==='miles')return ['Miles & More','Kartenumsätze · FinTS']
+    return ({'Trade Republic':['Trade Republic','Depotbestand und Abgleich mit dem Kontoauszug'],
+      Advanzia:['Gebührenfrei','Kartensaldo und Buchungen aus der Abrechnung'],
+      Raisin:['Raisin','Kontostand und Umsätze'],Volksbank:['Volksbank','Kontoauszüge · FinTS'],
+      DKB:['DKB','Kontoauszüge · App-Freigabe'], 'Miles & More':['Miles & More','Abrechnung · BestSign'],
+      Amex:['Amex','Kartenabruf'],'Amazon Visa':['Amazon Visa','Kartenabruf']})[bank]||[bank,'Auszüge']
+  }
+  function showBatch(batch,running){
+    const pending=batch.pending||[], results=batch.outcomes||{}
+    const readers=running?(batch.status==='queued'?pending:batch.readers||pending):batch.next
+    const active=batch.active, phase=steps[batch.step]
+    const retry=batch.status==='failed'
+    const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':outcomes[result]
+    start.hidden=running
+    start.disabled=working||!readers
+    start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
+    const prompt=batch.prompt||(['approval','bestSign'].includes(batch.step)?
+      (batch.step==='bestSign'||batch.sources?.[active]==='miles'?'Bitte BestSign prüfen.':'Bitte die Freigabe in der Bank-App prüfen.'):'')
+    banner.classList.toggle('needsAction',!!prompt)
+    let title=retry?'Letzter Abruf unvollständig':batch.status==='done'?'Letzter Abruf abgeschlossen':'Manueller Abruf'
+    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Keine Aufgaben verfügbar.'
+    if(running){
+      title=active==='delivery'?'Auszüge speichern':active?task(active,batch)[0]:'Abruf startet …'
+      hint=prompt||phase||(active==='delivery'?'Übertragung läuft …':active==='DKB'?'Bitte DKB-App prüfen.':'Anmeldung und Abruf laufen …')
+    }else if(retry&&readers?.length===0)hint='Die Bankabrufe sind beendet. Nur die Speicherung ist noch offen.'
+    else if(retry)hint='Nur die offenen Aufgaben werden wiederholt.'
+    if(!running&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
+    if(status.dataset.title!==title+hint){
+      status.replaceChildren(node('strong',title),node('div',hint))
+      status.dataset.title=title+hint
+    }
+    queue.replaceChildren()
+    for(const bank of readers||[]){
+      const [name,what]=task(bank,batch)
+      const current=running&&bank===active
+      const result=batch.status==='queued'?null:results[bank]
+      const failed=(running||retry)&&['failed','missing','deferred'].includes(result)
+      const outcome=resultLabel(bank,result)
+      const label=current?(prompt?'Freigabe':'Läuft'):failed?outcome:running?(outcome||'Wartet'):'Bereit'
+      const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
+      const row=node('div','','readRow'+(current?' current':''))
+      const info=node('div',what)
+      if(failed&&steps[batch.failures?.[bank]])info.append(node('small','Fehler bei „'+steps[batch.failures[bank]]+'“'))
+      row.append(node('b',name),info,node('span',label,'refreshPill '+tone))
+      queue.append(row)
+    }
+    history.replaceChildren()
+    if(!running){
+      const completed=batch.readers||Object.keys(results)
+      for(const bank of completed){
+        if(!results[bank]||retry&&pending.includes(bank))continue
+        const [name,what]=task(bank,batch)
+        const result=results[bank]
+        const label=resultLabel(bank,result)
+        history.append(node('div',name+' · '+what+' – '+(label||'Unbekannt')))
+      }
+      if(history.childElementCount)history.prepend(node('b','Letzter Lauf'))
+    }
+    showChallenge(batch)
+  }
   async function poll(){
-    if(!live())return
+    if(!live()||working)return
     clearTimeout(timer)
+    const id=++revision
     try{
       const result=await (await request('fints?batch=1')).json()
-      if(!live())return
+      if(!live()||id!==revision)return
       showPlan(result)
       const batch=result.batch
       const running=['queued','running'].includes(batch?.status)
       const busy=result.active&&result.active!=='interrupted'
-      start.hidden=working
-      start.disabled=running||!!busy||working
-      status.replaceChildren()
-      if(running){
-        const current=batch.active==='delivery'?'Auszüge speichern':batch.active||'Start wird vorbereitet'
-        status.append(node('b',current),node('p',batch.prompt||'Offen · '+(batch.pending||[]).join(', ')))
-      }else if(busy){
-        status.textContent=(result.active==='miles'?'Karte':'Konten')+' · Freigabe in der Bank-App prüfen'
-      }else if(batch?.status==='failed'||batch?.status==='ready'){
-        status.textContent='Noch offen · '+(batch.pending?.join(', ')||'Speichern')
-      }else if(finStarted){
-        status.textContent=['accounts','miles'].map((key,i)=>(i?'Karte':'Konten')+' · '+
-          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / ')
-      }else if(submitted){
-        status.textContent=batch?.status==='done'?'Gemeinsamer Abruf abgeschlossen.':'Abrufstatus bitte prüfen.'
-      }else if(result.active==='interrupted'){
-        status.textContent='Letzter FinTS-Abruf unterbrochen.'
+      if(batch){
+        showBatch(batch,running)
+        if(running&&!start.dataset.running)plan.open=false
+        start.dataset.running=running?'1':''
       }
-      showChallenge(batch)
-      timer=setTimeout(poll,running||busy?3000:60000)
+      else{
+        start.disabled=!!busy
+        status.textContent=busy?'FinTS läuft · Bank-App prüfen':finStarted?
+          ['accounts','miles'].map((key,i)=>(i?'Karte':'Konten')+' · '+
+          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte'
+      }
+      if(busy)start.disabled=true
+      timer=setTimeout(poll,running||busy?1500:30000)
     }catch{
+      if(!live()||id!==revision)return
+      delete status.dataset.title
       status.textContent='Abrufstatus nicht erreichbar.'
+      showChallenge(null)
       start.disabled=true
-      timer=setTimeout(poll,10000)
+      timer=setTimeout(poll,5000)
     }
   }
   async function post(body){
     return (await request('fints',undefined,body)).json()
   }
-  async function prepare(group){
+  async function startRead(){
+    if(working||start.disabled||!live())return
     working=true
+    revision++
+    clearTimeout(timer)
     start.disabled=true
-    message.textContent=''
+    message.textContent='Start läuft …'
+    const group=latest.batch_enabled
     try{
       const {nonce,readers}=await post({action:group?'prepare_batch':'prepare'})
       if(!live())return
-      if(group&&!readers)throw Error('Missing reader list')
-      message.textContent=(group?(readers.join(' · ')||'Auszüge speichern'):'FinTS-Konten und Karte')+
-        ' — Bitte innerhalb von 60 Sekunden bestätigen. Halte deine Bank-Apps bereit.'
-      start.hidden=true
-      cancel.hidden=confirm.hidden=false
-      cancel.focus()
-      confirm.disabled=true
-      setTimeout(()=>{if(live())confirm.disabled=false},700)
-      confirm.onclick=async()=>{
-        if(confirm.disabled||!live())return
-        confirm.disabled=true
-        cancel.hidden=confirm.hidden=true
-        try{
-          await post({action:'confirm',nonce})
-          submitted=group
-          finStarted=!group
-          message.textContent=''
-        }catch{message.textContent='Start nicht bestätigt. Bitte prüfe den Abrufstatus.'}
-        working=false
-        confirm.onclick=null
-        poll()
+      if(group&&(!readers||JSON.stringify(readers)!==JSON.stringify(latest.batch.next))){
+        message.textContent='Die Auswahl hat sich geändert. Bitte erneut prüfen.'
+      }else{
+        await post({action:'confirm',nonce})
+        finStarted=!group
+        message.textContent=''
       }
-    }catch{working=false;message.textContent='Abruf konnte nicht vorbereitet werden. Bitte versuche es erneut.';poll()}
+    }catch{message.textContent='Start nicht bestätigt. Bitte Status prüfen.'}
+    finally{working=false;poll()}
   }
   start.disabled=true
   poll()

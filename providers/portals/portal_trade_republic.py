@@ -2,6 +2,7 @@ import base64
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -42,9 +43,16 @@ def tr_snapshot(wealth, cash, day):
 def tr_statement(tab, label):
     wait(f"[...document.querySelectorAll('body *')].some(e=>e.offsetWidth&&e.innerText?.trim()==={json.dumps(label)})")
     tr_click(label)
-    wait("document.querySelector('button[aria-label=Create]:enabled')")
+    create = """()=>{
+      if(location.origin!=='https://app.traderepublic.com')return null
+      const matches=[...document.querySelectorAll('button:enabled,[role=button]')].filter(e=>
+        e.offsetWidth&&e.offsetHeight&&e.getAttribute('aria-disabled')!=='true'&&
+        ['Create','Erstellen'].includes(e.getAttribute('aria-label')||e.innerText?.trim()))
+      return matches.length===1?matches[0]:null
+    }"""
+    wait(f"({create})()", 60)
     previous = tabs()
-    run("await page.click('button[aria-label=Create]');return true")
+    run(f"await page.evaluate(()=>({create})().click());return true")
     select(previous, 'https://api.traderepublic.com')
     try:
         wait("document.contentType==='application/pdf'")
@@ -88,14 +96,18 @@ def tr():
             await page.fill({json.dumps(selector)},{json.dumps(value)})
             await page.press('Enter')
             return true""")
+    site.batch_step('approval')
     wait("document.querySelector('.appProfileButton')", 180)
     try:
         day = date.today()
         run("await page.click('.appProfileButton');return true")
         wait("document.body.innerText.includes('Statements')")
         tr_click('Statements')
+        site.batch_step('wealth')
         wealth, summary = tr_statement(tab, 'Net Worth')
+        site.batch_step('cash')
         cash, statement = tr_statement(tab, 'Account statements')
+        site.batch_step('validate')
         snapshot = tr_snapshot(summary, statement, day)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         for label, pdf, name in [('Vermögensübersicht', wealth, site.TR_ACCOUNT), ('Kontoauszug', cash, site.TR_CASH)]:
@@ -106,12 +118,19 @@ def tr():
                 raise ValueError('Conflicting staged Trade Republic statement')
             bank.write(target, pdf, 0o600)
         save_positions('positions.json', snapshot)
+        site.batch_step('logout')
     finally:
         command('tab', tab)
-        if run("return await page.evaluate(()=>!!document.querySelector('[aria-label=Back]'))"):
-            run("await page.evaluate(()=>document.querySelector('[aria-label=Back]').click());return true")
-        else:
-            run("await page.click('.appProfileButton');return true")
+        for _ in range(4):
+            if run("""return await page.evaluate(()=>{
+              const visible=el=>el.offsetWidth&&el.offsetHeight
+              if([...document.querySelectorAll('body *')].some(e=>visible(e)&&e.innerText?.trim()==='Settings'))return true
+              const back=[...document.querySelectorAll('[aria-label=Back]')].find(visible)
+              ;(back||document.querySelector('.appProfileButton'))?.click()
+              return false
+            })"""):
+                break
+            run("await sleep(600);return true")
         wait("document.body.innerText.includes('Settings')")
         tr_click('Settings')
         wait("document.body.innerText.includes('Log out')")
