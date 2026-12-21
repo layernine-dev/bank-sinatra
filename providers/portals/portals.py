@@ -38,8 +38,8 @@ if __name__ == '__main__':
     signal.signal(signal.SIGTERM, stop)
     with site.STATE.with_name('amazon.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if scheduled and session.login_marker().exists():
-            # Repeated unattended logins could lock the account.
+        if scheduled and session.unconfirmed_logins() >= 2:
+            # One slow page may be retried. More unattended logins could lock the account.
             raise SystemExit(f'{provider} paused until an owner-started read signs in')
         try:
             if scheduled:

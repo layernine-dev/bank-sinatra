@@ -28,13 +28,13 @@ def command(*args, script=None):
     if p.returncode:
         # Never pass Ardia messages through: they can include script inputs.
         try:
-            code = json.loads(p.stdout.splitlines()[-1]).get('code')
+            code = json.loads(p.stdout.strip().split('\n')[-1]).get('code')
         except (ValueError, IndexError, AttributeError):
             code = None
         if not isinstance(code, str) or not re.fullmatch('[a-zA-Z_]{1,48}', code):
             code = f'exit {p.returncode}'
         raise RuntimeError(f'{provider} browser command failed: {args[0]} ({code})')
-    return json.loads(p.stdout.splitlines()[-1])['data']
+    return json.loads(p.stdout.strip().split('\n')[-1])['data']
 
 
 def run(source):
@@ -94,17 +94,27 @@ def submit(origin, source):
 
 
 def login_marker():
-    return site.STATE.with_name(provider + '-paused')
+    return site.STATE.with_name(provider + '-unconfirmed')
 
 
-def sign_in(origin, source):
-    """Submit a login that scheduled reads repeat. The marker stays until the portal confirms it."""
-    login_marker().touch(mode=0o600)
-    submit(origin, source)
+def unconfirmed_logins():
+    try:
+        return int(login_marker().read_text())
+    except FileNotFoundError:
+        return 0
+
+
+def sign_in(origin, fill, button):
+    """Submit a login that scheduled reads repeat. It counts as unconfirmed until the portal shows the account."""
+    button = json.dumps(button)
+    submit(origin, f"{fill};if(!await page.evaluate(()=>!!document.querySelector({button})))throw Error('button')")
+    # Everything before this point leaves the count unchanged. Nothing was submitted yet.
+    bank.write(login_marker(), str(unconfirmed_logins() + 1).encode(), 0o600)
+    submit(origin, f'await page.click({button})')
 
 
 def publish(name, balance, rows, *, sutor_positions=None):
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == name)
     account['balances'] = [dict(currency='EUR', amount=bank.money(balance))]
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')

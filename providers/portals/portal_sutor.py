@@ -46,7 +46,7 @@ def sutor(*, documents=True):
     origin = 'https://meine.sutorbank.de'
     open_page(origin + '/')
     wait("document.querySelector('#zugangsNummer')")
-    sign_in(origin, "await page.fill('#zugangsNummer',$user);await page.fill('#kennwort',$password);await page.click('#submit')")
+    sign_in(origin, "await page.fill('#zugangsNummer',$user);await page.fill('#kennwort',$password)", '#submit')
     try:
         wait("location.pathname==='/vertrag.html'&&document.body.innerText.includes('Depotwert')")
         login_marker().unlink(missing_ok=True)

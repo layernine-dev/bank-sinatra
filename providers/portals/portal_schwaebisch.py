@@ -36,7 +36,7 @@ def hall(*, documents=True):
     run("await page.click('button[id^=submit_azure_button]');return true")
     popup = select(before, AUTH)
     wait("document.querySelector('#signInName')")
-    sign_in(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password);await page.click('#next')")
+    sign_in(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password)", '#next')
     try:
         for _ in range(25):
             if popup not in tabs():
