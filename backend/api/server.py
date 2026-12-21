@@ -64,12 +64,12 @@ if port == 80:
 
 
 def decisions():
-    return json.loads(choices.read_text()) if choices.exists() else {}
+    return json.loads(choices.read_bytes()) if choices.exists() else {}
 
 
 def report(name, default):
     path = os.getenv(name)
-    return json.loads(Path(path).read_text()) if path and Path(path).is_file() else default
+    return json.loads(Path(path).read_bytes()) if path and Path(path).is_file() else default
 
 
 
@@ -656,7 +656,7 @@ def update(change, snapshot):
 
 def save_choices(current):
     temp = choices.with_suffix('.tmp')
-    with temp.open('w') as stream:
+    with temp.open('w', encoding='utf-8') as stream:
         stream.write(json.dumps(current, ensure_ascii=False))
         stream.flush()
         os.fsync(stream.fileno())
@@ -675,7 +675,7 @@ refresh_lock = threading.Lock()
 
 def refresh_status():
     path = refresh_dir / 'status'
-    state = json.loads(path.read_text()) if path.exists() else {}
+    state = json.loads(path.read_bytes()) if path.exists() else {}
     if state.get('active') and time.monotonic() - state['started'] > 900:
         state['active'] = 'interrupted'
     state.pop('started', None)
@@ -683,7 +683,7 @@ def refresh_status():
     schedule = refresh_dir / 'schedule'
     if schedule.exists():
         if time.time() - schedule.stat().st_mtime < 900:
-            state['schedule'] = json.loads(schedule.read_text())
+            state['schedule'] = json.loads(schedule.read_bytes())
         else:
             state['schedule_stale'] = True
     return state
