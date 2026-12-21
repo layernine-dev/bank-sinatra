@@ -12,6 +12,9 @@
  --on-green:light-dark(#fff,#10223a);
  --line:light-dark(#e2e5e9,#36393e);
  --divider:light-dark(#cbd0d7,#50555d);
+ --control:light-dark(#868e99,#747b87);
+ --track:light-dark(#e3e7ec,#35383e);
+ --raised:light-dark(#fff,#50555d);
  --muted:light-dark(#5f6873,#afb6c0);
  --hover:light-dark(#edf2f8,#2d343d);
  --selection:light-dark(#deebfc,#263e5a);
@@ -31,11 +34,15 @@ html[data-offline]:has(body[hidden])::before{content:'Zugriff derzeit nicht prü
 :focus-visible{outline:2px solid var(--green);outline-offset:1px}
 body{margin:0;height:100dvh;display:flex;flex-direction:column}
 button,input,select{font:inherit;color:inherit;max-width:100%}
-button:not(.bs-btn),input:not(#search),select{
+button:not(.bs-btn),input:where(:not(#search)),select{
  padding:.3rem .6rem;border:1px solid var(--divider);border-radius:var(--radius-field);background:var(--surface)
 }
+input:where(:not(#search)),select{border-color:var(--control)}
 button,summary,select{cursor:pointer}
-button:not(.bs-btn):hover,summary:hover{background:var(--hover)}
+@media(hover:hover){
+ button:not(.bs-btn):hover,summary:hover{background:var(--hover)}
+}
+button:not(.bs-btn):enabled:active{background:color-mix(in srgb,var(--ink) 12%,var(--surface))}
 button:disabled{opacity:.5;cursor:default}
 button.active:not(.bs-btn){background:var(--green);color:var(--on-green)}
 input[type=checkbox]{accent-color:var(--green);margin:0 .45rem 0 0;vertical-align:middle}
@@ -53,12 +60,12 @@ header{padding:.62rem .95rem;border-bottom:1px solid var(--divider);background:v
 header img{background:light-dark(transparent,#f1f2f4);border-radius:24%;padding:2px}
 header strong{letter-spacing:-.45px;font-size:1.11rem;white-space:nowrap}
 .brand{width:calc(var(--rail) - .55rem)}
-.modes{padding:2px;background:light-dark(#e6e9ed,#35383e);border-radius:8px;gap:2px}
+.modes{padding:2px;background:var(--track);border-radius:8px;gap:2px}
 .modes .bs-btn{height:26px;font-size:.92rem;font-weight:550;background:none;border:0;padding:0 1rem;border-radius:6px}
-.modes .active{background:var(--surface);box-shadow:0 1px 3px #0002}
+.modes .active{background:var(--raised);box-shadow:0 1px 3px #0002}
 .modes button:hover{color:var(--green)}
 header svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;width:18px;height:18px;flex:none}
-.search{width:clamp(12rem,23vw,26rem);margin-left:auto;background:var(--surface);border:1px solid var(--divider);height:30px;font-size:.95rem;color:var(--muted);box-shadow:none}
+.search{width:clamp(12rem,23vw,26rem);margin-left:auto;background:var(--surface);border:1px solid var(--control);height:30px;font-size:.95rem;color:var(--muted);box-shadow:none}
 #search{min-width:0;flex:1;background:none;color:var(--ink);border:0}
 #settings{display:grid;place-items:center;width:32px;height:30px;border:0;background:transparent}
 #settings:hover{background:var(--hover)}
@@ -182,9 +189,12 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 #content details button{margin:.3rem .25rem .4rem 0}
 .login{display:grid;place-items:center;padding:1rem}
 .login form{display:grid;gap:1rem;width:min(22rem,100%);background:var(--surface);padding:2rem;border:1px solid var(--line);border-radius:1rem}
-.login label{font-size:1.35rem;font-weight:680;letter-spacing:-.035em}
-.login input{display:block;width:100%;margin-top:1rem;font:1rem system-ui,sans-serif}
-.login button{background:var(--green);color:var(--on-green)}
+.login h1{font-size:1.5rem}
+.login label{font-weight:570}
+.login input{display:block;width:100%;margin-top:.4rem;padding:.6rem .7rem;font:16px system-ui,sans-serif}
+.login p{margin:0;padding:.1rem 0 .1rem .7rem;border-left:3px solid;color:var(--debit);font-weight:550}
+.login button{padding:.7rem;background:var(--green);color:var(--on-green);border-color:var(--green);font-size:1.1rem;font-weight:600}
+.login button:enabled:is(:hover,:active){background:color-mix(in srgb,var(--green) 86%,var(--ink))}
 @media(max-width:1020px){
  :root{--rail:17rem}
  #accounts button{grid-template-columns:1.1rem minmax(0,1fr);row-gap:0}
@@ -301,3 +311,12 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 .copyRow::before,.copyRow::after{content:'';position:absolute;left:4px;top:5px;width:10px;height:12px;border:1.5px solid currentColor;border-radius:2px}
 .copyRow::after{left:8px;top:9px;background:var(--surface)}
 .copyRow:hover{color:var(--green)}
+/* Forced colors drop backgrounds, so state needs system colors. */
+@media(forced-colors:active){
+ button.active,.entry.selected{forced-color-adjust:none;background:Highlight!important;color:HighlightText!important}
+ .entry.selected *{background-color:transparent!important;color:HighlightText!important}
+ .search,.modes{border:1px solid ButtonBorder}
+ .read::before{forced-color-adjust:none;border-color:transparent}
+ .entry:is(:hover,.selected) .read::before{border-color:currentColor!important}
+ .read.unread::before{background:currentColor!important}
+}
