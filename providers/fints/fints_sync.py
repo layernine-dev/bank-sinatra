@@ -305,6 +305,22 @@ def inspect_state(card, *, scheduled=False):
     return 1
 
 
+def deferred(card):
+    """Whether a failed read can wait for the next slot. Report it once the published data is too old."""
+    bank = bank_transactions
+    names = {site.MILES} if card else {account.name for account in bank.FINTS.values()}
+    limit = timedelta(hours=(site.CARD_MAX_HOURS if card else site.ACCOUNT_MAX_HOURS) + site.READ_GRACE_HOURS)
+    try:
+        if not (CARD_PAUSE if card else ACCOUNT_PAUSE).with_name('read-incomplete').exists():
+            return False
+        stamps = [datetime.fromisoformat(account['direct']['at'])
+                  for account in map(json.loads, bank.lines(bank.current()[bank.ACCOUNTS]))
+                  if account['name'] in names and (account.get('direct') or {}).get('method') == 'FinTS']
+        return len(stamps) == len(names) and timedelta() <= datetime.now(timezone.utc) - min(stamps) <= limit
+    except (OSError, KeyError, ValueError):
+        return False
+
+
 def preflight(card, *, scheduled):
     flag = '--preflight' if scheduled else '--inspect-state'
     return subprocess.run([site.FINTS_PYTHON or sys.executable, '-IB', str(Path(__file__).absolute()),
@@ -583,7 +599,10 @@ def main() -> int:
             if not (args.owner_started or args.tan):
                 result = preflight(card, scheduled=not args.status)
                 if args.status or result != SCHEDULED_READ:
-                    failed |= result != 0
+                    if result and not args.status and deferred(card):
+                        print(f'{job.__name__}: earlier read incomplete, published data still current', flush=True)
+                    else:
+                        failed |= result != 0
                     continue
             # Remains until this attempt's publication is verified. Only a pause stops scheduled reads.
             pending = (CARD_PAUSE if card else ACCOUNT_PAUSE).with_name('read-incomplete')
@@ -595,13 +614,11 @@ def main() -> int:
             if job is accounts:
                 company = COMPANY_SHARED + COMPANY_ONLY
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
-            if (not card and not (args.tan or args.owner_started or args.status)
-                    and (ACCOUNT_PAUSE.exists() or DIALOG_REFUSAL.exists())
-                    and preflight(False, scheduled=False) == 0):
-                print('Account read deferred, previous publication still current', flush=True)
+            reason = str(error) if str(error) in (CARD_NOTICE, ACCOUNT_NOTICE) else type(error).__name__
+            if not (args.tan or args.owner_started) and deferred(card):
+                print(f'{job.__name__}: read deferred ({reason}), published data still current', flush=True)
                 continue
             failed = True
-            reason = str(error) if str(error) in (CARD_NOTICE, ACCOUNT_NOTICE) else type(error).__name__
             print(f'{job.__name__}: {reason}', file=sys.stderr)
     if completed:
         try:

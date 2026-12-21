@@ -450,6 +450,18 @@ def fetch(bank):
         paypal_window(start)
 
 
+def deferred(bank):
+    """Whether a failed read can wait for the next slot. Report it once the last snapshots are too old."""
+    limit = timedelta(hours=site.ACCOUNT_MAX_HOURS + site.READ_GRACE_HOURS)
+    try:
+        accounts = json.loads((STORE / (bank + '.session')).read_text())['accounts']
+        stamps = [datetime.fromisoformat(json.loads((STORE / f"{bank}-{account['uid']}.json").read_text())['fetched_at'])
+                  for account in accounts]
+        return bool(stamps) and datetime.now(timezone.utc) - min(stamps) <= limit
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -471,7 +483,10 @@ def main():
                 try:
                     fetch(bank)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    failures.append(f'{bank}: {error}')
+                    if deferred(bank):
+                        print(f'{bank}: read deferred ({error}), last snapshot still current')
+                    else:
+                        failures.append(f'{bank}: {error}')
         if failures:
             raise SystemExit('\n'.join(failures))
     elif not args.bank:
