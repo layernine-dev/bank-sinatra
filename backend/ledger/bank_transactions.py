@@ -676,13 +676,12 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             features = ['balance']
             if path.parent.name != 'sutor':
                 features.append('bookings')
-            if path == AMEX:
+            if path == AMEX or (path == AMAZON and card.get('pending_supported') is True):
                 features.append('pending')
+                pending_sources.add(key)
             if path != STORE / 'raisin' / 'window.json' and (path != MILES or 'Miles & More' in site.COMMANDS):
                 features.append('documents')
             capabilities[key] = features
-            if path == AMEX:
-                pending_sources.add(key)
             methods[key] = 'FinTS' if path == MILES else 'Portal'
     if not snapshots:
         return {}
@@ -722,7 +721,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
         if any(stamp.tzinfo is None for stamp, _, _ in timed):
             continue
         _, latest, current = max(timed, key=lambda source: source[0])
-        # Miles and Amazon supply booked transactions only. Keep the latest MoneyMoney pending set.
+        # Booked-only feeds, including older Amazon snapshots, cannot expire pending entries.
         if 'balances' not in data and current is direct and binding not in pending_sources:
             current = base[binding] if binding in incoming else old[binding]
         # Preserve a complete set per booking day, signed amount and currency. Prefer
@@ -889,7 +888,7 @@ def statement_balances(accounts):
     """Apply a newer verified statement without changing the PSD2 available amount or bookings."""
     if not site.TR_CASH:
         return
-    path = site.CHECKS.with_name('positions.json')
+    path = site.INVENTORY.with_name('positions.json')
     try:
         stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
     except FileNotFoundError:
