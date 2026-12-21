@@ -269,9 +269,11 @@ class CategoryIndex:
         self.groups = defaultdict(list)
         self.rules = defaultdict(set)
         self.sensitive = set()
+        self.owner_rules = ()
 
-    def prepare(self, rows, accounts, keys, summaries, extra_categories):
+    def prepare(self, rows, accounts, keys, summaries, extra_categories, owner_rules=()):
         self.accounts = accounts
+        self.owner_rules = owner_rules
         self.renamed = previous_names(accounts)
         self.catalog = {tuple(c) for c in extra_categories if c}
         wallets = {(a['name'], a['number']) for a in accounts if a['type'] == 'PayPal'}
@@ -311,8 +313,16 @@ class CategoryIndex:
         work = {k: self.raw[k].copy() for k in targets}
         cf.reset(work.values())
         for k, r in work.items():
+            # An account rule leaves no source value on a booking that had no category.
+            # A rechecked one keeps it in original_category, which apply() restores.
+            if r.pop('owner_rule', None) and 'original_category' not in r:
+                r['category'] = []
             if not r.get('paypal_status'):
                 apply(r, choices, k, self.renamed)
+        if self.owner_rules:
+            cf.owner_rules(self.owner_rules, work.values(), choices, {id(r): k for k, r in work.items()},
+                           {id(r) for k, r in work.items() if rows[k].get('statement_summary')})
+        for k, r in work.items():
             if k in self.blocked and not r['category']:
                 r['filter_protected'] = True
         cf.apply([r for k, r in work.items() if k not in self.blocked], self.accounts, choices, summaries=set())
@@ -322,7 +332,8 @@ class CategoryIndex:
             row = old.copy()
             if raw.get('counterparty_account') and (old['category'] == ['Umbuchungen']) != (raw['category'] == ['Umbuchungen']):
                 return None
-            for field in ('category', 'original_category', 'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected'):
+            for field in ('category', 'original_category', 'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected',
+                          'owner_rule'):
                 if field in raw:
                     row[field] = raw[field]
                 else:
@@ -398,7 +409,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     summaries = {id(r) for r in rows if cf.closing_summary(r)}
     keys = {id(r): identity(r) for r in rows}
     if category_index is not None:
-        category_index.prepare(rows, accounts, keys, summaries, extra_categories)
+        category_index.prepare(rows, accounts, keys, summaries, extra_categories, owner_rules)
         category_index.sensitive.update(aliases.values())
     renamed = previous_names(accounts)
     for row in rows:

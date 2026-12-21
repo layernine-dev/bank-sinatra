@@ -421,7 +421,7 @@ class Snapshot:
 
     def recategorize(self, updated):
         changed = {k for k in updated.keys() | self.choices.keys() if updated.get(k) != self.choices.get(k)}
-        updates = None if self.data.get('ownerRules') else self.categories.project(self.rows, updated, changed)
+        updates = self.categories.project(self.rows, updated, changed)
         if not self.valid():
             raise Conflict
         save_choices(updated)
