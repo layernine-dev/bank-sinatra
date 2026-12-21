@@ -23,7 +23,7 @@ def hall_data(data):
     publish(site.HALL, amount(total.replace(' ', '')), rows)
 
 
-def hall():
+def hall(*, documents=True):
     main = open_page(HALL + '/meinkonto/login-mein-konto.html')
     wait('document.querySelector("button[id^=submit_azure_button]")')
     before = tabs()
@@ -49,6 +49,8 @@ def hall():
  const t=tables[0]
  return {header:t.parentElement.previousElementSibling.innerText.trim(),rows:[...t.rows].map(r=>[...r.cells].map(c=>c.innerText.trim()))}
 })"""))
+        if not documents:
+            return
         run("await page.evaluate(()=>document.querySelector('.js-mailbox').click());return true")
         wait("document.querySelector('.messages-list a')")
         info = run(r"""return await page.evaluate(()=>{

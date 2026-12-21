@@ -85,7 +85,7 @@ def wait_read(source, stage, *, previous=None):
             result = run(source)
         except RuntimeError:
             result = None  # The previous document may have just been replaced.
-        if result:
+        if result and not (stage == 'dashboard' and result == 'login'):
             if previous is None:
                 return result
             if len(result['rows']) > previous and result == last:
@@ -228,9 +228,8 @@ def collect(with_statement):
         })"""
         page = wait_read(session, 'session')
         if page == 'login':
-            if not with_statement:
-                print('Amazon Visa session expired. Waiting for an owner-started batch.', file=sys.stderr)
-                return
+            if not with_statement and not site.CARD_LOGIN:
+                raise SystemExit('Amazon Visa session expired')
             login()
             page = wait_read(session, 'dashboard')
         if page == 'dashboard':

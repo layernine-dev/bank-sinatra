@@ -147,6 +147,21 @@ error. Keep exports for all booking years on each statement. If a required
 year file is missing or unreadable, the whole statement is marked
 `incomplete_export` and its bookings are left unchecked.
 
+### Refresh planning
+
+Configure the private schedule per reader. Share one slot for accounts fetched
+in one dialog. Record transaction and document approval separately, including
+shared logins. Set `ACCOUNT_HOURS` and `CARD_HOURS` in local time (empty disables
+unattended calls), with independent freshness limits. Only use `RECENT_CAMT`
+for bounded plain reads. Never set the owner flag on a timer.
+For recurring owner reads, map command labels in `WEEKLY` and supply a
+`WEEKLY_READS()` callback returning due labels from direct timestamps. Run
+`remind` daily. Monthly documents become eligible on day eight.
+Publish the [schedule](../../docs/API.md#optional-owner-started-fints-refresh)
+atomically to `BANK_REFRESH_DIR/schedule` at least every ten minutes. Point
+the audit's `BANK_SCHEDULE` at that file. Keep credentials and approval
+links out. Inspect the projection and installed timers offline.
+
 ### Optional owner-started FinTS socket
 
 Only enable the [owner refresh](../../docs/API.md#optional-owner-started-fints-refresh)

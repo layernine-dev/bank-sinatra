@@ -44,6 +44,13 @@ TR_LOGIN = CONFIG / 'tr.json'
 TR_ACCOUNT = None
 TR_CASH = None
 MILES_ENABLED = False
+RECENT_CAMT = False
+ACCOUNT_HOURS = CARD_HOURS = tuple(range(24))
+WEEKLY = {}
+ACCOUNT_MAX_HOURS = 24
+CARD_MAX_HOURS = 24
+WEEKLY_READS = None
+CARD_LOGIN = False
 MILES_LOGIN = CONFIG / 'miles.json'
 MILES_COMMAND = ['python3', '-I', str(LIB / 'miles_card.py')]
 FINTS_PYTHON = None

@@ -93,19 +93,25 @@ def main():
         # Authorize before switching users. The reader needs no inherited batch flag.
         mode = '--transactions'
         payload = {}
-        if start is not None:
-            mode = '--statements'
+        paused = ready.with_name('amex-paused')
+        if start is None and paused.exists():
+            raise SystemExit('Amex login paused until a confirmed read succeeds')
+        if start is not None or site.CARD_LOGIN:
+            if start is not None:
+                mode = '--statements'
             credentials = json.loads(site.CARDS.read_text())
-            payload = dict(start=start, amex_user=credentials['amex_user'], amex_password=credentials['amex_password'])
+            payload = dict(start=start or 'automatic', amex_user=credentials['amex_user'], amex_password=credentials['amex_password'])
             for key in ('openai_api_key', 'openai_model'):
                 if key in credentials:
                     payload[key] = credentials[key]
+        if start is None and site.CARD_LOGIN:
+            paused.touch(mode=0o600)
         result = subprocess.run(site.BOT + [sys.executable, '-I',
                                  str(Path(__file__).with_name('amex_reader.py')), mode],
                                 cwd='/var/tmp', input=json.dumps(payload), stdout=subprocess.PIPE, text=True)
         if result.returncode == 75:
             if start is None:
-                return
+                raise SystemExit('Amex session unavailable')
             ready.unlink(missing_ok=True)
             raise SystemExit(75)
         result.check_returncode()
@@ -117,6 +123,7 @@ def main():
         else:
             publish(data)
             ready.touch(mode=0o600)
+        paused.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

@@ -36,8 +36,9 @@ Account selectors are unset in the distribution.
   statement batch. It requires the same bank login, BestSign and the Ardia browser.
   It selects statements by masked card suffix and date, then signs out.
 * Schedule `amazon.py --transactions` only with a dedicated browser profile. It
-  opens the transaction view and skips a redirect to login without entering
-  credentials, requesting approval, opening documents or updating the export.
+  opens the transaction view without opening documents. With the private
+  opt-in `CARD_LOGIN`, the registered profile can sign in again on expiry.
+  Only enable this for logins that do not initiate an approval.
   The collector closes its own tab and leaves the profile session intact.
   Register `amazon.py` without arguments in `COMMANDS` for statements. Only the
   batch sets `BANK_OWNER_STARTED=1` after consuming a fresh owner request.
@@ -77,6 +78,10 @@ For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
 `schwaebisch`, `sutor`, `advanzia` or `raisin`. These commands belong in
 `COMMANDS` only. They require the confirmed batch's `BANK_OWNER_STARTED=1`.
 
+For scheduled data only, use `portals.py sutor --transactions` or
+`portals.py schwaebisch --transactions`. Neither opens the mailbox. The
+optional private `hall_paid()` predicate can skip an already booked month.
+
 Install `amex.py` and `amex_reader.py` together. Set `AMEX_COMMAND` to run
 `amex.py` without arguments in the confirmed batch. Give the wrapper access to
 `amex_user` and `amex_password` in the private `CARDS` JSON. Use `BOT` to run
@@ -91,14 +96,15 @@ stdin payload. Never invoke or schedule the internal reader directly.
   Only a complete collection creates `amex-ready`
   beside `STATE`. A login pause removes it. Never set it manually. Use batch
   preparation to add the ready reader to a completed month.
-* Schedule only `amex.py --transactions` for unattended Amex reads. It passes
-  no credentials and uses only the signed-in profile. A login redirect skips
-  the refresh without restoring cookies, signing in or changing readiness.
+* Schedule only `amex.py --transactions` for unattended Amex reads. It can
+  restore cookies. With `CARD_LOGIN` enabled it can also sign in again. It
+  stops at device approval. A failed automatic login pauses retries until a
+  confirmed read succeeds.
 * The profile stays signed in. Successful reads also save Amex cookies in
   `~/.local/share/banking-amex/session.json` (0600) under the **reader's** home.
   An interactive run can restore these cookies before login. Protect the profile,
   this directory and its temporary PDF downloads in `statements/` as private data.
-* Optional external processing applies only to interactive sign-in. Without
+* Optional external processing applies to sign-in. Without
   `openai_api_key` in `CARDS`, an image challenge pauses collection without
   sending a screenshot to OpenAI. Configure that key only with explicit permission
   to send the reCAPTCHA grid screenshot, task text and selection hints to OpenAI
@@ -124,13 +130,15 @@ nor a dry run prevents the first request.
 * Schedule the reader without arguments under the same exclusive lock as
   the owner batch (`STATE.parent / 'lock'`, also used as `BANK_REFRESH_LOCK`).
   Before loading credentials it checks cached HIPINS separately for each
-  enabled source. Only explicitly TAN-free reads qualify for an automatic
-  attempt. The transport also checks nested segments, blocks every HKTAN
+  enabled source. By default only explicitly TAN-free reads qualify.
+  With `RECENT_CAMT` an HKCAZ flag permits a plain request for at most
+  90 calendar days. This never offers an approval process. A bank may
+  reject that request even if earlier dialogs received an exemption. The transport also checks nested segments, blocks every HKTAN
   and rejects unknown commands. An approval response pauses the affected
   source. Other enabled sources can still publish.
 * An explicit HKTAN requirement with a saved decoupled method allows the hourly
   check to report a skip without contacting the bank. This requires a verified
-  direct read within 36 hours, including a complete account sync and matching
+  direct read within `ACCOUNT_MAX_HOURS` or `CARD_MAX_HOURS`, including a complete account sync and matching
   balances or a valid card window, and matching direct export timestamps.
   The published years must cover the booked amounts by account, date and
   currency, including repeated amounts. Company exports must match their

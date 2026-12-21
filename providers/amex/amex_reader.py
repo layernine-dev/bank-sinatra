@@ -210,6 +210,8 @@ def sign_in(credentials, trace):
             requests = []
         if requests:
             trace['requests'] = requests
+        if status == 'trust' and credentials.get('start') == 'automatic':
+            raise SystemExit(75)
         if status == 'trust' and not trace.get('deviceSubmitted'):
             run("""
               if(await page.evaluate(()=>location.origin+location.pathname)!=='https://www.americanexpress.com/de-de/account/two-step-verification/verify')throw Error('origin')
@@ -512,13 +514,12 @@ def read(credentials, *, transactions_only):
     tab = open_page(STATEMENTS)
     try:
         signed = member()
-        if not signed and transactions_only:
-            print('Amex session expired. Waiting for the owner batch.', file=sys.stderr)
-            raise SystemExit(75)
         if not signed and load_session():
             go(STATEMENTS)
             signed = member()
         if not signed:
+            if transactions_only and not credentials:
+                raise SystemExit(75)
             go(LOGIN)
             login(credentials)
             save_session()
@@ -536,7 +537,7 @@ def main():
     transactions_only = args == ['--transactions']
     credentials = json.load(sys.stdin)
     if transactions_only:
-        if credentials != {}:
+        if credentials != {} and not (site.CARD_LOGIN and credentials.get('start') == 'automatic'):
             raise SystemExit('Unexpected credentials for Amex session read')
     elif (not isinstance(credentials, dict) or credentials.get('start') not in ('batch', 'setup')
           or not all(isinstance(credentials.get(key), str) and credentials[key]

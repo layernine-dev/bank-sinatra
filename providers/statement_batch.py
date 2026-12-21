@@ -34,9 +34,11 @@ def save(state):
 
 def remind(state, prepare=False):
     month = date.today().strftime('%Y-%m')
+    recurring = site.WEEKLY_READS and not prepare
+    due = site.WEEKLY_READS() if recurring else set()
     if not state or state['status'] == 'done':
         previous = state if state.get('month') == month else {}
-        if previous and not prepare:
+        if previous and not prepare and not recurring:
             return
         if prepare and (REQUEST.exists() or state.get('active') or state.get('pending') or state.get('delivery')):
             print('Preparation skipped: outstanding statement work', file=sys.stderr)
@@ -46,6 +48,11 @@ def remind(state, prepare=False):
         # A skipped Amex read becomes eligible only after explicit setup and preparation.
         resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
         pending = [bank for bank in COMMANDS if bank not in counts or (bank == 'Amex' and resume_amex)]
+        if recurring:
+            monthly = date.today().day >= 8
+            pending = [bank for bank in COMMANDS if bank in due or
+                       (monthly and bank in pending and bank not in site.WEEKLY
+                        and bank not in site.FINTS_READERS)]
         if not pending:
             if prepare:
                 print('Preparation skipped: no additional reads', file=sys.stderr)
@@ -65,6 +72,8 @@ def remind(state, prepare=False):
             if bank in outcomes and outcomes[bank] not in valid:
                 raise ValueError('Inconsistent completed statement outcome')
         metadata = {key: previous[key] for key in ('recovery', 'sent') if key in previous}
+        if 'recovery' in metadata:
+            metadata['recovery'] = {k: v for k, v in metadata['recovery'].items() if k not in pending}
         if 'sent' in metadata:
             # Keep the receipt without suppressing a later reminder for the new link.
             metadata['sent_for_previous_link'] = True
@@ -79,6 +88,13 @@ def remind(state, prepare=False):
     elif prepare:
         print('Preparation skipped: existing statement batch is not complete', file=sys.stderr)
         return
+    if REQUEST.exists():
+        return
+    if recurring and state['status'] in ('ready', 'failed'):
+        # Never change the scope behind a link already sent to the owner.
+        if state.get('sent') and not state.get('sent_for_previous_link'):
+            if (date.today() - date.fromisoformat(state['sent'])).days < 3:
+                return
     if state['status'] == 'running':
         # The exclusive lock proves that an earlier collector was interrupted.
         state.update(status='failed', nonce=secrets.token_urlsafe())
@@ -93,7 +109,7 @@ def remind(state, prepare=False):
         action = f'{scope} · {banks}\nStarte den Abruf, wenn du deine Bank-Apps zur Hand hast.'
     else:
         action = 'Bitte versuche erneut, den Monatsabruf abzuschließen.'
-    message = f'Bank Sinatra · Kontoauszüge\n{action}\n{url}'
+    message = f'Bank Sinatra · Bankabruf\n{action}\n{url}'
     subprocess.run(site.NOTIFY,
                    input=message, text=True, check=True, stdout=subprocess.DEVNULL, timeout=45)
     state['sent'] = date.today().isoformat()

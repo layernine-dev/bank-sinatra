@@ -296,6 +296,7 @@ async function loadSnapshot(signal,force){
   data=snapshot
   if(!data.years.includes(year))year=data.years[0]||year
   el('bankRefresh').hidden=!data.fints_refresh
+  updateRefreshBadge()
   el('holdings').hidden=!data.holdings?.length
   if(!data.accounts.some(isCurrentAccount)&&!data.holdings?.some(d=>matchesDepot(d))){
     account=accountKey=''
@@ -913,12 +914,33 @@ document.onkeydown=e=>{
     if(selected.size)pickCategory()
   }
 }
+function refreshRows(result){
+  return data.accounts.filter(a=>a.direct).map(a=>{
+    const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
+    const age=(Date.now()-Date.parse(a.direct.at))/3600000
+    const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
+    const issue=p?.paused?'Pausiert · Anmeldung oder Freigabe prüfen':
+      p?.waiting?'Auszüge · Freigabe ausstehend':late?(p.auth.includes('2FA')?'Abruf freigeben':'Daten überfällig'):''
+    return {a,p,issue}
+  }).sort((x,y)=>Number(!!y.issue)-Number(!!x.issue))
+}
+async function updateRefreshBadge(){
+  if(!data?.fints_refresh||locked||document.hidden)return
+  const b=el('bankRefresh')
+  try{
+    const result=await (await request('fints')).json()
+    if(locked)return
+    const n=refreshRows(result).filter(r=>r.issue).length
+    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':n?'Bankabruf · '+n+' offen':'Bankabruf …'
+  }catch{b.textContent='Bankabruf · Status fehlt'}
+}
+setInterval(updateRefreshBadge,120000)
 el('bankRefresh').onclick=()=>{
   const panel=popup('Bankabruf')
   const status=node('div')
-  const note=node('p','Der Abruf kann mehrere Freigaben erfordern. Bitte halte deine Bank-Apps bereit.')
+  const note=node('p','Hier startest du nur die FinTS-Konten und die Karte. Für weitere Freigaben und Auszüge erhältst du einen separaten Link.')
   const message=node('p')
-  const start=button('Abruf vorbereiten',prepare)
+  const start=button('FinTS-Abruf vorbereiten',prepare)
   const cancel=button('Abbrechen',()=>el('popup').close())
   const confirm=button('Abruf jetzt starten',null,true)
   cancel.hidden=confirm.hidden=true
@@ -929,12 +951,27 @@ el('bankRefresh').onclick=()=>{
   const states={running:'Freigabe in der Bank-App prüfen',waiting:'Wartet',failed:'Fehlgeschlagen',ok:'Erfolgreich'}
   const stamp=t=>new Date(t).toLocaleString('de-DE')
   const times=node('div')
-  for(const a of data.accounts.filter(a=>a.direct?.method==='FinTS'&&a.direct.at)){
-    times.append(node('small',accountLabel(a)+' · Datenstand '+stamp(a.direct.at)))
+  function showPlan(result){
+    times.replaceChildren()
+    if(result.schedule_stale)times.append(node('p','Der Abrufplan ist veraltet.'))
+    for(const {a,p,issue} of refreshRows(result)){
+      const row=node('div','','refreshRow')
+      row.append(node('b',accountLabel(a)))
+      if(issue)row.append(node('strong',issue,'negative'))
+      if(p){
+        row.append(node('span',p.rhythm+' · '+p.auth))
+        if(p.documents)row.append(node('span','Auszüge · '+p.documents))
+      }
+      row.append(node('small','Datenstand · '+(a.direct.at?stamp(a.direct.at):'unbekannt')))
+      if(p?.hours&&p.auth.includes('2FA')&&a.direct.at&&!issue)
+        row.append(node('small','Fällig ab '+stamp(Date.parse(a.direct.at)+p.hours*3600000)))
+      if(p?.next_at&&!p.paused)row.append(node('small','Nächster Lauf ab '+stamp(p.next_at)))
+      times.append(row)
+    }
   }
   const actions=node('div','','settingActions')
   actions.append(start,cancel,confirm)
-  panel.append(note,times,status,message,actions)
+  panel.append(note,status,message,actions,times)
   const live=()=>!locked&&!!el('popup')?.open&&panel.contains(start)
   let timer,working=false
   async function poll(){
@@ -945,6 +982,7 @@ el('bankRefresh').onclick=()=>{
       const result=await (await request('fints')).json()
       if(!live())return
       status.replaceChildren()
+      showPlan(result)
       if(result.active==='interrupted')status.append(node('p','Letzter Abruf unterbrochen. Bitte prüfe den Datenstand.'))
       else for(const [key,name] of Object.entries(labels)){
         if(result[key])status.append(node('p',name+' · '+(states[result[key]]||'Unbekannt')+(result[key+'_at']?' · '+stamp(result[key+'_at']):'')))

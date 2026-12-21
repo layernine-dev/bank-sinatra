@@ -711,6 +711,12 @@ def refresh_status():
     if state.get('active') and time.monotonic() - state['started'] > 900:
         state['active'] = 'interrupted'
     state.pop('started', None)
+    schedule = refresh_dir / 'schedule'
+    if schedule.exists():
+        if time.time() - schedule.stat().st_mtime < 900:
+            state['schedule'] = json.loads(schedule.read_text())
+        else:
+            state['schedule_stale'] = True
     return state
 
 

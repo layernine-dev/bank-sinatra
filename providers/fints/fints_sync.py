@@ -29,7 +29,6 @@ ACCOUNT_NOTICE = 'FinTS account reads paused. Use the owner batch or run fints_s
 CARD_PAUSE = bank_transactions.MILES.parent / 'approval-required'
 CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --miles --tan.'
 
-MAX_AGE = timedelta(hours=36)
 PLAIN_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
@@ -44,7 +43,7 @@ def plain_read_blocker(bpd, card):
             continue  # Banks commonly omit dialog initialization from HIPINS.
         if len(flags) != 1 or type(flags[0]) is not bool:
             raise RuntimeError('Missing or ambiguous HIPINS policy')
-        if flags[0]:
+        if flags[0] and not (command == 'HKCAZ' and site.RECENT_CAMT):
             required.append(command)
     return ', '.join(required) + ' requires HKTAN' if required else None
 
@@ -252,7 +251,7 @@ def inspect_state(card, *, scheduled=False):
         print(f"{label}: paused={marker.exists()} policy={blocker or 'plain read candidate'}", flush=True)
         if marker.exists():
             reason = 'approval pause active'
-        elif scheduled and not blocker:
+        elif scheduled and not blocker and datetime.now().hour in (site.CARD_HOURS if card else site.ACCOUNT_HOURS):
             return PLAIN_READ
         elif marker.with_name('read-incomplete').exists():
             reason = 'previous read or publication did not complete'
@@ -265,14 +264,15 @@ def inspect_state(card, *, scheduled=False):
                       'missing or failed last-run.json, account data or matching export')
             stamp = last_fetch(card, allow_receipt=bool(blocker))
             age = datetime.now(timezone.utc) - stamp
+            limit = timedelta(hours=site.CARD_MAX_HOURS if card else site.ACCOUNT_MAX_HOURS)
             detail = (f'last verified read={stamp.isoformat()} age={age.total_seconds()/3600:.2f}h '
-                      f'limit={MAX_AGE.total_seconds()/3600:g}h')
-            if timedelta() <= age <= MAX_AGE:
+                      f'limit={limit.total_seconds()/3600:g}h')
+            if timedelta() <= age <= limit:
                 action = 'skipped without bank contact' if scheduled else 'offline inspection'
                 print(f'{label}: {action}, {detail}', flush=True)
                 return 0
             reason = (f'stale data, {detail}. Start FinTS in Bank Sinatra with owner confirmation'
-                      if age > MAX_AGE else f'future timestamp, {detail}')
+                      if age > limit else f'future timestamp, {detail}')
     except EvidenceError as error:
         reason = str(error)
     except Exception as error:
@@ -342,6 +342,12 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
             print(f'Unattended FinTS read unavailable: {blocker}. Use the owner batch.', file=sys.__stderr__)
             raise RuntimeError('Owner start required by bank parameters')
         client.allowed_security_functions = []
+        if not card and site.RECENT_CAMT:
+            # Request only a recent CAMT window without offering a TAN process.
+            # The transport below still rejects every unattended HKTAN.
+            needs_tan = client._need_twostep_tan_for_segment
+            client._need_twostep_tan_for_segment = lambda seg: (
+                seg.header.type != 'HKCAZ' and needs_tan(seg))
     send = client.connection.send
     reads = {'HKKKU'} if card else {'HKSPA', 'HKKAZ', 'HKCAZ', 'HKSAL'}
     envelope = {'HNHBK', 'HNVSK', 'HNVSD', 'HNSHK', 'HNSHA', 'HNHBS'}
@@ -371,6 +377,10 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
             approval_required()
         if not batch and commands[0] in reads and plain_read_blocker(client.bpd, card):
             approval_required()
+        if not batch and commands == ['HKCAZ']:
+            start = segments[0].date_start
+            if not start or not 0 <= (date.today() - start).days <= 89:
+                approval_required()
         response = send(message)
         codes = {item.code for segment in response.find_segments(('HIRMG', 'HIRMS')) for item in segment.responses}
         # A general 9xxx failure can precede the specific SCA response.

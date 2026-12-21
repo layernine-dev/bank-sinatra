@@ -254,3 +254,5 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  #summary{max-height:23dvh}
  #inspector{max-height:25%}
 }
+.refreshRow{display:grid;gap:.2rem;padding:.7rem 0;border-top:1px solid var(--line);font-size:.9rem}
+.refreshRow small{display:block;color:var(--muted)}

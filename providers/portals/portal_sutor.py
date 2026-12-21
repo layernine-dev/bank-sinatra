@@ -36,7 +36,7 @@ def sutor_data(data):
     return total
 
 
-def sutor():
+def sutor(*, documents=True):
     origin = 'https://meine.sutorbank.de'
     open_page(origin + '/')
     wait("document.querySelector('#zugangsNummer')")
@@ -62,6 +62,8 @@ def sutor():
         if sum(Decimal(r['value']) for r in snapshot['positions']) != total:
             raise ValueError('Sutor overview and holdings disagree')
         publish(site.SUTOR, total, [], sutor_positions=snapshot)
+        if not documents:
+            return
         run("await page.evaluate(()=>[...document.links].find(e=>e.innerText==='Postfach').click());return true")
         wait("location.pathname==='/postfach.html'&&document.body.innerText.includes('Depotauszug per')")
         info = run("""return await page.evaluate(()=>[...document.links].find(e=>e.innerText.includes('Depotauszug per')).closest('tr').innerText)""")

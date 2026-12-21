@@ -977,6 +977,9 @@ def main():
     for i, path in enumerate(args.holdings):
         attempt('Depotabruf', lambda: holdings(path, i))
     now = datetime.now(timezone.utc)
+    schedule = {}
+    if os.getenv('BANK_SCHEDULE'):
+        schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_text())) or {}
     monthly = args.statement_max_age_days
     before, after = (original or ({},))[0], (published or ({},))[0]
     keys = sorted(before.keys() | after.keys(), key=lambda k: (str(k[0]), str(k[1])))
@@ -998,8 +1001,14 @@ def main():
             if names[key[0]] != 1:
                 add(label, 'unknown', 'Kontoname mehrdeutig', 'account_ambiguous')
             snapshot = snapshots.get(key[0]) if names[key[0]] == 1 else None
+            plan = schedule.get(key[0], {}) if names[key[0]] == 1 else {}
+            maximum = plan.get('hours', args.max_age_hours)
+            if plan.get('required_since'):
+                maximum = (now - datetime.fromisoformat(plan['required_since'])).total_seconds()/3600
+            if plan.get('paused'):
+                add(label, 'warning', 'Abruf pausiert · Anmeldung oder Freigabe prüfen', 'refresh_paused')
             evidence = attempt(label, lambda: coverage(add, label, key, original or ({}, defaultdict(list)),
-                published, args.max_age_hours, monthly, now, windows, snapshot, wallet, proofs)) or {}
+                published, maximum, monthly, now, windows, snapshot, wallet, proofs)) or {}
         reasons = sorted({c['code'] for c in checks[start:] if c['blocking']})
         accounts.append(dict(account=label, reasons=reasons, **evidence))
     funding = None
