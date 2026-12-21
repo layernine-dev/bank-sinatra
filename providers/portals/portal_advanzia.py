@@ -1,10 +1,10 @@
 from datetime import date
-from decimal import Decimal
 import re
 import os
 import json
 import subprocess
 import provider_settings as site
+from amazon import MONTHS, amount
 from portal_session import BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
 
 
@@ -12,7 +12,7 @@ DATA_AUTH = 'App möglich'
 DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
-def advanzia_data(data, pdf, month):
+def advanzia_entries(pdf, month):
     try:
         from banking_statements import advanzia as parse_statement
     except ModuleNotFoundError:
@@ -23,10 +23,14 @@ def advanzia_data(data, pdf, month):
     # The portal labels the spending month. The statement closes early next month.
     if (end.year * 12 + end.month) - (month.year * 12 + month.month) != 1:
         raise ValueError('Advanzia statement month differs')
-    total = data['total']
+    return entries
+
+
+def advanzia_data(data, pdf, month):
+    entries = advanzia_entries(pdf, month)
     site.batch_step('publish')
-    publish(site.ADVANZIA, -Decimal(total.replace('.', '').replace(',', '.')),
-            [(day, merchant, amount) for day, amount, merchant in entries])
+    # The portal shows the balance without a currency sign.
+    publish(site.ADVANZIA, -amount(data['total'] + '€'), [(day, merchant, value) for day, value, merchant in entries])
 
 
 def advanzia():
@@ -56,7 +60,6 @@ def advanzia():
         wait("document.body.innerText.includes('Monatsabrechnung')")
         text = run("return await page.evaluate(()=>document.body.innerText.split('Monatsabrechnung')[0].trim().split('\\n').at(-1))")
         month, year = text.split()
-        from amazon import MONTHS
         day = date(int(year), MONTHS.index(month.upper()) + 1, 1)
         # The same closing statement can supply bookings over several balance reads.
         # Read archived files as the archive owner, never as the privileged collector.
@@ -72,7 +75,14 @@ def advanzia():
                     return
         run("await page.click('text=Monatsabrechnung');return true")
         wait("document.body.innerText.includes('Herunterladen PDF')")
-        pdf = download(f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf', r"""
+        name = f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf'
+
+        def validate(pdf):
+            # The batch delivers every staged file, even after a failed read.
+            advanzia_entries(pdf, day)
+            return name
+
+        pdf = download(name, r"""
           await page.evaluate(()=>{
             if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
             const visible=[...document.querySelectorAll('body *')].filter(e=>
@@ -83,7 +93,7 @@ def advanzia():
             const [control]=controls
             control.scrollIntoView({block:'center'})
             control.click()
-          })""")
+          })""", validate=validate)
         advanzia_data(data, pdf, day)
     finally:
         PROMPT.unlink(missing_ok=True)
