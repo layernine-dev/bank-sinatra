@@ -219,6 +219,8 @@ def read(path):
 def provenance(row):
     """Only per-entry evidence can identify a direct observation."""
     identifier = row['id']
+    if str(identifier).startswith('paypal-funding:'):
+        return dict(source='Berechnet', sources=['Berechnet'], enriched_by=[])
     imported = type(identifier) is int or row.get('also_imported')
     method = row.get('direct_source')
     if not method and isinstance(identifier, str):
@@ -552,11 +554,7 @@ def paypal_matches(snapshot, selected, rows):
 
 
 def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=None):
-    """Use one purchase for Budget. Unresolved observations stay in the client.
-
-    A later MoneyMoney import can supply the original payment and transfer.
-    Keep the provider decision key independent of that additional evidence.
-    """
+    """Publish booked payments once, deriving only the wallet side of external funding."""
     if aliases is None:
         aliases = {}
     wallets = [a for a in accounts if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']]
@@ -572,7 +570,7 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
     if not snapshot['payments']:
         return
     rows[:] = [r for r in rows if (r['account'], r['account_number']) != binding
-               or not str(r['id']).startswith('paypal:')]
+               or not str(r['id']).startswith(('paypal:', 'paypal-funding:'))]
     by_value = defaultdict(list)
     for row in rows:
         if row.pop('paypal_status', None):
@@ -590,7 +588,8 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         key = p['day'], p['currency'], amount
         purchases = by_value[key]
         transfers = by_value[p['day'], p['currency'], -amount]
-        if counts[key] > 1 or len(purchases) > 1 or len(transfers) > 1:
+        if ((counts[key] > 1 and (purchases or transfers))
+                or len(purchases) > 1 or len(transfers) > 1):
             continue
         purchase = purchases[0] if purchases else dict(
             id='paypal:' + p['id'], account=wallet['name'], account_number=wallet['number'],
@@ -619,12 +618,29 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         if identity(purchase) in choices and purchases:
             # Do not replace an earlier explicit MoneyMoney decision with a provider alias.
             continue
-        if status != 'matched' and not preview and not purchases:
-            continue
         if not purchases:
-            if status != 'matched':
+            # The payment is booked even if the corresponding card debit
+            # has yet to arrive. Competing debits still require review.
+            if status not in ('matched', 'unmatched', 'balance'):
+                if not preview:
+                    continue
                 purchase.update(observation_only=True, booked=False)
             rows.append(purchase)
+        # Expected funds are not proof of settlement. Show an inferred
+        # top-up as pending until a unique booked debit confirms it.
+        balances = [Decimal(b['amount']) for b in snapshot.get('balances', [])
+                    if b['currency'] == p['currency']]
+        if not transfer and (status == 'matched' or (status == 'unmatched' and balances == [0])):
+            transfer = dict(id='paypal-funding:' + p['id'], account=wallet['name'],
+                            account_number=wallet['number'], booking_date=p['day'], value_date=None,
+                            amount=-amount, currency=p['currency'], category=['Umbuchungen'],
+                            booked=status == 'matched', purpose=p['merchant'],
+                            name='PayPal-Gegenbuchung', booking_text='Transfer')
+            rows.append(transfer)
+        if (status == 'unmatched' and transfer and identity(transfer) not in choices
+                and transfer['category'] in ([], ['Automatisch', 'PayPal'], ['Umbuchungen'])):
+            transfer.update(paypal_original=transfer['category'], category=['Umbuchungen'],
+                            paypal_status=status)
         purchase.update(paypal_original=purchase['category'], paypal_payment=p['id'], paypal_status=status)
         merchant = ' '.join((p.get('merchant') or '').casefold().split())
         if purchases and merchant and merchant == ' '.join((purchase['name'] or '').casefold().split()):
