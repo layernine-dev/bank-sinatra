@@ -5,7 +5,7 @@ from decimal import Decimal
 import re
 import provider_settings as site
 from amazon import amount
-from portal_session import download, open_page, publish, run, submit, wait
+from portal_session import download, login_marker, open_page, publish, run, sign_in, wait
 
 
 DATA_AUTH = 'Automatisch'
@@ -46,9 +46,10 @@ def sutor(*, documents=True):
     origin = 'https://meine.sutorbank.de'
     open_page(origin + '/')
     wait("document.querySelector('#zugangsNummer')")
-    submit(origin, "await page.fill('#zugangsNummer',$user);await page.fill('#kennwort',$password);await page.click('#submit')")
+    sign_in(origin, "await page.fill('#zugangsNummer',$user);await page.fill('#kennwort',$password);await page.click('#submit')")
     try:
         wait("location.pathname==='/vertrag.html'&&document.body.innerText.includes('Depotwert')")
+        login_marker().unlink(missing_ok=True)
         total = sutor_data(run("""return await page.evaluate(()=>{
  if(location.origin!=='https://meine.sutorbank.de')throw Error('origin');
  const rows=[...document.querySelectorAll('tr')].filter(e=>e.innerText.includes('Rürup')&&e.innerText.includes('Aktiv'))

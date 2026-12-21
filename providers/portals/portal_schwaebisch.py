@@ -4,7 +4,7 @@ from datetime import date, datetime
 import time
 import provider_settings as site
 from amazon import amount
-from portal_session import command, download, open_page, publish, run, select, submit, tabs, wait
+from portal_session import command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
 
 
 HALL = 'https://www.schwaebisch-hall.de'
@@ -36,17 +36,22 @@ def hall(*, documents=True):
     run("await page.click('button[id^=submit_azure_button]');return true")
     popup = select(before, AUTH)
     wait("document.querySelector('#signInName')")
-    submit(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password);await page.click('#next')")
-    for _ in range(25):
-        if popup not in tabs():
-            break
-        if run("""return await page.evaluate(()=>!!document.querySelector('input[autocomplete=one-time-code],#otpCode'))"""):
-            submit(AUTH, """await page.fill('input[autocomplete=one-time-code],#otpCode',$otp);await page.press('Enter')""")
-            break
-        time.sleep(1)
-    command('tab', main)
+    sign_in(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password);await page.click('#next')")
     try:
+        for _ in range(25):
+            if popup not in tabs():
+                break
+            try:
+                code = run("""return await page.evaluate(()=>!!document.querySelector('input[autocomplete=one-time-code],#otpCode'))""")
+            except RuntimeError:
+                code = False  # A completed sign-in closes the popup.
+            if code:
+                submit(AUTH, """await page.fill('input[autocomplete=one-time-code],#otpCode',$otp);await page.press('Enter')""")
+                break
+            time.sleep(1)
+        command('tab', main)
         wait("document.querySelector('.cmp-contract-list__details')")
+        login_marker().unlink(missing_ok=True)
         run("await page.click('.cmp-contract-list__details');return true")
         wait("document.querySelector('td.month')")
         hall_data(run("""return await page.evaluate(()=>{
@@ -78,5 +83,6 @@ def hall(*, documents=True):
         wait("document.querySelector('button.download')")
         download(f'{day} Schwäbisch Hall Kontoauszug {year}.pdf', "await page.click('button.download')")
     finally:
+        command('tab', main)
         run("await page.evaluate(()=>document.querySelector('.js-logout')?.click());return true")
         wait("location.pathname==='/hinweise/logout.html'")

@@ -53,6 +53,10 @@ def select(before, origin):
                 owned.append(key)
                 return key
         time.sleep(.4)
+    # A redirect to another host still leaves a tab behind.
+    fresh = [key for key in tabs() if key not in before]
+    if len(fresh) == 1:
+        owned.append(fresh[0])
     raise RuntimeError(f'{provider} portal did not open')
 
 
@@ -89,6 +93,16 @@ def submit(origin, source):
         re.sub(r'\$(user|password|otp)', lambda m: json.dumps(values[m[1]]), source) + '\nreturn true')
 
 
+def login_marker():
+    return site.STATE.with_name(provider + '-paused')
+
+
+def sign_in(origin, source):
+    """Submit a login that scheduled reads repeat. The marker stays until the portal confirms it."""
+    login_marker().touch(mode=0o600)
+    submit(origin, source)
+
+
 def publish(name, balance, rows, *, sutor_positions=None):
     account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
                 if a['name'] == name)
@@ -123,13 +137,16 @@ def download(name, click, *, validate=None):
             path, = files
             pdf = subprocess.check_output(BOT + ['cat', str(path)], cwd='/var/tmp', timeout=15)
             if pdf.startswith(b'%PDF-') and b'%%EOF' in pdf[-1024:]:
-                if validate:
-                    name = validate(pdf)
-                target = Path(name)
-                if target.exists() and target.read_bytes() != pdf:
-                    raise ValueError('Conflicting statement')
-                bank.write(target, pdf, 0o600)
-                subprocess.run(BOT + ['rm', str(path)], cwd='/var/tmp', check=True)
+                try:
+                    if validate:
+                        name = validate(pdf)
+                    target = Path(name)
+                    if target.exists() and target.read_bytes() != pdf:
+                        raise ValueError('Conflicting statement')
+                    bank.write(target, pdf, 0o600)
+                finally:
+                    # Never keep a rejected statement in the download directory.
+                    subprocess.run(BOT + ['rm', str(path)], cwd='/var/tmp', check=True)
                 return pdf
         time.sleep(1)
     raise RuntimeError('No unambiguous PDF download')
