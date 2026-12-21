@@ -218,6 +218,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 [data-column] label{flex:1;display:flex;align-items:center}
 [data-column] input{flex:none}
 [data-column] button{width:2.4rem}
+#content>h2:not(:first-child){margin-top:1.3rem}
 #content>h3{margin:.8rem 0 .3rem;font-size:1rem}
 #columnReset{margin-top:.6rem}
 #content input[type=search]{width:100%;margin-bottom:.55rem}

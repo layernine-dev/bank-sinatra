@@ -1248,7 +1248,7 @@ el('bankRefresh').onclick=()=>{
     afterSms:'Nach dem SMS-Code wurde keine Kontoübersicht erkannt.',
     approval:'Die App-Freigabe konnte nicht bestätigt werden.'}
   const steps={portfolio:'Depotbestand lesen',phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
-    raisinForm:'Anmeldeseite öffnen',raisinLogin:'Warte auf SMS-Feld oder Kontoübersicht',afterSms:'SMS-Code prüfen',
+    raisinForm:'Anmeldeseite öffnen',raisinLogin:'Anmeldung prüfen',afterSms:'SMS-Code prüfen',
     approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
     wealth:'Vermögensübersicht erstellen',cash:'Kontoauszug erstellen',validate:'Depot prüfen',
@@ -1270,7 +1270,8 @@ el('bankRefresh').onclick=()=>{
     const readers=running?(batch.status==='queued'?pending:batch.readers||pending):batch.next
     const active=batch.active, phase=steps[batch.step]
     const retry=batch.status==='failed'
-    const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':outcomes[result]
+    const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':
+      result==='staged'&&!running?'Noch nicht gespeichert':outcomes[result]
     start.hidden=running
     start.disabled=working||!readers
     start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
@@ -1278,7 +1279,7 @@ el('bankRefresh').onclick=()=>{
       (batch.step==='bestSign'||batch.sources?.[active]==='miles'?'Bitte BestSign prüfen.':'Bitte die Freigabe in der Bank-App prüfen.'):'')
     banner.classList.toggle('needsAction',!!prompt)
     let title=retry?'Letzter Abruf unvollständig':batch.status==='done'?'Letzter Abruf abgeschlossen':'Manueller Abruf'
-    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Keine Aufgaben verfügbar.'
+    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Zurzeit gibt es nichts abzurufen.'
     if(running){
       title=active==='delivery'?'Auszüge speichern':active?task(active,batch)[0]:'Abruf startet …'
       hint=prompt||phase||(active==='delivery'?'Übertragung läuft …':active==='DKB'?'Bitte DKB-App prüfen.':'Anmeldung und Abruf laufen …')
