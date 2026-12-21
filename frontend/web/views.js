@@ -129,7 +129,7 @@ window.bankViews=(()=>{
     }))
     return formats.get(currency).format(value)
   }
-  const scale=new Intl.NumberFormat('de-DE',{maximumFractionDigits:4})
+  const scale=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:4,trailingZeroDisplay:'stripIfInteger'})
   let dispose=()=>{}
   function chart(points,currency,caption,flow,bar){
     const panel=el('chart'),last=points.length-1
