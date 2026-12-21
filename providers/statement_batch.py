@@ -54,12 +54,14 @@ def paused_readers(minimum_age=0):
     for bank in COMMANDS:
         try:
             marker = pause_marker(bank)
-            if (marker and time.time() - marker.stat().st_mtime >= minimum_age
+            try:
+                age = time.time() - marker.stat().st_mtime if marker else -1
+            except FileNotFoundError:
+                continue
+            if (age >= minimum_age
                     # The portals count unconfirmed logins and retry the first one on schedule.
                     and (not marker.name.endswith('-unconfirmed') or int(marker.read_text()) >= 2)):
                 result.add(bank)
-        except FileNotFoundError:
-            pass
         except (ImportError, OSError, ValueError, KeyError) as error:
             print(f'Pause state unavailable for {bank} ({type(error).__name__})', file=sys.stderr)
     return result

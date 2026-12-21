@@ -70,7 +70,8 @@ Account selectors are unset in the distribution.
   reader behind a private wrapper script in `WEEKLY` instead. With `BATCH_VIEWER`
   the viewer offers them without a reminder. Otherwise `remind` sends one.
   A pause younger than 15 minutes is ignored, because a running read can set its
-  marker for a moment.
+  marker for a moment. For `FINTS_READERS` the batch and the refresh socket
+  worker need the writer's `BANK_WRITER_CONFIG` and read access to its `store`.
   The portal collectors need Ardia and their own browser profile, private
   `CARDS` JSON and a writable download directory. Use
   `python3 statement_batch.py prepare` to stage the current month or add newly configured
