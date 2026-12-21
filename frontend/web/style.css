@@ -82,6 +82,9 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 }
 #accounts button{display:grid;grid-template-columns:1.15rem minmax(0,1fr) max-content;gap:.5rem;min-height:2.28rem}
 #accounts button span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media(width>790px){
+ #accounts:has(.customSection) button span:nth-child(2){white-space:normal;overflow-wrap:anywhere}
+}
 #accounts b{font-size:.92rem;font-weight:540;display:block;text-align:right}
 #accounts .negative{color:var(--debit)}
 .accountIcon{display:block;width:1.1rem;height:.85rem;background:#4986b5;border-radius:.2rem;position:relative}
@@ -204,7 +207,8 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  main{display:flex;flex-direction:column;overflow:auto}
  aside{padding:.3rem;border:0;flex:none;display:flex;align-items:center;gap:.3rem;flex-wrap:wrap}
  #accounts{display:flex;gap:.3rem;overflow:auto;scrollbar-width:thin;flex:0 0 100%}
- #accounts h2{display:none}
+ #accounts h2:not(.customSection){display:none}
+ #accounts .customSection{align-self:center;margin:0 .4rem;white-space:nowrap}
  #accounts button{width:auto;flex:none;gap:.1rem .4rem}
  #accounts button span:nth-child(2){max-width:13rem}
  .tools{margin:0;flex:1 0 auto}

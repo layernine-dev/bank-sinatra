@@ -200,12 +200,20 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
             raise ValueError('Duplicate profile name')
         assigned = set()
         groups = []
+        accounts_by_key = {a['account_key']: a for a in data['accounts']}
         for profile in profiles:
-            members = set(profile['accounts'])
-            if members & assigned or not profile['name'].strip():
-                raise ValueError('Invalid account profile')
-            assigned.update(members)
-            groups.append(dict(name=profile['name'], accounts=sorted(members), badge=profile.get('badge', True)))
+            if not profile['name'].strip():
+                raise ValueError('Invalid profile name')
+            members = []
+            for entry in profile['accounts']:
+                key = entry if isinstance(entry, str) else entry['key']
+                if key in assigned:
+                    raise ValueError('Invalid account profile')
+                assigned.add(key)
+                members.append(key)
+                if isinstance(entry, dict) and key in accounts_by_key:
+                    accounts_by_key[key].update(display_name=entry['label'], display_group=entry['section'])
+            groups.append(dict(name=profile['name'], accounts=members, badge=profile.get('badge', True)))
         if groups:
             groups[0]['accounts'].extend(a['account_key'] for a in data['accounts'] if a['account_key'] not in assigned)
             data['profiles'] = groups

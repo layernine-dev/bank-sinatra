@@ -88,9 +88,9 @@ of year. The response includes these members.
 | version, years | Integer 1 and available integer years in descending order |
 | scope, revision | Authenticated view identifiers as in the version endpoint |
 | filters | Ordered conditional category filters |
-| profiles | Optional ordered groups with name, accounts (account keys) and badge default. All groups share one authenticated scope |
+| profiles | Optional ordered groups with name, accounts (account keys in display order) and badge default. All groups share one authenticated scope |
 | ownerRules | Optional ordered account rules. A row’s owner_rule is the one-based winning index |
-| accounts | Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
+| accounts | Optional display_name and display_group override presentation only. Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
 | rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, document_evidence, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
 | categories | Ordered arrays of category path components. Empty row path means uncategorized |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |

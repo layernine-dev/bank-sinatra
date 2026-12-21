@@ -143,6 +143,7 @@ function lockPage(ownerChanged=false){
   el('popup').close()
   document.querySelector('.bf-dialog').close()
   clearTimeout(confirmWrite)
+  accountsByKey.clear()
   profile=members=undefined
   authVersion=data=undefined
   account=accountKey=''
@@ -472,6 +473,8 @@ function isCurrentAccount(a){
     a.name===account&&data.accounts.filter(candidate=>candidate.name===account).length===1
 }
 function accountLabel(a){
+  const alias=accountsByKey.get(a.account_key)?.display_name
+  if(alias)return alias
   const name=a.account||a.name
   if(!name||data.accounts.filter(x=>x.name===name).length<2)return name
   const group=path(a.group_path||[])
@@ -479,8 +482,11 @@ function accountLabel(a){
   const suffix=peers.length>1?' #'+(1+peers.findIndex(x=>x.account_key===a.account_key)):''
   return [name+suffix,group].filter(Boolean).join(' · ')
 }
+const accountsByKey=new Map()
 let profile, members
 function resolveProfile(){
+  accountsByKey.clear()
+  for(const a of data.accounts)accountsByKey.set(a.account_key,a)
   profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
   members=profile?new Set(profile.accounts):null
   el('holdings').hidden=!data.holdings?.some(inProfile)
@@ -489,7 +495,7 @@ function inProfile(item){
   return !members||(item.account_key?members.has(item.account_key):profile===data.profiles[0])
 }
 function profileAccounts(){
-  return data.accounts.filter(inProfile)
+  return profile?profile.accounts.map(key=>accountsByKey.get(key)).filter(Boolean):data.accounts
 }
 function leaveAccount(){
   if(accountKey)setRead(data.rows.filter(r=>r.account_key===accountKey),true)
@@ -561,8 +567,8 @@ function sidebar(){
   add('')
   let group
   for(const a of profileAccounts()){
-    const fullPath=path(a.group_path||[a.group])
-    if(group!==fullPath)nav.append(node('h2',group=fullPath))
+    const fullPath=a.display_group||path(a.group_path||[a.group])
+    if(group!==fullPath)nav.append(node('h2',group=fullPath,a.display_group?'customSection':''))
     add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
   }
   bankCategories.render(el('categories'))
@@ -679,7 +685,7 @@ function inspect(){
   const pending=single?[]:rows.filter(row=>!row.booked)
   const amount=single?value(r,'amount'):[booked.length?'Gebucht '+totals(booked):'',
     pending.length?'Vorgemerkt '+totals(pending):''].filter(Boolean).join(' · ')
-  line.append(node('strong',single?r.name||r.account:rows.length+' Buchungen ausgewählt'),
+  line.append(node('strong',single?r.name||accountLabel(r):rows.length+' Buchungen ausgewählt'),
     node('b',amount),
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)

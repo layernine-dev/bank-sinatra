@@ -1,7 +1,8 @@
 // The ledger arrives in descending booking order. Build other orders on demand
 // for matching rows only. Retain the result when changing views or columns.
 const byKey=new Map(),orders=new Map()
-const searchable=new WeakMap(),formatted=new WeakMap()
+let searchable=new WeakMap()
+const formatted=new WeakMap()
 const searchResults=new Map()
 let searchScope
 const collate=new Intl.Collator('de',{numeric:true}).compare
@@ -75,7 +76,7 @@ function searchText(r){
   const amount=String(r.amount)
   const purpose=value(r,'purpose'),booking=value(r,'booking_text')
   const sameDate=r.value_date===r.booking_date
-  const text=[r.account,r.name,r.purpose,purpose===r.purpose?'':purpose,r.booking_text,booking===r.booking_text?'':booking,
+  const text=[r.account,accountsByKey.get(r.account_key)?.display_name,r.name,r.purpose,purpose===r.purpose?'':purpose,r.booking_text,booking===r.booking_text?'':booking,
     r.booking_date,searchDay(r.booking_date),sameDate?'':r.value_date,sameDate?'':searchDay(r.value_date),
     amount,amount.replace('.',','),r.currency,path(r.category),
     r.counterparty_account,r.counterparty_bank,r.comment,r.end_to_end_reference,r.mandate_reference,
@@ -85,6 +86,7 @@ function searchText(r){
 }
 const closingBalances=new Map()
 function indexTransactions(){
+  searchable=new WeakMap()
   closingBalances.clear()
   for(const r of data.rows){
     if(r.day_balance==null||!r.booked||informational(r))continue

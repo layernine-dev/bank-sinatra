@@ -214,9 +214,12 @@ restrict access. Without profiles the viewer shows a single account list.
 
 Read and merge the existing `preferences.json` in the viewer state directory.
 Each entry of the optional `profiles` array has a unique nonempty `name`,
-an `accounts` array of opaque account_key strings and an optional boolean
+an ordered `accounts` array and an optional boolean
 `badge` defaulting to true. Put the default profile first. Unassigned and
-new accounts fall into it. Assign each key at most once. Never infer a
+new accounts fall into it. Each array entry is an opaque account_key string
+or an object with `key` (the same opaque key), `label` and `section`. Keep
+each section contiguous. Change display labels here without renaming source
+accounts or changing booking identities. Assign each key at most once. Never infer a
 binding from a partial number or a non-unique label. Badge overrides and
 the selected profile are browser preferences.
 
