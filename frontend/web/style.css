@@ -134,9 +134,14 @@ section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 .filters{overflow:auto;gap:.15rem;scrollbar-width:thin}
 .filters button{border:0;font-weight:530;flex:none;color:var(--muted)}
 .filters button.active:not(.bs-btn){background:var(--selection);color:var(--green)}
+.filters button:not(.active) span{font-weight:450}
 #list{overflow:auto;overflow-anchor:none;min-height:0;flex:1;border-block:1px solid var(--line);--row-height:44px;--day-height:27px}
 :root[data-density=regular] #list{--row-height:56px}
 #list:focus-visible{outline-offset:-2px}
+#list:has(+#empty:not([hidden])){flex:none;min-height:0;contain:none}
+#empty{flex:1;display:grid;place-content:center;justify-items:center;gap:.4rem;padding:1.5rem;text-align:center;color:var(--muted)}
+#empty strong{color:var(--ink);font-size:1.1rem}
+#empty button{margin-top:.5rem;color:var(--ink)}
 #list table,#list thead,#list tbody,#list .gap{display:block}
 #list table{min-width:var(--minimum);font-size:1rem;text-align:left;white-space:nowrap;border-spacing:0}
 #head{position:sticky;top:0;background:var(--page);z-index:1}
@@ -163,6 +168,7 @@ th button:not(.bs-btn){border:none;background:none;border-radius:0;padding:.3rem
 td.amount{font-size:1rem;color:var(--debit)}
 td.booking_date{color:var(--muted)}
 td.amount.positive{color:light-dark(#137550,#74dda4)}
+td.amount.zero{color:var(--ink)}
 td.amount.noticeAmount,td.amount.reserved,.reserved{color:var(--muted);font-weight:480}
 .party{font-weight:550}
 .party small{overflow:hidden;text-overflow:ellipsis;font-size:.94rem;font-weight:400;margin-top:.14rem}

@@ -29,7 +29,7 @@ tree.addEventListener('click',event=>{
 })
 const list=document.getElementById('list')
 let resultKey
-let listStatus='',selectable=0,counts,activeCategory
+let listStatus='',noMatch=false,selectable=0,counts,activeCategory
 const filteredKeys=new Set()
 function discardTransactions(){
   list.hidden=true
@@ -155,8 +155,8 @@ function filterCounts(){
     b.classList.toggle('active',filter===f)
     b.setAttribute('aria-pressed',String(filter===f))
     b.dataset.label??=b.textContent
-    b.textContent=b.dataset.label+' '+counts[f]
-    quickFilter.options[i].textContent=b.textContent
+    b.replaceChildren(b.dataset.label+' ',node('span',whole(counts[f])))
+    quickFilter.options[i].textContent=b.dataset.label+' ('+whole(counts[f])+')'
     b.onclick=()=>{filter=f;render()}
   }
   quickFilter.value=filter
@@ -225,13 +225,37 @@ function filterRows(held){
     searchResults.set(query,collect)
   }
   selectable=result.length-summaries-observations
-  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?selectable+(selectable===1?' Buchung':' Buchungen')+
-    (proposals?' · '+proposals+(proposals===1?' Vorschlag':' Vorschläge'):'')+
-    (observations?' · '+observations+(observations===1?' PayPal-Hinweis nicht mitgezählt':' PayPal-Hinweise nicht mitgezählt'):'')+
-    (summaries?' · '+summaries+(summaries===1?' Kartenabrechnung nicht mitgezählt':' Kartenabrechnungen nicht mitgezählt'):''):'Keine passenden Buchungen'
+  noMatch=!standalone&&!result.length&&isFiltered()
+  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?counted(selectable,'Buchung','Buchungen')+
+    (proposals?' · '+counted(proposals,'Vorschlag','Vorschläge'):'')+
+    (observations?' · '+counted(observations,'PayPal-Hinweis','PayPal-Hinweise')+' nicht mitgezählt':'')+
+    (summaries?' · '+counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt':''):noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
   filterCounts()
   orders.clear()
   orders.set('booking_date',result)
+}
+function isFiltered(){
+  return filter!=='all'||!!category.length||!!el('search').value.trim()||advanced.isActive()
+}
+// An empty table does not tell why. Name the filters and offer the way back.
+function showEmpty(){
+  const box=el('empty')
+  box.hidden=list.hidden||!!shown.length
+  if(box.hidden)return
+  box.replaceChildren(node('strong',listStatus))
+  if(!noMatch)return
+  const query=el('search').value.trim(),period=periodLabel()
+  const terms=[query&&'Suche „'+query+'“',filter!=='all'&&filterButtons[quickFilter.selectedIndex].dataset.label,path(category),
+    period!=='Alle Jahre'&&period,...advanced.describe()].filter(Boolean)
+  box.append(node('span','Aktiv: '+terms.join(' · ')),button('Filter zurücksetzen',clearFilters))
+}
+function clearFilters(){
+  filter='all'
+  category=[]
+  el('search').value=''
+  advanced.reset()
+  // The button just used is now disabled or gone.
+  ;(list.hidden?el('year'):list).focus({preventScroll:true})
 }
 function render(reset=true){
   if(!data)return
@@ -249,15 +273,18 @@ function render(reset=true){
   el('clear').title='Filter für '+path(category)+' entfernen'
   el('clear').setAttribute('aria-label',el('clear').title)
   el('available').textContent=a?.available!=null?'Verfügbar'+(a.available_at?' (Stand '+date(a.available_at)+')':'')+' · '+euros(a.available,a.available_currency||'EUR'):''
+  el('resetFilters').disabled=!isFiltered()
   const previous=reset||list.hidden?null:captureSelection()
   if(mode==='trend'&&data.holdings?.some(d=>matchesDepot(d))){
     bankViews.overview()
+    showEmpty()
     return hideTable()
   }
   filterRows(previous?.keys)
   const before=shown,prior=cursor
   shown=mode==='breakdown'?orders.get('booking_date'):orderedRows()
   bankViews.overview()
+  showEmpty()
   if(list.hidden)return hideTable()
   table(previous)
   if(reading||!saving||!previous?.keys.size||!selectable)return
@@ -451,7 +478,7 @@ function mount(i){
   tr.append(cell)
   for(const k of columns){
     const text=display(r,k)
-    const td=node('td',text,k+(k==='amount'&&Number(r.amount)>0?' positive':''))
+    const td=node('td',text,k+(k!=='amount'||Number(r.amount)<0?'':Number(r.amount)>0?' positive':' zero'))
     td.setAttribute('role','gridcell')
     td.title=text
     if(k==='category'&&!informational(r)){

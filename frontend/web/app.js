@@ -210,8 +210,9 @@ function checkedOwner(payload,scope=data?.scope){
   }
   return payload
 }
+const whole=new Intl.NumberFormat('de-DE').format
 function counted(n,one,many){
-  return n+' '+(n===1?one:many)
+  return whole(n)+' '+(n===1?one:many)
 }
 function encodeBody(body){
   const json=JSON.stringify(body)
@@ -580,8 +581,8 @@ function profileBar(){
     b.setAttribute('aria-pressed',String(p===profile))
     const count=p.accounts.reduce((sum,key)=>sum+(unread.get(key)||0),0)
     if(count&&(prefs.badges?.[p.name]??p.badge)){
-      const badge=node('b',String(count))
-      badge.title=count+' ungelesen'
+      const badge=node('b',whole(count))
+      badge.title=badge.textContent+' ungelesen'
       b.append(badge)
     }
     if(!b.isConnected)nav.append(b)
@@ -757,7 +758,7 @@ function describeSelection(panel){
   const pending=single?[]:rows.filter(row=>!row.booked)
   const amount=single?value(r,'amount'):[booked.length?'Gebucht '+totals(booked):'',
     pending.length?'Vorgemerkt '+totals(pending):''].filter(Boolean).join(' · ')
-  line.append(node('strong',single?r.name||accountLabel(r):rows.length+' Buchungen ausgewählt'),
+  line.append(node('strong',single?r.name||accountLabel(r):whole(rows.length)+' Buchungen ausgewählt'),
     node('b',amount),
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
@@ -1318,12 +1319,7 @@ el('year').onchange=()=>{
   filterChanged()
 }
 el('search').oninput=()=>render()
-el('resetFilters').onclick=()=>{
-  filter='all'
-  category=[]
-  el('search').value=''
-  advanced.reset()
-}
+el('resetFilters').onclick=clearFilters
 el('clear').onclick=()=>{category=[];render()}
 
 function tone(parts){
@@ -1335,7 +1331,7 @@ function tone(parts){
 function pickCategory(explicit){
   const rows=Array.isArray(explicit)?explicit:Array.from(selected,i=>shown[i])
   if(!rows.length||rows.length>5000||rows.some(informational))return
-  const panel=popup(rows.length===1?'Kategorie wählen':rows.length+' Buchungen kategorisieren')
+  const panel=popup(rows.length===1?'Kategorie wählen':whole(rows.length)+' Buchungen kategorisieren')
   const search=node('input')
   search.type='search'
   search.placeholder='Kategorie suchen'

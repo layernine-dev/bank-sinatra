@@ -336,6 +336,13 @@ window.createBankFilters = function(root, onChange){
       conflicts.clear()
     },
     signature:()=>[year,active,appliedBounds],
+    isActive:()=>!reset.hidden,
+    // Years and free periods have their own label.
+    describe(){
+      const extra=Object.keys(active).filter(k=>!['period','flow','from','until'].includes(k)).length
+      return [active.period&&!acrossYears(active.period)&&period.selectedOptions[0].text,
+        active.flow&&flow.selectedOptions[0].text,extra&&counted(extra,'weiterer Filter','weitere Filter')]
+    },
     matches:row=>predicate(row),
     reset:(notify=true)=>apply({period:'all'},notify),
     isCrossYear:()=>acrossYears(active.period),

@@ -174,7 +174,7 @@ window.bankViews=(()=>{
       index=clamp(i)
       const p=points[index]
       const text=[stamp(p),p.alternatives?.length?valuation(p.value,currency):euros(p.value,currency),p.source&&sourceLabel(p.source),
-        p.count&&(p.count===1?'1 Buchung':p.count+' Buchungen')].filter(Boolean).join(' · ')
+        p.count&&counted(p.count,'Buchung','Buchungen')].filter(Boolean).join(' · ')
       details.textContent=details.title=text
       back.disabled=index===0
       forward.disabled=index===last
@@ -443,7 +443,7 @@ window.bankViews=(()=>{
       view.append(node('h2',(sign<0?'Ausgaben':'Einnahmen')+' · '+(totals(group)||'–')))
       for(const g of group){
         const row=node('div','','holding')
-        row.append(node('span',path(g.category)||'Ohne Kategorie'),node('small',g.rows.length===1?'1 Buchung':g.rows.length+' Buchungen'),node('b',euros(g.amount,g.currency)))
+        row.append(node('span',path(g.category)||'Ohne Kategorie'),node('small',counted(g.rows.length,'Buchung','Buchungen')),node('b',euros(g.amount,g.currency)))
         view.append(row)
       }
     }
@@ -489,7 +489,7 @@ window.bankViews=(()=>{
     }else{
       el('balance').textContent=totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[]))
       el('caption').textContent=a?.updated?'Kontostand vom '+date(a.updated):a?'Kontostand':
-        (profileAccounts().length===1?'1 Konto':profileAccounts().length+' Konten')+' · Aktuelle Kontostände'
+        counted(profileAccounts().length,'Konto','Konten')+' · Aktuelle Kontostände'
     }
     el('search').placeholder=depot?'Name oder ISIN':'Suchen'
     el('search').setAttribute('aria-label',depot?'Depotbestand durchsuchen':'Umsätze durchsuchen')

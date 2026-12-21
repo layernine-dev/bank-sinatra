@@ -224,7 +224,7 @@ window.bankCategories=(()=>{
       const stop=Math.min(start+40,rows.length)
       while(start<stop)container.append(make(rows[start++]))
       if(start<rows.length){
-        const next=button('Weitere anzeigen · '+(rows.length-start)+' übrig',()=>{
+        const next=button('Weitere anzeigen · '+whole(rows.length-start)+' übrig',()=>{
           const index=container.children.length-1
           next.remove()
           more()
@@ -394,11 +394,11 @@ window.bankCategories=(()=>{
           refresh({endpoint:'filters',body:{...body,preview:false,revision:report.revision}})
         },true)
         result.replaceChildren(node('strong',title),node('p',describe(current,labels)),
-          node('p','Alle Jahre · '+report.count+(report.count===1?' Änderung':' Änderungen')),
+          node('p','Alle Jahre · '+counted(report.count,'Änderung','Änderungen')),
           node('small','Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang.'))
-        if(report.protected)result.append(node('p',(report.protected===1?'Eine Buchung bleibt':report.protected+' Buchungen bleiben')+
+        if(report.protected)result.append(node('p',(report.protected===1?'Eine Buchung bleibt':whole(report.protected)+' Buchungen bleiben')+
           ' unverändert, z. B. bei manueller Zuordnung, Vormerkung oder Umbuchung.'))
-        if(report.conflicts)result.append(node('p',(report.conflicts===1?'Eine Buchung bleibt':report.conflicts+' Buchungen bleiben')+
+        if(report.conflicts)result.append(node('p',(report.conflicts===1?'Eine Buchung bleibt':whole(report.conflicts)+' Buchungen bleiben')+
           ' ohne Kategorie, weil mehrere Regeln verschiedene Kategorien vorschlagen.'))
         if(!report.count&&!deleting)result.append(node('p','Die Regel kann trotzdem künftige Buchungen zuordnen.'))
         if(deleting)result.append(node('p','Bisherige Zuordnungen dieser Regel entfallen, sofern keine andere Regel sie übernimmt.'))
@@ -487,8 +487,8 @@ window.bankCategories=(()=>{
         node('p',(category?'Die Regel gilt für alle Jahre. ':'Die Regel entfällt für alle Jahre. ')+'Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'),
         node('small',category?'Diese Regel hat Vorrang vor Konto- und Bedingungsregeln. Wenn du sie später löschst, greifen passende Konto- und Bedingungsregeln wieder.':
           'Passende Konto- oder Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
-        node('p','Alle Jahre · Betroffene Buchungen · '+affected.length+' von '+rows.length))
-      if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+(eligibleRows.length-affected.length)))
+        node('p','Alle Jahre · Betroffene Buchungen · '+whole(affected.length)+' von '+whole(rows.length)))
+      if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+whole(eligibleRows.length-affected.length)))
       if(category&&affected.some(x=>x.pair||x.source_conflict||x.filter_protected))
         result.append(node('p','Bitte prüfe die Buchungen genau. Diese Händlerregel kann auch mögliche Umbuchungen oder andere Buchungen erfassen, die von Bedingungsregeln ausgenommen sind.'))
       result.append(save)
@@ -538,7 +538,7 @@ window.bankCategories=(()=>{
     function draw(){
       const q=search.value.trim().toLowerCase()
       const matches=merchants.filter(m=>(all.checked||m.r.rule)&&m.text.includes(q))
-      list.replaceChildren(node('small',matches.length+' Treffer'))
+      list.replaceChildren(node('small',whole(matches.length)+' Treffer'))
       moreRows(list,matches,({rows,r})=>{
         const b=button('',()=>snapshot===data?merchantEditor(rows):merchant(r))
         b.className='catRule'
@@ -587,7 +587,7 @@ window.bankCategories=(()=>{
       data.ownerRules.forEach((rule,i)=>{
         const detail=node('details')
         const count=counts.get(i+1)||0
-        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+count))
+        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+whole(count)))
         for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
         if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
         box.append(detail)

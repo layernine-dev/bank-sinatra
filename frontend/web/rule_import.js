@@ -26,8 +26,7 @@ window.openRuleImport = function(){
   const scope='Alle Jahre'
   const conditions='Händlerregeln gelten für jeden Betrag und jeden Verwendungszweck. Für genauere Vorgaben kannst du stattdessen eine Bedingungsregel anlegen.'
   const limits='Regeln gelten rückwirkend und für künftige Buchungen in allen Jahren. Sie haben Vorrang vor Konto- und Bedingungsregeln. Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'
-  const count=(n,one,many)=>n+' '+(n===1?one:many)
-  const numberOfRules=n=>count(n,'Regel','Regeln')
+  const numberOfRules=n=>counted(n,'Regel','Regeln')
 
   // Match Decimal(amount) < 0, including signed zero and decimal exponents.
   function debit(amount){
@@ -135,10 +134,10 @@ window.openRuleImport = function(){
       label.append(check)
     }
     label.append(node('strong',title))
-    label.append(node('small',context(r)+' · '+count(n,'Buchung','Buchungen')))
+    label.append(node('small',context(r)+' · '+counted(n,'Buchung','Buchungen')))
     block.append(label,node('p',reasons.length?'Nicht auswählbar · '+reasons.join(' · '):
-      g.open?count(g.open,'Buchung erhält','Buchungen erhalten')+' die Kategorie.':'Alle bisherigen Buchungen haben eine Kategorie. Die Regel gilt für künftige Buchungen.'))
-    block.append(disclosure('Buchungen prüfen ('+g.rows.length+')',d=>{
+      g.open?counted(g.open,'Buchung erhält','Buchungen erhalten')+' die Kategorie.':'Alle bisherigen Buchungen haben eine Kategorie. Die Regel gilt für künftige Buchungen.'))
+    block.append(disclosure('Buchungen prüfen ('+whole(g.rows.length)+')',d=>{
       for(const row of g.rows){
         const status=row.filter_id?'Bedingungsregel':row.owner_rule?'Kontoregel':row.automatic?'Händlerregel':row.manual?'Manuell':''
         const text=[date(row.booking_date+'T12:00:00'),row.name,euros(row.amount,r.currency),
@@ -205,12 +204,12 @@ window.openRuleImport = function(){
       blocked+=t.items.length-n
     }
     box.append(node('strong','Geprüfte Buchungen · '+scope),
-      node('p',count(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+' · '+
-        count(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')),
+      node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+' · '+
+        counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')),
       node('small','Für Kategorien aus importierten Regelvorlagen werden wiederkehrende Empfänger und Auftraggeber vorgeschlagen. '+conditions))
-    if(conflictRows)box.append(node('p',count(conflictRows,'Buchung','Buchungen')+
+    if(conflictRows)box.append(node('p',counted(conflictRows,'Buchung','Buchungen')+
       ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.'))
-    if(ambiguousRows)box.append(node('p',count(ambiguousRows,'Buchung','Buchungen')+
+    if(ambiguousRows)box.append(node('p',counted(ambiguousRows,'Buchung','Buchungen')+
       ' ohne eindeutiges Konto ausgeschlossen.'))
     return box
   }
@@ -238,7 +237,7 @@ window.openRuleImport = function(){
     const affected=items.reduce((sum,i)=>sum+i.g.open,0)
     const back=button('Auswahl ändern',show)
     panel.replaceChildren(node('h2','Vorschau · '+numberOfRules(items.length)),
-      node('p','Geprüft · '+scope+' · '+count(affected,'neue Zuordnung','neue Zuordnungen')),
+      node('p','Geprüft · '+scope+' · '+counted(affected,'neue Zuordnung','neue Zuordnungen')),
       node('p',limits),
       node('small',conditions),back)
     for(const item of items)panel.append(entry(item,true))
