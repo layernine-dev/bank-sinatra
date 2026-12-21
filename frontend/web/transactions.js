@@ -639,13 +639,15 @@ function updateReadState({keys,read}){
 
 async function copyRows(rows){
   const money=new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
+  // Payers choose names and purposes. Keep a spreadsheet from running them as a formula.
+  const plain=v=>String(v??'').replace(/[\r\n\t]+/g,' ').replace(/^(?=\s*[=+\-@＝＋－＠])/,"'")
   const text=rows.map(r=>{
     const amount=money.format(r.amount)
     if(prefs.copy==='amount')return amount
-    if(prefs.copy==='purpose')return (r.purpose||'').replace(/[\r\n\t]+/g,' ')
-    const fields=prefs.copy==='columns'?columns.map(k=>k==='party'&&r.purpose?display(r,k)+' · '+display(r,'purpose'):display(r,k)):
-      [r.booking_date,r.name,r.purpose,r.counterparty_account,r.counterparty_bank,amount]
-    const clean=fields.map(v=>String(v??'').replace(/[\r\n\t]+/g,' '))
+    if(prefs.copy==='purpose')return plain(r.purpose)
+    if(prefs.copy==='columns')return columns.map(k=>k==='amount'?display(r,k):
+      plain(k==='party'&&r.purpose?display(r,k)+' · '+display(r,'purpose'):display(r,k))).join('\t')
+    const clean=[...[r.booking_date,r.name,r.purpose,r.counterparty_account,r.counterparty_bank].map(plain),amount]
     if(prefs.copy==='csv'){
       clean[5]=amount.replace('.',',')
       return clean.map(v=>'"'+v.replaceAll('"','""')+'"').join(';')
