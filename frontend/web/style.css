@@ -145,16 +145,22 @@ th,td{padding:0 10px;overflow:hidden;text-overflow:ellipsis}
 th{color:var(--muted);font-size:1rem;font-weight:550}
 th button:not(.bs-btn){border:none;background:none;border-radius:0;padding:.3rem 0;text-align:inherit;width:100%;text-overflow:ellipsis;overflow:hidden}
 .entry{height:var(--row-height)}
-.entry:hover{background:var(--hover)}
-.entry.selected{background:var(--selection)}
-.rowControls{display:flex;align-items:center;padding-right:0}
+.entry.selected{background:var(--selection);border-bottom-color:color-mix(in srgb,var(--green) 30%,var(--selection))}
+.rowControls{display:flex;align-items:center;padding:0 0 0 6px}
 .rowControls .read{background:none;border:0;padding:0;width:24px;height:26px;display:grid;place-items:center}
-.read::before{content:'';border-radius:50%;width:7px;height:7px;border:1px solid var(--divider)}
+.read::before{content:'';border-radius:50%;width:8px;height:8px;border:1.5px solid transparent}
 .read.unread::before{background:var(--green);border-color:var(--green)}
-.read:hover::before{border-color:var(--green);box-shadow:0 0 0 4px var(--selection)}
+.entry.selected .read:not(.unread)::before{border-color:var(--muted)}
+.entry:has(.unread) .party{font-weight:700}
+@media(hover:hover){
+ .entry:not(.selected):hover{background:var(--hover)}
+ .entry:hover .read:not(.unread)::before{border-color:var(--muted)}
+ .entry:hover .read:hover::before{border-color:var(--green);box-shadow:0 0 0 4px color-mix(in srgb,var(--green) 22%,transparent)}
+}
 .conflict{display:inline-block;padding:0 5px;border-radius:4px;background:light-dark(#ffebcc,#573611);color:light-dark(#894800,#ffddab);margin-right:.35rem}
 .amount{font-variant-numeric:tabular-nums;font-weight:560;text-align:right}
 td.amount{font-size:1rem;color:var(--debit)}
+td.booking_date{color:var(--muted)}
 td.amount.positive{color:light-dark(#137550,#74dda4)}
 td.amount.noticeAmount,td.amount.reserved,.reserved{color:var(--muted);font-weight:480}
 .party{font-weight:550}
@@ -165,7 +171,7 @@ td.amount.noticeAmount,td.amount.reserved,.reserved{color:var(--muted);font-weig
 .day .line>*{flex:none}
 .day span{margin-right:auto}
 .day b:not(.reserved){color:var(--ink)}
-button.ribbon{border:0;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:.22rem .5rem;background:color-mix(in srgb,var(--tone) 13%,var(--surface));color:color-mix(in srgb,var(--tone) 55%,var(--ink));font-size:1rem;font-weight:550;white-space:nowrap}
+button.ribbon{border:0;min-height:24px;max-width:100%;overflow:hidden;text-overflow:ellipsis;padding:.22rem .5rem;background:color-mix(in srgb,var(--tone) 13%,var(--surface));color:color-mix(in srgb,var(--tone) 55%,var(--ink));font-size:1rem;font-weight:550;white-space:nowrap}
 button.ribbon:hover{background:color-mix(in srgb,var(--tone) 23%,var(--surface))}
 button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 .footer{padding:.32rem .9rem;background:var(--page)}
@@ -244,25 +250,25 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  #list.standard{--row-height:65px}
  :root[data-density=regular] #list.standard{--row-height:76px}
  #list.standard table{min-width:0}
- #list.standard tr:not(.day,.gap){grid-template-columns:49px minmax(0,1fr) minmax(105px,36%)}
+ #list.standard tr:not(.day,.gap){grid-template-columns:32px minmax(0,1fr) minmax(105px,36%)}
  #list.standard :is(td,th){padding:0 .34rem}
- #list.standard .rowControls{padding-right:0}
+ #list.standard .rowControls{flex-direction:column-reverse;padding:0}
+ #list.standard .rowControls button{width:32px;height:30px}
+ #list.standard .copyRow::before{left:9px;top:7px}
+ #list.standard .copyRow::after{left:13px;top:11px}
+ #list.standard :is(.amount,.category,.day th){padding-right:.6rem}
  #list.standard .party{grid-column:2;grid-row:1}
  #list.standard .amount{grid-column:3;grid-row:1}
  #list.standard .booking_date{grid-column:2;grid-row:2}
  #list.standard .category{grid-column:3;grid-row:2;text-align:right}
  #list.standard tr:not(.day,.gap)>:first-child{grid-row:1 / 3;grid-column:1}
  #list.standard #head tr{height:50px}
- #list.standard #head button{padding:.1rem 0}
+ #list.standard #head button{padding:0;min-height:24px}
 }
 @media(max-width:520px){
- #list.standard{--day-height:60px}
- #list.standard .day .line{
-  flex-direction:column;align-items:stretch;justify-content:center;gap:0;
-  font-size:.95rem;line-height:1.18
- }
- #list.standard .day span{margin:0}
- #list.standard .day b{text-align:right;min-width:max-content}
+ #list.standard{--day-height:40px}
+ #list.standard .day .line{flex-wrap:wrap;align-content:center;gap:0 1rem;font-size:.95rem;line-height:1.3}
+ #list.standard .day b{margin-left:auto}
 }
 @media(width>790px) and (max-height:700px){
  #summary{max-height:23dvh}
@@ -306,8 +312,9 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 #profiles:not([hidden]){display:flex;flex:none;gap:.3rem;overflow:auto;padding-bottom:.45rem;max-width:100%}
 #profiles button{flex:1 0 auto;width:auto;justify-content:center;white-space:nowrap}
 #profiles b{border-radius:1rem;background:var(--green);color:var(--on-green);font-size:.8rem;padding:.08rem .4rem}
-.rowControls .copyRow{visibility:hidden;position:relative;background:none;border:0;padding:0;width:22px;height:26px;color:var(--muted)}
-.entry:is(:hover,.selected,:focus-within) .copyRow{visibility:visible}
+.rowControls .copyRow{visibility:hidden;position:relative;background:none;border:0;padding:0;width:24px;height:26px;color:var(--muted)}
+.entry.selected .copyRow{visibility:visible}
+@media(hover:hover){.entry:hover .copyRow{visibility:visible}}
 .copyRow::before,.copyRow::after{content:'';position:absolute;left:4px;top:5px;width:10px;height:12px;border:1.5px solid currentColor;border-radius:2px}
 .copyRow::after{left:8px;top:9px;background:var(--surface)}
 .copyRow:hover{color:var(--green)}
