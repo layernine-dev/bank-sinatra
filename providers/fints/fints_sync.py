@@ -30,11 +30,15 @@ ACCOUNT_NOTICE = 'FinTS account reads paused. Use the owner batch or run fints_s
 CARD_PAUSE = bank_transactions.MILES.parent / 'approval-required'
 CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --miles --tan.'
 
-PLAIN_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
+SCHEDULED_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
 DATA_AUTH = 'Automatisch'
 DOCUMENT_AUTH = None
+
+
+def offer_account_method(card):
+    return not card and site.RECENT_CAMT and site.SCHEDULED_ACCOUNT_HKTAN
 
 
 def plain_read_blocker(bpd, card):
@@ -254,7 +258,7 @@ def inspect_state(card, *, scheduled=False):
         method = state.get('selected_security_function')
         if method in (None, '', '999') or state.get('system_id') in (None, '', SYSTEM_ID_UNASSIGNED):
             raise ValueError('Incomplete login state')
-        if blocker:
+        if blocker or offer_account_method(card):
             reason = 'missing or ambiguous saved approval method in HITANS v7'
             selected, = (p for segment in bpd.find_segments('HITANS', 7)
                          for p in segment.parameter.twostep_parameters if p.security_function == method)
@@ -265,10 +269,12 @@ def inspect_state(card, *, scheduled=False):
                     and selected.description_required == DescriptionRequired.MUST
                     and not state.get('selected_tan_medium')):
                 raise EvidenceError('Missing saved approval medium')
-        print(f"{label}: paused={marker.exists()} policy={blocker or 'plain read candidate'}", flush=True)
+        policy = blocker or ('saved HKTAN process 4, stop on challenge' if offer_account_method(card)
+                             else 'plain read candidate')
+        print(f"{label}: paused={marker.exists()} policy={policy}", flush=True)
         if (scheduled and not marker.exists() and not blocker
                 and datetime.now().hour in (site.CARD_HOURS if card else site.ACCOUNT_HOURS)):
-            return PLAIN_READ
+            return SCHEDULED_READ
         else:
             reason = 'missing, unreadable or empty login file'
             if any(not p.is_file() or not p.stat().st_size or not os.access(p, os.R_OK)
@@ -344,6 +350,13 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
         approval_required()
     if batch:
         require_batch()
+    else:
+        blocker = plain_read_blocker(client.bpd, card)
+        if blocker:
+            print(f'Unattended FinTS read unavailable: {blocker}. Use the owner batch.', file=sys.__stderr__)
+            raise RuntimeError('Owner start required by bank parameters')
+    offer_method = batch or offer_account_method(card)
+    if offer_method:
         # deconstruct() saves the selection but omits allowed_security_functions.
         # Restore just that method, never discover or switch methods here.
         client.allowed_security_functions = [selected]
@@ -353,14 +366,9 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 or (client.is_tan_media_required() and not client.selected_tan_medium)):
             approval_required()
     else:
-        blocker = plain_read_blocker(client.bpd, card)
-        if blocker:
-            print(f'Unattended FinTS read unavailable: {blocker}. Use the owner batch.', file=sys.__stderr__)
-            raise RuntimeError('Owner start required by bank parameters')
         client.allowed_security_functions = []
         if not card and site.RECENT_CAMT:
             # Request only a recent CAMT window without offering a TAN process.
-            # The transport below still rejects every unattended HKTAN.
             needs_tan = client._need_twostep_tan_for_segment
             client._need_twostep_tan_for_segment = lambda seg: (
                 seg.header.type != 'HKCAZ' and needs_tan(seg))
@@ -371,14 +379,14 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
     stop_codes = ('9075', '3957') if batch else ('9075', '0030', '3955', '3956', '3957')
 
     def read_only(message):
-        # Only the confirmed batch may offer process 4 or poll with S.
+        # Only the confirmed batch may poll an app challenge with process S.
         if any(s.user_defined_signature.tan for s in message.find_segments('HNSHA')):
             approval_required()
         segments = [s for s in message.find_segments() if s.header.type not in envelope]
         commands = [s.header.type for s in segments]
         if client.get_current_tan_mechanism() != selected:
             approval_required()
-        if batch and commands and commands[-1] == 'HKTAN':
+        if offer_method and commands and commands[-1] == 'HKTAN':
             tan = segments[-1]
             if tan.header.version != 7:
                 approval_required()
@@ -386,7 +394,7 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 commands.pop()
                 if not commands or tan.segment_type != commands[0] or commands[0] not in reads | {'HKIDN'}:
                     approval_required()
-            elif tan.tan_process != 'S' or commands != ['HKTAN'] or not tan.task_reference:
+            elif not batch or tan.tan_process != 'S' or commands != ['HKTAN'] or not tan.task_reference:
                 approval_required()
         if not (commands in (['HKIDN', 'HKVVB'], ['HKEND']) or (batch and commands == ['HKTAN'])
                 or (len(commands) == 1 and commands[0] in reads)):
@@ -399,13 +407,12 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 approval_required()
         response = send(message)
         codes = {item.code for segment in response.find_segments(('HIRMG', 'HIRMS')) for item in segment.responses}
-        if batch and commands[0] in reads | {'HKIDN'}:
+        if offer_method and commands[0] in reads | {'HKIDN'}:
             if codes & {'0030', '3955'}:
                 print(f'FinTS {commands[0]}: approval requested', file=sys.__stderr__)
             elif '3076' in codes:
                 print(f'FinTS {commands[0]}: approval waived', file=sys.__stderr__)
-        # A rejected plain initialization has no outstanding approval. Retry only
-        # at scheduled slots, without offering HKTAN or retrying credential errors.
+        # Retry an isolated initialization refusal only at scheduled slots.
         if (not batch and not card and commands == ['HKIDN', 'HKVVB']
                 and '9075' in codes and not codes.intersection({'0030', '3955', '3956', '3957'})
                 and all(c in ('9075', '9800') for c in codes if c.startswith('9'))):
@@ -415,7 +422,7 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 pass  # Keep the first rejection time across retries.
             if time.time() - DIALOG_REFUSAL.stat().st_mtime < site.READ_GRACE_HOURS * 3600:
                 print('FinTS initialization refused (9075), retry at next scheduled slot', file=sys.__stderr__)
-                raise RuntimeError('Plain initialization refused')
+                raise RuntimeError('Dialog initialization refused')
         # A general 9xxx failure can precede the specific SCA response.
         for code in stop_codes:
             if code in codes:
@@ -562,7 +569,7 @@ def main() -> int:
             card = job is miles
             if not (args.owner_started or args.tan):
                 result = preflight(card, scheduled=not args.status)
-                if args.status or result != PLAIN_READ:
+                if args.status or result != SCHEDULED_READ:
                     failed |= result != 0
                     continue
             # A failed or interrupted real attempt must outrank an older, still fresh window.

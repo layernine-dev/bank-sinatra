@@ -124,7 +124,7 @@ HKTAN version 7 process 4 accompanies HKIDN or a read such as HKCAZ or HKKKU.
 It contains no TAN. The bank may grant an exemption (3076) or send an approval
 request to the app **before** the reader sees 3955. Process S checks its status.
 0030 indicates an outstanding authorization. 9075 rejects weak authentication.
-An isolated 9075 at plain account dialog initialization starts a retry window
+An isolated 9075 at account dialog initialization starts a retry window
 of READ_GRACE_HOURS. Only regular slots retry. A further refusal after the
 window pauses automatic reads. The first refusal timestamp survives retries
 until a new account publication is verified.
@@ -136,10 +136,11 @@ nor a dry run prevents the first request.
   Before loading credentials it checks cached HIPINS separately for each
   enabled source. By default only explicitly TAN-free reads qualify.
   With `RECENT_CAMT` an HKCAZ flag permits a plain request for at most
-  90 calendar days. This never offers an approval process. A bank may
-  reject that request even if earlier dialogs received an exemption. The transport also checks nested segments, blocks every HKTAN
-  and rejects unknown commands. An approval response pauses the affected
-  source. Other enabled sources can still publish.
+  90 calendar days. Only with explicit owner authorization for possible
+  app notifications, set `SCHEDULED_ACCOUNT_HKTAN` alongside `RECENT_CAMT`
+  to offer the saved decoupled method (process 4) at login and on account
+  reads. The default is off. Scheduled reads never send a TAN or poll
+  a challenge. A challenge pauses the reader. The card is unaffected.
 * An explicit HKTAN requirement with a saved decoupled method allows the hourly
   check to report a skip without contacting the bank. This requires a verified
   direct read within the source age limit plus `READ_GRACE_HOURS`, including matching
