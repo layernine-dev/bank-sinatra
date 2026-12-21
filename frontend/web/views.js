@@ -140,11 +140,14 @@ window.bankViews=(()=>{
     const strip=node('div','','graph-strip')
     const svg=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag)
     const graph=svg('svg'),baseline=svg('path'),positive=svg('path'),negative=svg('path'),marker=svg('path'),ticks=svg('g')
+    const above=svg('path'),below=svg('path')
     graph.setAttribute('aria-hidden','true')
     baseline.setAttribute('class','baseline')
     negative.setAttribute('class','outflow')
     marker.setAttribute('class','marker')
-    graph.append(baseline,positive,negative,marker,ticks)
+    above.setAttribute('class','tip')
+    below.setAttribute('class','tip outflow')
+    graph.append(baseline,positive,negative,above,below,marker,ticks)
     strip.append(graph)
     scroller.append(strip)
     plot.append(axis,scroller)
@@ -163,6 +166,16 @@ window.bankViews=(()=>{
     for(const p of points){
       low=Math.min(low,Number(p.value))
       high=Math.max(high,Number(p.value))
+    }
+    // One salary or purchase would flatten all other days. Limit the axis to
+    // twice the value that nine out of ten days stay below.
+    if(flow&&points.length>=10){
+      const sizes=points.map(p=>Math.abs(Number(p.value))).sort((a,b)=>a-b)
+      let limit=2*sizes[Math.floor(sizes.length*.9)]
+      const digit=10**Math.floor(Math.log10(limit||1))
+      limit=Math.ceil(limit/digit)*digit
+      if(limit&&high>1.5*limit)high=limit
+      if(limit&&low<-1.5*limit)low=-limit
     }
     axis.append(node('span',scale.format(high)),node('span',low===high?'':scale.format(low)))
     let width=0,height=0,step=16,index=last,frame,drag
@@ -192,12 +205,17 @@ window.bankViews=(()=>{
       const end=clamp(Math.ceil((offset+width)/step)-1)
       if(x(index)<0||x(index)>width)mark(x(index)<0?Math.min(first+1,end):Math.max(first,end-1))
       else marker.setAttribute('d','M'+x(index)+' 0V'+height)
-      const paths=['',''],labels=document.createDocumentFragment()
+      const paths=['',''],tips=['',''],labels=document.createDocumentFragment()
       const interval=Math.ceil(112/step)
       for(let i=first;i<=end;i++){
         const point=points[i],v=Number(point.value),left=x(i,offset),top=y(v)
-        const segment=flow?'M'+left+' '+y(0)+'V'+top:'M'+left+' '+top+'h0'
-        paths[v<0?1:0]+=segment
+        const side=v<0?1:0
+        if(v>high||v<low){
+          // The bar goes on beyond the axis: a gap, then an arrowhead at the edge.
+          const edge=side?height:0,back=side?-1:1,half=Math.min(5,step/2-.5)
+          paths[side]+='M'+left+' '+y(0)+'V'+(edge+back*12)
+          tips[side]+='M'+(left-half)+' '+(edge+back*7)+'h'+2*half+'L'+left+' '+edge+'z'
+        }else paths[side]+=flow?'M'+left+' '+y(0)+'V'+top:'M'+left+' '+top+'h0'
         if((last-i)%interval===0){
           const label=svg('text')
           label.setAttribute('x',Math.max(37,Math.min(width-37,left)))
@@ -209,6 +227,8 @@ window.bankViews=(()=>{
       ticks.replaceChildren(labels)
       positive.setAttribute('d',paths[0])
       negative.setAttribute('d',paths[1])
+      above.setAttribute('d',tips[0])
+      below.setAttribute('d',tips[1])
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
     function move(i,paging=false){
@@ -648,7 +668,7 @@ window.bankViews=(()=>{
       keyboard.append(row)
     }
     const graph=section(panel,'Verlauf')
-    graph.append(node('p','Das Diagramm zeigt nur Tage mit Daten, jeweils im gleichen Abstand. Punkte zeigen den Kontostand oder Depotwert. Balken zeigen Einnahmen abzüglich Ausgaben je Tag.'),
+    graph.append(node('p','Das Diagramm zeigt nur Tage mit Daten, jeweils im gleichen Abstand. Punkte zeigen den Kontostand oder Depotwert. Balken zeigen Einnahmen abzüglich Ausgaben je Tag. Eine Pfeilspitze heißt: Der Betrag ist größer, als das Diagramm zeigt. Den genauen Wert siehst du, wenn du den Tag auswählst.'),
       node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto. Im Depot filtert die Suche nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
       node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'),
       node('p','Zum Blättern ziehst du das Diagramm mit der Maus oder wischst seitwärts. Du kannst auch Mausrad, Trackpad oder die Pfeile im Diagramm nutzen. Bewege den Mauszeiger über einen Wert oder tippe ihn an, um Details zu sehen.'),

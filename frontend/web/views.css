@@ -36,6 +36,8 @@
 #summary.expanded #chart .graph-scroll svg{height:clamp(105px,20dvh,260px)}
 .graph-scroll path{fill:none;stroke:var(--green);stroke-width:5;stroke-linecap:round}
 .graph-scroll .outflow{stroke:light-dark(#a53732,#ff958e)}
+.graph-scroll .tip{fill:var(--green);stroke:none}
+.graph-scroll .tip.outflow{fill:light-dark(#a53732,#ff958e)}
 .graph-scroll .baseline,.graph-scroll .marker{stroke:var(--divider);stroke-width:1}
 .graph-scroll .marker{stroke:var(--ink);stroke-dasharray:2 3}
 .graph-scroll text{fill:var(--muted);font-size:11px;text-anchor:middle}
