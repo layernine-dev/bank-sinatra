@@ -129,4 +129,7 @@ def mailbox(origin, login, username, password, collect):
     finally:
         if run("return await page.evaluate(()=>!!document.querySelector('[data-test=metaNavBarMenuLogout]')?.offsetWidth)"):
             run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuLogout]').click());return true")
-            wait("location.hash.startsWith('#/login')||document.querySelector('input[name=oneid]')")
+            logged_out = "location.hash.startsWith('#/login')||document.querySelector('input[name=oneid]')"
+            if origin == 'https://my.fyrst.de':
+                logged_out += "||location.origin==='https://www.fyrst.de'&&location.pathname==='/logout.html'"
+            wait(logged_out)
