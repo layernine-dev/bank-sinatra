@@ -1319,14 +1319,27 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     return composed
 
 
-def write(path: Path, data: bytes, mode: int = 0o644) -> None:
-    handle, temporary = tempfile.mkstemp(prefix=TEMPORARY, dir=path.parent)
+def stage(folder: Path, data: bytes, mode: int, owner: pwd.struct_passwd | None = None) -> str:
+    """A complete temporary file. Its owner and mode are set on the descriptor, never through a path
+    that the folder's owner could replace."""
+    handle, temporary = tempfile.mkstemp(prefix=TEMPORARY, dir=folder)
     try:
         with os.fdopen(handle, 'wb') as file:
             file.write(data)
             file.flush()
+            if owner:
+                os.fchown(file.fileno(), owner.pw_uid, owner.pw_gid)
+            os.fchmod(file.fileno(), mode)
             os.fsync(file.fileno())
-        os.chmod(temporary, mode)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    return temporary
+
+
+def write(path: Path, data: bytes, mode: int = 0o644, owner: pwd.struct_passwd | None = None) -> None:
+    temporary = stage(path.parent, data, mode, owner)
+    try:
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
@@ -1381,8 +1394,7 @@ def publish_company(ibans: tuple[str, ...], owner: pwd.struct_passwd) -> list[st
         path = target / name
         if not path.is_symlink() and path.is_file() and path.read_bytes() == content:
             continue
-        write(path, content, mode=0o640)
-        os.lchown(path, owner.pw_uid, owner.pw_gid)
+        write(path, content, mode=0o640, owner=owner)
         changes.append(f'{target.name}/{name}')
     publish_cards(target, accounts)
     return changes
@@ -1426,19 +1438,33 @@ def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> s
     with LOCK.open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         existing = current()
-        if files is None and not any(YEAR_FILE.fullmatch(name) for name in existing):
-            raise RuntimeError(f'{TARGET} holds no year file yet; MoneyMoney\'s first export writes them')
+        if files is None and (ACCOUNTS not in existing or not year_lines(existing)):
+            raise RuntimeError(f'{TARGET} holds no complete export yet; MoneyMoney\'s first export writes it')
+        if files is not None and not year_lines(files):
+            raise ValueError('The import holds no bookings; publishing it would remove every year file')
         notes: list[str] = []
         composed = (compose(existing, existing, deferred=notes) if files is None
                     else compose(files, existing, notes))
-        TARGET.mkdir(parents=True, exist_ok=True)
-        for name, content in sorted(composed.items()):
-            data = content.encode()
-            path = TARGET / name
-            if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
-                continue
-            write(path, data)
-            changes.append(name)
+        TARGET.mkdir(parents=True, exist_ok=True, mode=0o750)
+        for path in TARGET.glob(TEMPORARY + '*'):
+            path.unlink()  # A killed run left it behind. The lock excludes a concurrent one.
+        owner = account if os.getuid() != account.pw_uid else None
+        staged = []
+        try:
+            # Finish every file before replacing the first, so that a full disk changes none.
+            for name, content in sorted(composed.items()):
+                data = content.encode()
+                path = TARGET / name
+                if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
+                    continue
+                staged.append((stage(TARGET, data, 0o644, owner), path))
+            while staged:
+                os.replace(*staged[0])
+                changes.append(staged.pop(0)[1].name)
+        except BaseException:
+            for temporary, _ in staged:
+                Path(temporary).unlink(missing_ok=True)
+            raise
         for path in sorted(TARGET.iterdir()):
             if YEAR_FILE.fullmatch(path.name) and path.name not in composed and not path.is_dir():
                 path.unlink()
