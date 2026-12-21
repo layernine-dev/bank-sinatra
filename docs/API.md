@@ -11,7 +11,10 @@ loopback mode. In that mode send `Authorization: Bearer <secret>` to 127.0.0.1
 with the configured port and matching Host. For remote use forward the same
 port over SSH. The web login posts a form to /session and receives an HttpOnly,
 SameSite=Strict cookie valid until server restart. Never expose the loopback
-HTTP listener to a network.
+HTTP listener to a network. Network mode accepts the node's address, system
+name, full DNS name and its first label as Host. It identifies devices, not
+programs. Any local account or service on the server host that connects to the
+node's own address is authorized as that node. Run it on a host you trust.
 
 Web writes require same-origin Origin. Native writes omit Origin and send
 `X-Bank-Sinatra: 1`. Send UTF-8 JSON with `Content-Type: application/json`
@@ -58,7 +61,7 @@ remove obsolete parts. Write responses do not include these hashes.
 
 ## GET /api/v1/data?year=YYYY
 
-The year selects bookings, PayPal payments and statement results.
+The year is always required and selects bookings and PayPal payments.
 Available years include PayPal payment years even before the first booking
 file for that year exists. Unverified notices remain outside Budget.
 Optional `from_year` and `to_year` override the selection with an inclusive
@@ -96,6 +99,8 @@ of year. The response includes these members.
 | categories | Ordered arrays of category path components. Empty row path means uncategorized |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
 | holdings | Per-source account, as_of, source, positions and history. Each position has name, quantity, price, currency and optional isin, quote_date, value and value_currency |
+| statements | Reserved. Always an empty array |
+| fints_refresh | Whether the optional owner-started refresh is configured |
 | audit | Latest reconciliation report. Without a report, only an empty checks array is returned |
 | private_diagnostics | Optional boolean indicating an explicitly configured report |
 | paypal | Optional observation window with as_of, payments and balances. Never add to row totals |
