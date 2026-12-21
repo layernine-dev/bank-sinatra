@@ -156,13 +156,16 @@ function filterCounts(){
   }
   quickFilter.value=filter
 }
-function filterRows(){
+// A selected booking counts as read. Keep it in the unread view while it is
+// selected, otherwise its details would close as soon as they open.
+function filterRows(held){
+  const keep=filter==='unread'&&held?.size?held:null
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
   // Both full snapshots and in-place read updates advance the revision.
   const scope=JSON.stringify([data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature()])
   const query=q.join(' '),key=JSON.stringify([scope,filter,query])
-  if(key===resultKey)return
-  resultKey=key
+  if(!keep&&key===resultKey)return
+  resultKey=keep?null:key
   if(scope!==searchScope){
     searchResults.clear()
     searchScope=scope
@@ -207,7 +210,7 @@ function filterRows(){
     if(open)counts.open++
     if(pairs)counts.pairs++
     if(!r.booked)counts.pending++
-    if(filter==='all'||filter===state||filter==='open'&&open||filter==='pairs'&&pairs||filter==='pending'&&!r.booked){
+    if(filter==='all'||filter===state||filter==='open'&&open||filter==='pairs'&&pairs||filter==='pending'&&!r.booked||keep?.has(r.key)){
       result.push(r)
       if(r.suggestion)proposals++
     }
@@ -246,7 +249,7 @@ function render(reset=true){
     bankViews.overview()
     return hideTable()
   }
-  filterRows()
+  filterRows(previous?.keys)
   const before=shown,prior=cursor
   shown=mode==='breakdown'?orders.get('booking_date'):orderedRows()
   bankViews.overview()
