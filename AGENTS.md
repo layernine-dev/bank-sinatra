@@ -9,7 +9,10 @@ paths, hostnames, tokens, cookies, keys, browser profiles or raw bank responses.
 Store configuration, identities, commands and secrets outside this checkout.
 Never import a private Git history, even on a temporary branch.
 
-Enable the staged privacy check with `git config core.hooksPath .githooks`.
+Enable the privacy checks with `git config core.hooksPath .githooks`. They
+inspect the staged files, the commit message and author, and the complete
+history on push. Commit with a noreply address. Run
+`python3 -I privacy.py --history HEAD` before publishing in any other way.
 Inspect the staged diff and file list before committing. Pattern matching cannot
 detect all private data. If a match occurs, remove the data at its source.
 Do not paste matches into logs or issues. Report accidental disclosure privately.
@@ -18,8 +21,12 @@ Use English for development artifacts and German for the interface. Preserve
 the v1 API. Keep source records, pending items, user decisions and projections
 distinct. Bank access is read-only. Browsing, reconciliation and unattended jobs
 must never start an approval. Require explicit owner action for interactive reads.
+One exception requires the owner's private setting `SCHEDULED_ACCOUNT_HKTAN`:
+scheduled FinTS account reads may use the same login as an owner-started read,
+so the bank may send an app request. They must never confirm or poll it. They
+pause until an owner starts the next read.
 Do not contact a bank to verify changes. Check syntax and inspect operational
 results. Do not run routine automated tests unless requested.
 
 Keep distribution.txt explicit. Assemble releases with build.py outside the
-checkout. Keep optional provider dependencies out of the offline viewer.
+checkout. It refuses modules and page assets missing from the list. Keep optional provider dependencies out of the offline viewer.
