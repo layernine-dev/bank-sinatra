@@ -43,8 +43,6 @@ the export folder itself, it uses mode 0750. Grant the viewer's account access t
 - An import does not contain bookings that only a direct source supplied. While that
   source has no usable window, for example after the account was created again, the
   writer keeps those bookings and a newer balance from the publication.
-- During an import, a PSD2 snapshot that cannot be read as expected skips only its own
-  account and the run reports it. A refresh without an import still stops with an error.
 - If two sources report a different number of equal payments on one day, the larger group
   is published. It is marked `source_conflict` while its evidence is ambiguous.
 
@@ -89,6 +87,12 @@ The IBAN and corresponding BIC must match an existing export account.
 | `DKB-*.json` | `BYLADEM1001` | Closing balance, booked and pending transactions |
 | `FYRST-*.json` | `PBNKDEFF` | Closing balance, booked and pending transactions |
 | `Trade Republic-*.json` | `TRBKDEBB` | Available EUR cash and booked transactions |
+
+Rows in state `CNCL` or `RJCT` are not bookings and are ignored. Any other state except
+`BOOK` and `PDNG`, a missing reference or date and a missing balance make the snapshot
+unusable. The writer then skips only this account and keeps its last publication and read
+time. An import still adds its own bookings. The run names the account and the reason,
+and the [audit](CUTOVER.md) reports `direct_skipped`.
 
 Trade Republic available cash stays separate from the booked closing balance.
 Adding another bank to `BANKS` alone does not publish its snapshots. FinTS

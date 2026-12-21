@@ -480,8 +480,19 @@ def year_lines(files: dict[str, str]) -> list[str]:
     return [line for name, content in files.items() if YEAR_FILE.fullmatch(name) for line in lines(content)]
 
 
+class SnapshotError(ValueError):
+    """A PSD2 snapshot that cannot be published. The message contains no booking text."""
+
+
 def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
     iban = account['number']
+    for t in data['transactions']:
+        # A skipped row could hide a booking. Refuse every state that is neither booked nor pending.
+        if t['status'] not in ('BOOK', 'PDNG'):
+            state = t['status'] if re.fullmatch('[A-Z]{4}', str(t['status'])) else 'missing'
+            raise SnapshotError(f'unexpected booking state ({state})')
+        if t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
+            raise SnapshotError('missing debit or credit indicator')
     if account['bank_code'] == 'TRBKDEBB':
         available, = (x['balance_amount'] for x in data['balances']['balances']
                       if x['name'] == 'Balance of type "AVAILABLE"' and x['balance_amount']['currency'] == 'EUR')
@@ -492,8 +503,8 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
         for t in data['transactions']:
             if t['status'] != 'BOOK':
                 continue
-            if t['credit_debit_indicator'] not in ('DBIT', 'CRDT') or not t['booking_date']:
-                raise ValueError('Missing Trade Republic booking details')
+            if not t['booking_date']:
+                raise SnapshotError('missing booking date')
             currency = t['transaction_amount']['currency']
             value = abs(Decimal(t['transaction_amount']['amount']))
             signed = money(-value if t['credit_debit_indicator'] == 'DBIT' else value)
@@ -508,19 +519,17 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
     balance = next((x['balance_amount'] for x in data['balances']['balances']
                     if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency']), None)
     if not balance:
-        raise ValueError(f"Missing closing balance for {account['name']}")
+        raise SnapshotError('missing closing balance')
     account['balances'] = [dict(amount=money(Decimal(balance['amount'])), currency=balance['currency'])]
     account['refreshed_at'] = datetime.fromisoformat(data['fetched_at']).isoformat(timespec='seconds').replace('+00:00', 'Z')
     result = []
     for t in data['transactions']:
-        if t['status'] not in ('BOOK', 'PDNG') or t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
-            raise ValueError(f"Unknown booking state for {account['name']}")
         debit = t['credit_debit_indicator'] == 'DBIT'
         side = 'creditor' if debit else 'debtor'
         amount = abs(Decimal(t['transaction_amount']['amount']))
         if not t['entry_reference'] or not t['booking_date']:
-            raise ValueError(f"Missing booking identity for {account['name']}")
-        row = dict(booking_date=t['booking_date'], account=account['name'], account_number=iban,
+            raise SnapshotError('missing booking reference or date')
+        row = dict(booking_date=date.fromisoformat(t['booking_date']).isoformat(), account=account['name'], account_number=iban,
                    id='ais:' + t['entry_reference'], value_date=t['value_date'] or t['booking_date'],
                    amount=money(-amount if debit else amount), currency=t['transaction_amount']['currency'],
                    booked=t['status'] == 'BOOK', name=(t[side] or {}).get('name'),
@@ -677,7 +686,7 @@ def _pending_category(source, selected, observed, details, choices):
 def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str], choices, *, excluded=(), notes=None):
     """Overlay rolling bank windows without discarding history or repeating equal payments.
 
-    With `notes`, an unusable PSD2 snapshot only skips its own account.
+    With `notes`, an unusable PSD2 snapshot only skips its own account, which stays as published.
     """
     def protected(group):
         # A category override (including a filter) can have an empty original.
@@ -756,7 +765,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
 
     base, old = group(rows), group(year_lines(existing))
     categories = {}
-    overlaid = set()
+    overlaid, skipped = set(), set()
 
     def refreshed(line):
         # MoneyMoney leaves the time empty until an account's first refresh.
@@ -789,11 +798,16 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             balance = encode(data['account']) + '\n'
         else:
             try:
+                # Cancelled and rejected transactions are not bookings.
+                data = dict(data, transactions=[t for t in data['transactions'] if t['status'] not in ('CNCL', 'RJCT')])
                 direct, balance = linked_lines(data, json.loads(template, parse_float=Number))
             except (ValueError, KeyError, TypeError, ArithmeticError) as error:
                 if notes is None:
                     raise
-                notes.append(f'PSD2 skipped, keeping published bookings: {error}')
+                # Other messages can quote the bank's value.
+                reason = error if isinstance(error, SnapshotError) else f'invalid data ({type(error).__name__})'
+                notes.append(f'PSD2 skipped for {binding[0]}, keeping the published account: {reason}')
+                skipped.add(binding)
                 continue
         issuer = issuers[binding]
         # linked_lines supplies a display date even if AIS omitted the value date.
@@ -997,7 +1011,8 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     # window is missing or unusable, e.g. after the account was renamed or created again.
     for binding in incoming.keys() & previous.keys() - overlaid - set(excluded):
         imported, published = (json.loads(index[binding], parse_float=Number) for index in (incoming, previous))
-        if (binding[1] in FINTS or imported.get('type') == 'PayPal' or base[binding] == old[binding]
+        if (binding[1] in FINTS or imported.get('type') == 'PayPal'
+                or base[binding] == old[binding] and binding not in skipped
                 or imported.get('bank_code') != published.get('bank_code')):
             continue
         groups = defaultdict(lambda: ([], []))
@@ -1012,8 +1027,14 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                 # As above, the larger source remains authoritative for the entire group.
                 base[binding] = [line for line in base[binding] if line not in present] + earlier
                 retained = True
+        fields = []
         if retained and refreshed(previous[binding]) > refreshed(incoming[binding]):
-            imported.update({k: published[k] for k in ('balances', 'refreshed_at')})
+            fields += ['balances', 'refreshed_at']
+        if binding in skipped:
+            # The last usable read still supplies these rows. Keep its time as well.
+            fields += [k for k in ('direct', 'available', 'available_at') if k in published]
+        if fields:
+            imported.update({k: published[k] for k in fields})
             accounts[accounts.index(incoming[binding])] = encode(imported) + '\n'
     rows[:] = [line for items in base.values() for line in items]
     return categories
@@ -1100,8 +1121,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     folder holds them (`existing`) and the reason is added to `notes`, so MoneyMoney's other accounts
     still arrive; fints-transactions' own check reports the cause. Without, the error is raised.
     With `deferred` only, a writer.json name that the export does not hold yet for a single
-    MoneyMoney account (a rename the next export brings) keeps that account as published and adds
-    a note to `deferred`; every other error is still raised.
+    MoneyMoney account (a rename the next export brings) or an unusable PSD2 snapshot keeps that
+    account as published and adds a note to `deferred`; every other error is still raised.
     """
     try:
         with os.fdopen(os.open(CONFIG['choices'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
@@ -1240,7 +1261,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     # A verified rename is one binding in both indexes by now and never retired. An
     # unverified one keeps its published binding: never retire a configured binding.
     retired -= bindings.keys()
-    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired, notes=notes)
+    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired,
+                              notes=deferred if notes is None else notes)
     for key in renamed:
         accounts.remove(incoming[key])
     for binding, line in balances.items():

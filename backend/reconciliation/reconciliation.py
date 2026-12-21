@@ -333,16 +333,35 @@ def source_windows(config, attempt):
         number = (data['account'].get('account_id') or {}).get('iban')
         if not number:
             return  # The writer cannot bind it either.
+        if datetime.fromisoformat(data['fetched_at']).tzinfo is None:
+            raise ValueError('Missing AIS timezone')
+        window = dict(bic=bic, at=data['fetched_at'], method='PSD2', rolling=89, issuer=issuer)
+        snapshots[number, bic].append(window)
+        try:
+            window.update(contents(data, number, issuer))
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            # The writer skips the account too and keeps its last publication.
+            window['skipped'] = True
+
+    def contents(data, number, issuer):
         rows = []
-        counts = Counter(t.get('entry_reference') for t in data['transactions'])
-        for t in data['transactions']:
+        booked_only = issuer == 'Trade Republic'
+        # Cancelled and rejected transactions are not bookings.
+        entries = [t for t in data['transactions'] if t['status'] not in ('CNCL', 'RJCT')]
+        counts = Counter(t.get('entry_reference') for t in entries)
+        for t in entries:
             side = t['credit_debit_indicator']
             if t['status'] not in ('BOOK', 'PDNG') or side not in ('DBIT', 'CRDT'):
                 raise ValueError('Unexpected AIS status')
+            if booked_only and t['status'] != 'BOOK':
+                continue
+            if not booked_only and not t['entry_reference']:
+                raise ValueError('Missing booking reference')
             value = t['transaction_amount']
             party = t.get('creditor' if side == 'DBIT' else 'debtor') or {}
-            rows.append(dict(booking_date=t['booking_date'], currency=value['currency'], name=party.get('name'),
-                account_number=number, value_date=t.get('value_date') if counts[t.get('entry_reference')] == 1 else None,
+            rows.append(dict(booking_date=date.fromisoformat(t['booking_date']).isoformat(), currency=value['currency'],
+                name=party.get('name'), account_number=number,
+                value_date=t.get('value_date') if counts[t.get('entry_reference')] == 1 else None,
                 id='ais:' + t['entry_reference'] if t.get('entry_reference') else None,
                 purpose=' '.join(t.get('remittance_information') or []),
                 counterparty_account=(t.get('creditor_account' if side == 'DBIT' else 'debtor_account') or {}).get('iban'),
@@ -351,8 +370,9 @@ def source_windows(config, attempt):
         closing = [b['balance_amount'] for b in data['balances']['balances'] if b['balance_type'] == 'CLBD']
         available = [b['balance_amount'] for b in data['balances']['balances']
                      if b.get('name') == 'Balance of type "AVAILABLE"' and b['balance_amount']['currency'] == 'EUR']
-        snapshots[number, bic].append(dict(available=balances(dict(balances=available)), bic=bic, at=data['fetched_at'], method='PSD2', rolling=89, issuer=issuer,
-                                    balances=balances(dict(balances=closing)), rows=rows))
+        if not (available if booked_only else closing):
+            raise ValueError('Missing balance')
+        return dict(available=balances(dict(balances=available)), balances=balances(dict(balances=closing)), rows=rows)
 
     store = Path(config['store'])
     for folder in ('miles', 'amazon', 'amex', 'schwaebisch', 'sutor', 'advanzia', 'raisin'):
@@ -538,6 +558,11 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
               'Bewertung der Depotpositionen ist stimmig.' if match else 'Prüfe Kurse, Kursdatum, Währung und Depotwert.')
         if not all(r.get('isin') for r in lots) or len({r.get('isin') for r in lots}) != len(lots):
             check('holdings_identity', 'unknown', 'Wertpapierkennung fehlt oder ist mehrdeutig.')
+        return evidence
+    if method in (None, 'PSD2') and any(w.get('skipped') and w['bic'] == a.get('bank_code')
+                                        for w in windows.get(key[1], [])):
+        check('direct_skipped', 'warning', 'Der letzte Bankabruf ist nicht auswertbar. '
+              'Bank Sinatra zeigt den Stand davor.')
         return evidence
     candidates = [w for w in windows.get(key[1], []) if key[1] and w['method'] == method
                   and w.get('name', key[0]) == key[0]
