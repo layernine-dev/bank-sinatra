@@ -270,6 +270,13 @@ def link_decisions(records, published, choices):
             before[bucket(row)].append(row)
         else:
             waiting[banking_ledger.identity(row)].append(row)
+    own = {banking_ledger.identity(row) for rows in before.values() for row in rows}
+
+    def origin_of(row):
+        uid = banking_ledger.identity(row)
+        inherited = row.get('decision_origin') or row.get('settled_from')
+        # A decision belongs to the booking that is published under its key again.
+        return uid if uid in choices or not inherited or inherited in own else inherited
     # A pending row keeps its own identity while it waits. Carry an earlier key
     # (read state) and an owner's decision origin from its last publication,
     # e.g. after an account rename, but only on one unconflicted match.
@@ -299,10 +306,7 @@ def link_decisions(records, published, choices):
         new = after.get(key, [])
         if not new:
             continue
-        origins = []
-        for row in old:
-            uid = banking_ledger.identity(row)
-            origins.append(uid if uid in choices else row.get('decision_origin') or row.get('settled_from') or uid)
+        origins = [origin_of(row) for row in old]
         links = booking_links(old, new)
         # A reciprocal name match can corroborate an observation but cannot
         # move an owner's category to a different booking by itself.
