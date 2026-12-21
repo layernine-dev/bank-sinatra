@@ -483,7 +483,8 @@ async function synchronize(change,requested,background){
       info.dataset.offline='true'
       if(document.body.hidden)document.documentElement.dataset.offline='true'
     }
-    announce(saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
+    // The next background check must not replace the message about a failed save.
+    if(change||!info.classList.contains('failed'))announce(saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
       error.status===413?'Die Auswahl ist zu groß. Bitte wähle weniger Buchungen aus.':
       created&&error.status?'Kategorie angelegt, aber die Buchungen konnten nicht zugeordnet werden. Bitte prüfe die Auswahl.':
       created?'Kategorie angelegt. Bitte prüfe, ob die Buchungen zugeordnet wurden.':
