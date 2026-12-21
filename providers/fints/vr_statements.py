@@ -47,8 +47,10 @@ def main():
                 if marker.exists():
                     continue
                 statement = resolve(client.get_statement(account, entry.statement_number, entry.year, StatementFormat.PDF))
-                if not statement or not statement.data.startswith(b'%PDF-'):
-                    raise ValueError(f'No PDF for {key}')
+                # The marker below prevents another download. Never set it for a partial document.
+                if (not statement or not statement.data.startswith(b'%PDF-')
+                        or b'%%EOF' not in statement.data[-1024:]):
+                    raise ValueError(f'No complete PDF for {key}')
                 if statement.account_iban and statement.account_iban != account.iban:
                     raise ValueError(f'Account mismatch for {key}')
                 if target.exists() and target.read_bytes() != statement.data:
