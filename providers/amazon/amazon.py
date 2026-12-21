@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -53,6 +54,10 @@ def new_tab(existing, prefix):
                 browse('tab', key)
                 return key
         time.sleep(.25)
+    # A redirect to another host still leaves a tab behind.
+    fresh = [key for key in tabs() if key not in existing]
+    if len(fresh) == 1:
+        close(fresh[0])
     raise RuntimeError('Expected Openbank Pay tab did not appear')
 
 
@@ -138,7 +143,7 @@ def amount(text):
     return Decimal(text.rstrip('€').strip().replace('.', '').replace(',', '.'))
 
 
-def publish(data):
+def publish(data, today):
     if data['more'] or not data['rows']:
         raise ValueError('Incomplete transaction window')
     account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
@@ -149,10 +154,9 @@ def publish(data):
     copies = Counter()
     for month, label_day, merchant, amount_text, pending in data['rows']:
         if label_day in ('Heute', 'Gestern'):
-            day = (date.today() - timedelta(days=int(label_day == 'Gestern'))).isoformat()
+            day = (today - timedelta(days=int(label_day == 'Gestern'))).isoformat()
         else:
             if month == 'DIESER MONAT':
-                today = date.today()
                 y, m = today.year, today.month
             else:
                 label, year = month.split()
@@ -229,6 +233,12 @@ def statement():
 def collect(with_statement):
     if with_statement and os.environ.get('BANK_OWNER_STARTED') != '1':
         raise SystemExit('Amazon Visa statements require an owner-started batch')
+    # The portal labels recent rows relative to the current day. Never read across midnight.
+    now = datetime.now()
+    left = (datetime.combine(now.date() + timedelta(days=1), datetime.min.time()) - now).total_seconds()
+    if left < 120:
+        time.sleep(left + 1)
+    today = date.today()
     existing = tabs()
     subprocess.run(CLI + ['open-visible', TRANSACTIONS], cwd='/var/tmp', capture_output=True, check=True, timeout=30)
     tab = new_tab(existing, ORIGIN + '/')
@@ -251,7 +261,10 @@ def collect(with_statement):
             page = wait_read(session, 'dashboard')
         if page == 'dashboard':
             run("await page.click('text=Alle anzeigen');return true")
-        publish(transactions())
+        data = transactions()
+        if date.today() != today:
+            raise RuntimeError('The day changed during the Amazon Visa read')
+        publish(data, today)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         if with_statement and (targets is None or site.AMAZON in targets):
             statement()
@@ -260,8 +273,15 @@ def collect(with_statement):
         close(tab)
 
 
+def stop(*_):
+    # Close the tab first. A repeated request must not interrupt that.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit('Amazon Visa read terminated')
+
+
 if __name__ == '__main__':
     os.umask(0o077)
+    signal.signal(signal.SIGTERM, stop)
     scheduled = sys.argv[1:] == ['--transactions']
     if not scheduled and (sys.argv[1:] or os.environ.get('BANK_OWNER_STARTED') != '1'):
         raise SystemExit('Use --transactions or start the statement batch')
