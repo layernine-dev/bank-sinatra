@@ -118,9 +118,29 @@ try{
 }catch{}
 const advanced=window.createBankFilters(el('advancedFilters'),()=>filterChanged())
 let mode='transactions'
-const prefs={density:'compact',chart:true}
-try{Object.assign(prefs,JSON.parse(localStorage.getItem('bank-sinatra.view')))}catch{}
-document.documentElement.dataset.density=prefs.density
+const prefs={}
+function loadPrefs(){
+  let saved
+  try{saved=JSON.parse(localStorage.getItem('bank-sinatra.view'))}catch{}
+  for(const key of Object.keys(prefs))delete prefs[key]
+  Object.assign(prefs,{density:'compact',chart:true},saved)
+  document.documentElement.dataset.density=prefs.density
+}
+loadPrefs()
+// Every save writes all settings. Adopt those of another tab first, or the next
+// save here would revert them. Each tab keeps its own profile.
+function adoptPrefs(){
+  const before=JSON.stringify(prefs),own=prefs.profile
+  loadPrefs()
+  if(own==null)delete prefs.profile
+  else prefs.profile=own
+  if(!data||JSON.stringify(prefs)===before)return
+  profileBar()
+  render(false)
+}
+window.addEventListener('storage',event=>{
+  if(!locked&&event.key==='bank-sinatra.view')adoptPrefs()
+})
 let unboundDepot=false
 let data,account='',accountKey='',category=[],filter='all',year=new Date().getFullYear()
 let shown=[],sort='booking_date',direction=-1,cursor=-1,anchor=-1
@@ -485,7 +505,9 @@ window.addEventListener('pagehide',()=>{
   document.querySelector('.bf-dialog').close()
 })
 window.addEventListener('pageshow',event=>{
-  if(event.persisted)checkVersion()
+  if(!event.persisted)return
+  if(!locked)adoptPrefs()
+  checkVersion()
 })
 setInterval(checkVersion,20000)
 function matchesDepot(d,name=account,key=accountKey,unbound=unboundDepot){
