@@ -817,25 +817,24 @@ function describeSelection(panel){
     panel.append(fields)
   }
   if(summary)return
-  const read=rows.some(x=>!x.read)
-  panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
-  if(single&&r.filter_conflict)panel.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
-  if(single&&r.filter_id)panel.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
-  if(rows.length>5000){
-    panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
-    return
-  }
-  const suggested=single&&(r.category.length?r.category:r.pair?[]:r.suggestion||[])
-  if(single&&r.matches)panel.append(node('small','Vorschlag aus '+r.matches+' früheren Buchungen'))
+  const many=rows.length>5000
+  if(many)panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
+  if(single&&r.matches)panel.append(node('small','Vorschlag aus '+counted(r.matches,'früheren Buchung','früheren Buchungen')))
   if(single&&!r.booked)panel.append(node('small','Deine Kategorie bleibt erhalten, wenn sich die endgültige Buchung eindeutig zuordnen lässt.'))
-  panel.append(button('Kategorie wählen …',pickCategory))
+  const actions=node('div','','actions')
+  panel.append(actions)
   function assign(category){
     refresh({endpoint:'category',body:{key:r.key,year:Number(r.booking_date.slice(0,4)),category,previous:r.category}})
   }
-  if(single&&!r.category.length&&suggested?.length)
-    panel.append(button('„'+path(suggested)+'“ übernehmen',()=>assign(suggested)))
-  if(single&&r.manual)panel.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
-  if(single&&r.can_rule)panel.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
+  if(!many)actions.append(button('Kategorie wählen …',pickCategory,true))
+  if(single&&!r.category.length&&!r.pair&&r.suggestion?.length)
+    actions.append(button('„'+path(r.suggestion)+'“ übernehmen',()=>assign(r.suggestion)))
+  const read=rows.some(x=>!x.read)
+  actions.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
+  if(single&&r.filter_conflict)actions.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
+  if(single&&r.filter_id)actions.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
+  if(single&&r.manual)actions.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
+  if(single&&r.can_rule)actions.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
   panel.scrollTop=0
 }
 function sources(panel){

@@ -187,10 +187,13 @@ button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 #keys{height:30px;font-size:.92rem}
 #search:focus-visible{outline:none}
 .search:focus-within{outline:2px solid var(--green);outline-offset:1px}
-#inspector{flex-shrink:0;background:var(--surface);border-top:1px solid var(--divider);min-height:min(16.5rem,26%);max-height:38%;overflow:auto;scrollbar-width:thin;padding:.85rem 1.1rem}
+#inspector{flex-shrink:0;background:var(--surface);border-top:1px solid var(--divider);min-height:min(16.5rem,26%);max-height:38%;overflow:auto;scrollbar-width:thin;scroll-padding-bottom:4rem;padding:.85rem 1.1rem 0}
 #inspector strong{margin-right:auto}
 #inspector select,#inspector>button{margin:.55rem .4rem 0 0}
 #inspector p{overflow-wrap:anywhere}
+/* The actions stay in view while long details scroll behind them. */
+#inspector .actions{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:.4rem;padding:.55rem 0 .7rem;background:var(--surface)}
+#inspector>:last-child:not(.actions){margin-bottom:.85rem}
 dialog{--top:8dvh;margin-top:var(--top);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:.85rem;width:min(92vw,40rem);max-height:calc(100dvh - 2*var(--top));padding:0;box-shadow:0 18px 70px #0003;scrollbar-width:thin}
 dialog::backdrop{background:#16243352}
 dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bottom:1px solid var(--line);z-index:2}
@@ -258,7 +261,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  .toolbar .line{gap:.3rem}
  #year{padding-inline:.3rem}
  #list,section>#portfolio{flex:1 0 228px;min-height:228px;contain:size}
- #inspector{min-height:0;max-height:48dvh;padding:.55rem .75rem .75rem}
+ #inspector{min-height:0;max-height:48dvh;padding:.55rem .75rem 0}
 }
 @media(max-width:875px){
  #list.standard{--row-height:65px}
