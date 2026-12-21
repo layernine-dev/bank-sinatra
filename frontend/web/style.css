@@ -76,6 +76,8 @@ main{display:grid;grid-template-columns:var(--rail) minmax(0,1fr);flex:1;min-hei
 aside{--rail-background:light-dark(#edf0f4,#24272c);overflow:auto;border-right:1px solid var(--divider);padding:.6rem;scrollbar-width:thin;background:var(--rail-background)}
 section{min-width:0;min-height:0;display:flex;flex-direction:column;background:var(--surface);container:pane/inline-size}
 nav button:not(.bs-btn){width:100%;border:0;background:none;text-align:left;justify-content:space-between;font-size:1rem;padding:.38rem .55rem}
+/* The scrolling rail would cut off an outer ring. */
+nav button:focus-visible{outline-offset:-2px}
 nav button.active:not(.bs-btn){background:light-dark(#d1e3fa,#324d6d);color:var(--ink);font-weight:620}
 nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650;color:var(--muted)}
 #tree{padding:.3rem 0;border-top:1px solid var(--divider);margin-top:.7rem}
@@ -88,7 +90,9 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
  aside:has(#tree[open]) #accounts{max-height:53%}
  .tools,#tree{flex:none}
  #tree[open]{flex:1 1 0}
- #tree>summary{position:sticky;top:0;background:var(--rail-background);z-index:1}
+ /* The heading brings its own spacing, so nothing scrolls past above or beside it. */
+ #tree{padding-top:0}
+ #tree>summary{position:sticky;top:0;margin-inline:0;padding:.85rem .7rem .55rem;background:var(--rail-background);z-index:1}
  /* Keep a focused control clear of the sticky heading, also when aside itself scrolls. */
  aside,#tree[open]{scroll-padding-top:2.5rem}
 }
@@ -143,6 +147,7 @@ section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 #list{overflow:auto;overflow-anchor:none;min-height:0;flex:1;border-block:1px solid var(--line);--row-height:44px;--day-height:27px;scroll-padding-top:29px}
 :root[data-density=regular] #list{--row-height:56px}
 #list:focus-visible{outline-offset:-2px}
+#list:focus-visible #head{box-shadow:inset 2px 2px var(--green)}
 #list:has(+#empty:not([hidden])){flex:none;min-height:0;contain:none}
 #empty,#failed{flex:1;display:grid;place-content:center;justify-items:center;gap:.4rem;padding:1.5rem;text-align:center;color:var(--muted)}
 #empty strong,#failed strong{color:var(--ink);font-size:1.1rem}
@@ -202,8 +207,8 @@ button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 dialog{--top:8dvh;margin-top:var(--top);scroll-padding-block:4.5rem;background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:.85rem;width:min(92vw,40rem);max-height:calc(100dvh - 2*var(--top));padding:0;box-shadow:0 18px 70px #0003;scrollbar-width:thin}
 dialog::backdrop{background:#16243352}
 dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bottom:1px solid var(--line);z-index:2}
-/* Opening a dialog focuses its title for screen readers. It is not a control. */
-#heading:focus-visible{outline:none}
+/* A new dialog focuses its title and a started refresh its status for screen readers. Neither is a control. */
+:is(#heading,.readBanner>div):focus-visible{outline:none}
 #content{padding:1rem}
 #content form{display:grid;gap:.7rem}
 #content details{border-top:1px solid var(--line)}
@@ -303,6 +308,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 }
 @media(width>790px) and (max-height:780px){
  #accounts,#tree[open]{flex:none;overflow:visible}
+ #tree>summary{top:-.6rem}
  aside:has(#tree[open]) #accounts{max-height:none}
 }
 @media(width>790px) and (max-height:700px){
