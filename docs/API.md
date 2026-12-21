@@ -285,7 +285,7 @@ or stale rule returns 409. Reload before retrying.
 ## POST /api/v1/categories
 
 Send category as a nonempty array of up to 32 trimmed names of up to 200
-characters each. Repeating the same path is safe. Category writes and filter
+characters each. Text that UTF-8 cannot encode returns 400. Repeating the same path is safe. Category writes and filter
 saves return {} by default. With delta=true they can return version, scope,
 previous_revision, revision, full replacement rows for changed keys (including
 affected suggestions), categories and filters. Apply the whole delta only to

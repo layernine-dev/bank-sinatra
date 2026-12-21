@@ -234,8 +234,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
 
 
 def valid(category):
+    # A lone surrogate is valid JSON, but no later response could encode it.
     return isinstance(category, list) and 0 < len(category) <= 32 and all(
-        isinstance(c, str) and c.strip() == c and 0 < len(c) <= 200 for c in category)
+        isinstance(c, str) and c.strip() == c and 0 < len(c) <= 200
+        and not any('\ud800' <= char <= '\udfff' for char in c) for c in category)
 
 
 class Conflict(Exception):
