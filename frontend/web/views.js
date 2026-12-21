@@ -457,7 +457,9 @@ window.bankViews=(()=>{
       branch.group.rows.push(r)
     }
     for(const g of items)g.amount=decimalSum(g.rows)
-    items.sort((a,b)=>a.currency.localeCompare(b.currency)||Math.abs(b.amount)-Math.abs(a.amount))
+    // Euro first, like the chart. An empty name sorts before all others.
+    const rank=g=>g.currency==='EUR'?'':g.currency
+    items.sort((a,b)=>rank(a).localeCompare(rank(b))||Math.abs(b.amount)-Math.abs(a.amount))
     const several=items.some(g=>g.currency!==items[0].currency)
     for(const sign of [-1,1]){
       const title=sign<0?'Ausgaben':'Einnahmen'
