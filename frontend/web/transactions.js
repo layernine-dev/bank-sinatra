@@ -698,6 +698,6 @@ async function copyRows(rows){
         if(!document.execCommand('copy'))throw Error('Copy unavailable')
       }finally{field.remove();previous?.focus({preventScroll:true})}
     }
-    el('info').textContent=counted(rows.length,'Buchung','Buchungen')+' kopiert'
-  }catch{el('info').textContent='Kopieren fehlgeschlagen. Bitte prüfe die Zwischenablage-Berechtigung.'}
+    announce(counted(rows.length,'Buchung','Buchungen')+' kopiert')
+  }catch{announce('Kopieren fehlgeschlagen. Bitte prüfe die Zwischenablage-Berechtigung.',el('info'),true)}
 }

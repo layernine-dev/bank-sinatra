@@ -378,7 +378,7 @@ window.bankViews=(()=>{
     const query=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
     const all=depot.positions||[]
     const positions=all.filter(r=>query.every(q=>[r.name,r.isin].join(' ').toLowerCase().includes(q)))
-    el('info').textContent=positions.length+' von '+all.length+(all.length===1?' Position':' Positionen')
+    announce(whole(positions.length)+' von '+counted(all.length,'Position','Positionen'))
     panel.append(node('h2',['Bestand',sourceLabel(depot.source),depot.as_of&&date(depot.as_of)].filter(Boolean).join(' · ')))
     if(!positions.length)panel.append(node('p',query.length?'Keine passenden Positionen.':'Keine Positionen übermittelt.'))
     for(const r of positions){
@@ -409,7 +409,7 @@ window.bankViews=(()=>{
   // display-only, so reattaching it also reuses exact totals and formatting.
   let breakdownRows,breakdownView
   function analysis(panel,rows){
-    el('info').textContent='Nur gebuchte Umsätze · ohne Umbuchungen und Summen aus Kartenabrechnungen'
+    announce('Nur gebuchte Umsätze · ohne Umbuchungen und Summen aus Kartenabrechnungen')
     if(rows===breakdownRows){
       if(panel.firstChild!==breakdownView)panel.replaceChildren(breakdownView)
       return

@@ -23,8 +23,18 @@ function keepFocus(root,build,fallback){
   target?.focus({preventScroll:true})
 }
 // A live region announces every write, even one with the same text.
-function announce(text,region=el('info')){
+function announce(text,region=el('info'),failed=false){
   if(region.textContent!==text)region.textContent=text
+  region.classList.toggle('failed',failed)
+}
+// Without any data the page has nothing to operate. Its status line is inert as well.
+function showFailure(text){
+  const box=el('failed'),focused=box.contains(document.activeElement)
+  box.hidden=!text
+  document.querySelector('main').hidden=!!text
+  for(const part of document.querySelectorAll('.modes,.search'))part.inert=!!text
+  if(text)announce(text,box.firstChild)
+  else if(focused)el('list').focus({preventScroll:true})
 }
 const currencies=new Map()
 const decimalFormat=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:20})
@@ -353,6 +363,7 @@ async function loadSnapshot(signal,force){
   yearOptions()
   sidebar()
   document.querySelector('main').inert=false
+  if(initial)showFailure('')
   render(initial)
   return true
 }
@@ -426,7 +437,7 @@ async function synchronize(change,requested,background){
   reading=change?.endpoint==='read'
   let saved=false,created=false
   // Read marks follow every selection and scroll. Only report their errors.
-  if(change&&!reading)info.textContent='Änderung wird gespeichert …'
+  if(change&&!reading)announce('Änderung wird gespeichert …')
   try{
     if(change){
       const read=change.endpoint==='read'
@@ -472,14 +483,15 @@ async function synchronize(change,requested,background){
       info.dataset.offline='true'
       if(document.body.hidden)document.documentElement.dataset.offline='true'
     }
-    info.textContent=saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
+    announce(saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
       error.status===413?'Die Auswahl ist zu groß. Bitte wähle weniger Buchungen aus.':
       created&&error.status?'Kategorie angelegt, aber die Buchungen konnten nicht zugeordnet werden. Bitte prüfe die Auswahl.':
       created?'Kategorie angelegt. Bitte prüfe, ob die Buchungen zugeordnet wurden.':
       error.status===409?'Die Daten wurden inzwischen aktualisiert. Bitte prüfe die Auswahl.':
       change&&error.status?'Die Änderung konnte nicht gespeichert werden. Bitte prüfe die Auswahl.':
       change?'Ob die Änderung gespeichert wurde, ist unklar. Bitte prüfe die Auswahl.':
-      'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.'
+      'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.',info,!saved)
+    if(!data)showFailure('Daten derzeit nicht erreichbar. Bitte prüfe die Verbindung zum Server.')
     return false
   }finally{
     clearTimeout(timer)
@@ -953,6 +965,11 @@ function reports(){
   }
 }
 
+// Loads the ledger of this server again. It never starts a bank refresh.
+el('retry').onclick=()=>{
+  announce('Daten werden geladen …',el('failed').firstChild)
+  refresh()
+}
 el('columns').onclick=()=>{
   const panel=popup('Spalten')
   const persist=(k,control)=>{

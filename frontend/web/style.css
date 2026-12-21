@@ -64,6 +64,7 @@ header strong{letter-spacing:-.45px;font-size:1.11rem;white-space:nowrap}
 .modes .bs-btn{height:26px;font-size:.92rem;font-weight:550;background:none;border:0;padding:0 1rem;border-radius:6px}
 .modes .active{background:var(--raised);box-shadow:0 1px 3px #0002}
 .modes button:hover{color:var(--green)}
+header [inert]{opacity:.5}
 header svg{fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;width:18px;height:18px;flex:none}
 .search{width:clamp(12rem,23vw,26rem);margin-left:auto;background:var(--surface);border:1px solid var(--control);height:30px;font-size:.95rem;color:var(--muted);box-shadow:none}
 #search{min-width:0;flex:1;background:none;color:var(--ink);border:0}
@@ -139,9 +140,9 @@ section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 :root[data-density=regular] #list{--row-height:56px}
 #list:focus-visible{outline-offset:-2px}
 #list:has(+#empty:not([hidden])){flex:none;min-height:0;contain:none}
-#empty{flex:1;display:grid;place-content:center;justify-items:center;gap:.4rem;padding:1.5rem;text-align:center;color:var(--muted)}
-#empty strong{color:var(--ink);font-size:1.1rem}
-#empty button{margin-top:.5rem;color:var(--ink)}
+#empty,#failed{flex:1;display:grid;place-content:center;justify-items:center;gap:.4rem;padding:1.5rem;text-align:center;color:var(--muted)}
+#empty strong,#failed strong{color:var(--ink);font-size:1.1rem}
+#empty button,#failed button{margin-top:.5rem;color:var(--ink)}
 #list table,#list thead,#list tbody,#list .gap{display:block}
 #list table{min-width:var(--minimum);font-size:1rem;text-align:left;white-space:nowrap;border-spacing:0}
 #head{position:sticky;top:0;background:var(--page);z-index:1}
@@ -182,7 +183,7 @@ button.ribbon{border:0;min-height:24px;max-width:100%;overflow:hidden;text-overf
 button.ribbon:hover{background:color-mix(in srgb,var(--tone) 23%,var(--surface))}
 button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 .footer{padding:.32rem .9rem;background:var(--page)}
-#info[data-offline]{color:var(--debit);font-weight:600}
+#info.failed{color:var(--debit);font-weight:600}
 #keys{height:30px;font-size:.92rem}
 #search:focus-visible{outline:none}
 .search:focus-within{outline:2px solid var(--green);outline-offset:1px}
