@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Amazon Visa import via Openbank Pay in an Ardia session."""
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import fcntl
 import hashlib
@@ -107,7 +107,7 @@ def transactions():
             if(location.origin!=='https://kunden.openbankpay.com'||location.pathname!=='/amazon/transactions')
               return null
             const rows=Array.from(document.querySelectorAll('header'))
-              .filter(e=>/^[0-9]+[.]/.test(e.innerText))
+              .filter(e=>e.querySelector('[data-testid="transactions-table-row-amount"]'))
               .map(e=>{
                 // Only authorizations display a status below the amount.
                 const status=e.querySelector('[data-testid="transactions-table-row-amount-helper-styled"]')
@@ -148,13 +148,16 @@ def publish(data):
     items = []
     copies = Counter()
     for month, label_day, merchant, amount_text, pending in data['rows']:
-        if month == 'DIESER MONAT':
-            today = date.today()
-            y, m = today.year, today.month
+        if label_day in ('Heute', 'Gestern'):
+            day = (date.today() - timedelta(days=int(label_day == 'Gestern'))).isoformat()
         else:
-            label, year = month.split()
-            y, m = int(year), MONTHS.index(label) + 1
-        day = date(y, m, int(label_day.split('.')[0])).isoformat()
+            if month == 'DIESER MONAT':
+                today = date.today()
+                y, m = today.year, today.month
+            else:
+                label, year = month.split()
+                y, m = int(year), MONTHS.index(label) + 1
+            day = date(y, m, int(label_day.split('.')[0])).isoformat()
         value = bank.money(amount(amount_text))
         key = hashlib.sha256(json.dumps([day, merchant, value]).encode()).hexdigest()
         if pending:
