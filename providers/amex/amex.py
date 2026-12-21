@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -29,6 +30,9 @@ def window(data):
     months = 'jan feb mär apr mai jun jul aug sep okt nov dez'.split()
     copies = Counter()
     items = []
+    if data['previous']['rows'] and data['previous']['rows'] == data['current']['rows']:
+        # The portal can still show the current period after opening the previous one.
+        raise ValueError('Both Amex periods show the same rows')
     for label, status, merchant, price in data['previous']['rows'] + data['current']['rows']:
         if status not in ('', 'Gutschrift', 'Ausstehend'):
             raise ValueError('Unknown Amex transaction status')
@@ -49,6 +53,11 @@ def window(data):
     return dict(account=account, transactions=items)
 
 
+def content(pdf):
+    return subprocess.check_output(site.BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
+                                   cwd='/var/tmp', timeout=20)
+
+
 def publish(data):
     day = date.fromisoformat(data['day'])
     pdf = base64.b64decode(data['pdf'], validate=True)
@@ -57,7 +66,10 @@ def publish(data):
     snapshot = window(data)
     target = Path(f'{day} American Express.pdf')
     if target.exists() and target.read_bytes() != pdf:
-        raise ValueError('Conflicting Amex statement')
+        # Amex regenerates PDF metadata on each download, also for a file staged by the setup.
+        text = content(pdf)
+        if not text.strip() or text != content(target.read_bytes()):
+            raise ValueError('Conflicting Amex statement')
     bank.write(target, pdf, 0o600)
     store(snapshot)
 
@@ -102,7 +114,8 @@ def main():
             raise SystemExit('Amex login paused until a confirmed read succeeds')
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         documents = start is not None and (targets is None or site.AMEX in targets)
-        if start is not None or site.CARD_LOGIN:
+        # Without a completed setup the device is not registered and a login asks for approval.
+        if start is not None or (site.CARD_LOGIN and ready.exists()):
             if documents:
                 mode = '--statements'
             credentials = json.loads(site.CARDS.read_text())
@@ -110,11 +123,16 @@ def main():
             for key in ('openai_api_key', 'openai_model'):
                 if key in credentials:
                     payload[key] = credentials[key]
-        if start is None and site.CARD_LOGIN:
+        if start is None and payload:
             paused.touch(mode=0o600)
-        result = subprocess.run(site.BOT + [sys.executable, '-I',
-                                 str(Path(__file__).with_name('amex_reader.py')), mode],
-                                cwd='/var/tmp', input=json.dumps(payload), stdout=subprocess.PIPE, text=True)
+        with subprocess.Popen(site.BOT + [sys.executable, '-I',
+                               str(Path(__file__).with_name('amex_reader.py')), mode],
+                              cwd='/var/tmp', stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as reader:
+            # The reader has to close its tab before this process releases the lock.
+            signal.signal(signal.SIGTERM, lambda *_: reader.terminate())
+            output, _ = reader.communicate(json.dumps(payload))
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        result = subprocess.CompletedProcess(reader.args, reader.returncode, output)
         if result.returncode == 75:
             if start is None:
                 raise SystemExit('Amex session unavailable')
