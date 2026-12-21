@@ -1071,7 +1071,7 @@ function refreshRows(result){
     const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
     const age=(Date.now()-Date.parse(a.direct.at))/3600000
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
-    const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due?'Freigabe fällig':''
+    const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due||p?.paused?'Freigabe fällig':''
     const doc=p?.statement
     const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received&&!doc.not_expected?1:0
     return {a,p,issue,doc,rank}
@@ -1205,18 +1205,24 @@ el('bankRefresh').onclick=()=>{
   function showChallenge(batch){
     if(batch?.challenge===challengeId)return
     challengeId=batch?.challenge
+    if(challenge.contains(document.activeElement))status.focus({preventScroll:true})
     challenge.replaceChildren()
     if(!challengeId)return
     const code=node('input')
     code.type='password';code.inputMode='numeric';code.autocomplete='one-time-code'
     code.maxLength=6;code.placeholder='SMS-Code';code.setAttribute('aria-label','SMS-Code')
     const send=button('Code bestätigen',async()=>{
-      if(!/^\d{6}$/.test(code.value)){code.focus();return}
+      const complete=/^\d{6}$/.test(code.value)
+      message.textContent=complete?'':'Der SMS-Code hat sechs Ziffern.'
+      if(!complete)return code.focus()
       send.disabled=true
       try{
         await post({action:'answer',challenge:batch.challenge,code:code.value})
         code.value=''
-        if(live()&&challengeId===batch.challenge)challenge.textContent='Code übermittelt'
+        if(live()&&challengeId===batch.challenge){
+          status.focus({preventScroll:true})
+          challenge.textContent='Code übermittelt'
+        }
       }catch{send.disabled=false;message.textContent='Code konnte nicht übermittelt werden.'}
     },true)
     code.onkeydown=e=>{if(e.key==='Enter'&&!send.disabled)send.click()}
