@@ -342,7 +342,7 @@ function acceptDelta(snapshot){
     JSON.stringify(snapshot.filters)!==JSON.stringify(data.filters)
   if(!changedTree)snapshot.categories=data.categories
   data=snapshot
-  if(changedRows)indexTransactions()
+  if(changedRows)indexRows()
   if(changedTree){
     advanced.update(data,year)
     bankCategories.render(el('categories'))

@@ -88,6 +88,7 @@ function searchText(r){
 const closingBalances=new Map()
 function indexTransactions(){
   searchable=new WeakMap()
+  indexRows()
   closingBalances.clear()
   for(const r of data.rows){
     if(r.day_balance==null||!r.booked||informational(r))continue
@@ -97,6 +98,10 @@ function indexTransactions(){
     days.get(r.booking_date).set(r.currency,{amount:r.day_balance,currency:r.currency})
   }
   indexProfileBalances()
+}
+// A category write replaces rows but keeps every amount and account name.
+// Balances and the search text of all other rows remain valid.
+function indexRows(){
   orders.clear()
   searchResults.clear()
   byKey.clear()
