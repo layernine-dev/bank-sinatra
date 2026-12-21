@@ -510,7 +510,7 @@ function mount(i){
       }else if(!r.booked&&!columns.includes('status'))td.append(node('small','Vorgemerkt','reserved'))
       if(r.source_conflict){
         const flag=node('span','!','conflict')
-        flag.title='Abweichende Angaben aus verschiedenen Quellen'
+        flag.title='Die Quellen stimmen bei dieser Buchung nicht überein'
         flag.setAttribute('role','img')
         flag.setAttribute('aria-label',flag.title)
         td.prepend(flag)

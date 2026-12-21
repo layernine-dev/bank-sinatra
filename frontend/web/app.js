@@ -793,7 +793,7 @@ function describeSelection(panel){
   if(single){
     panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',value(r,'purpose')))
-    if(r.source_conflict)panel.append(node('p','Die Quellen enthalten unterschiedliche Angaben. Bitte prüfe die Buchung vor dem Kategorisieren.'))
+    if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
     if(r.pair&&!summary){
       const other=byKey.get(r.pair_key)
       const title=(r.category[0]==='Umbuchungen'||r.paypal_status==='matched'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
