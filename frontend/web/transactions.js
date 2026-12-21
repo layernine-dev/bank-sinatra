@@ -73,12 +73,13 @@ function searchDay(d){
 function searchText(r){
   const cached=searchable.get(r)
   if(cached!==undefined)return cached
-  const amount=String(r.amount)
+  // Find the raw decimal as well as the displayed form, with or without grouping.
+  const amount=String(r.amount),formattedAmount=euros(r.amount,r.currency)
   const purpose=value(r,'purpose'),booking=value(r,'booking_text')
   const sameDate=r.value_date===r.booking_date
   const text=[r.account,accountsByKey.get(r.account_key)?.display_name,r.name,r.purpose,purpose===r.purpose?'':purpose,r.booking_text,booking===r.booking_text?'':booking,
     r.booking_date,searchDay(r.booking_date),sameDate?'':r.value_date,sameDate?'':searchDay(r.value_date),
-    amount,amount.replace('.',','),r.currency,path(r.category),
+    amount,amount.replace('.',','),formattedAmount,formattedAmount.replaceAll('.',''),r.currency,path(r.category),
     r.counterparty_account,r.counterparty_bank,r.comment,r.end_to_end_reference,r.mandate_reference,
     r.creditor_id,r.return_reason,r.source,r.sources,r.enriched_by,value(r,'source'),value(r,'status'),value(r,'assignment')].join(' ').toLowerCase()
   searchable.set(r,text)
