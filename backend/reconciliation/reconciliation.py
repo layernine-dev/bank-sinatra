@@ -282,6 +282,7 @@ def source_windows(config, attempt):
     """Read only the writer's local data files. Never import collector settings or run commands."""
     import historical_evidence
     windows = defaultdict(list)
+    snapshots = defaultdict(list)
 
     def load(path):
         return json.loads(read(path, {}, 'window'), parse_float=Decimal)
@@ -328,7 +329,9 @@ def source_windows(config, attempt):
 
     def ais(path, bic, issuer):
         data = load(path)
-        number = data['account']['account_id']['iban']
+        number = (data['account'].get('account_id') or {}).get('iban')
+        if not number:
+            return  # The writer cannot bind it either.
         rows = []
         counts = Counter(t.get('entry_reference') for t in data['transactions'])
         for t in data['transactions']:
@@ -347,7 +350,7 @@ def source_windows(config, attempt):
         closing = [b['balance_amount'] for b in data['balances']['balances'] if b['balance_type'] == 'CLBD']
         available = [b['balance_amount'] for b in data['balances']['balances']
                      if b.get('name') == 'Balance of type "AVAILABLE"' and b['balance_amount']['currency'] == 'EUR']
-        windows[number].append(dict(available=balances(dict(balances=available)), bic=bic, at=data['fetched_at'], method='PSD2', rolling=True, issuer=issuer,
+        snapshots[number, bic].append(dict(available=balances(dict(balances=available)), bic=bic, at=data['fetched_at'], method='PSD2', rolling=89, issuer=issuer,
                                     balances=balances(dict(balances=closing)), rows=rows))
 
     store = Path(config['store'])
@@ -363,6 +366,10 @@ def source_windows(config, attempt):
     for issuer, bic in [('DKB', 'BYLADEM1001'), ('FYRST', 'PBNKDEFF'), ('Trade Republic', 'TRBKDEBB')]:
         for path in Path(config['ais']).glob(issuer + '-*.json'):
             attempt('Bankabruf (PSD2)', lambda: ais(path, bic, issuer))
+    # A renewed consent leaves the previous snapshot behind. Like the writer, use the newest one.
+    for (number, _), found in snapshots.items():
+        latest = max(datetime.fromisoformat(w['at']) for w in found)
+        windows[number].extend(w for w in found if datetime.fromisoformat(w['at']) == latest)
     return windows
 
 
