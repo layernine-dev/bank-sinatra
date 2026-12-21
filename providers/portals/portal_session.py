@@ -170,7 +170,11 @@ REPLY = site.STORE / 'challenge.reply'
 def prompt(message):
     import grp
     import secrets
-    bank.write(PROMPT, json.dumps(dict(provider=provider, message=message, nonce=secrets.token_hex(16),
-                                       expires=time.time()+180)).encode(), 0o640)
-    if site.GROUP:
-        os.chown(PROMPT, -1, grp.getgrnam(site.GROUP).gr_gid)
+    import tempfile
+    # The callback service may read the prompt as soon as it appears.
+    with tempfile.NamedTemporaryFile('w', dir=PROMPT.parent, delete=False) as f:
+        json.dump(dict(provider=provider, message=message, nonce=secrets.token_hex(16), expires=time.time()+180), f)
+        if site.GROUP:
+            os.fchown(f.fileno(), -1, grp.getgrnam(site.GROUP).gr_gid)
+        os.fchmod(f.fileno(), 0o640)
+    os.replace(f.name, PROMPT)
