@@ -18,9 +18,13 @@ stay outside the viewer.
 
 Checks use the scheduled refresh limits where available and compare each
 account with its own source. Booking counts include repeated amounts on the
-same day and separate pending entries. A direct window covers the requested
-range where known or the observed booking span. Older imports remain in the
-ledger. Uncertain identities stay available in `coverage` for diagnosis.
+same day and separate pending entries. Pending entries are compared only if the
+source reports them. A direct window covers the requested range where known or
+the observed booking span. An empty FinTS window is reported if bookings exist
+since its configured start. Of several PSD2 snapshots for one account only the
+newest counts. If an import is newer than the last direct read, its balance,
+pending entries and bookings from the day of that read onwards are not compared.
+Older imports remain in the ledger. Uncertain identities stay available in `coverage` for diagnosis.
 They do not authorize a merge, transfer of decisions or change to a booking.
 
 Inspect `checks` for currency and balance differences, missing transactions,
