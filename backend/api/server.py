@@ -55,7 +55,12 @@ if 'BANK_TOKEN_FILE' in os.environ:
 else:
     node = json.loads(subprocess.check_output(['tailscale', 'status', '--json']))['Self']
     address = next(ip for ip in node['TailscaleIPs'] if ':' not in ip)
-    hosts = {f'{name}:{port}' for name in (address, node['HostName'], node['DNSName'].rstrip('.'))}
+    # Browsers send lowercase names. The MagicDNS name can differ from the system name.
+    names = {address, node['HostName'], node['HostName'].lower(), node['DNSName'].rstrip('.'),
+             node['DNSName'].partition('.')[0]}
+    hosts = {f'{name}:{port}' for name in names if name}
+if port == 80:
+    hosts.update([name.rsplit(':', 1)[0] for name in hosts])
 
 
 def decisions():
@@ -741,10 +746,11 @@ class Tailscale(HTTPConnection):
 
 
 def whois(peer):
+    source = f'{peer[0]}:{peer[1]}'
     try:
         client = Tailscale('local-tailscaled.sock', timeout=5)
         try:
-            client.request('GET', '/localapi/v0/whois?' + urlencode({'addr': f'{peer[0]}:{peer[1]}'}))
+            client.request('GET', '/localapi/v0/whois?' + urlencode({'addr': source}))
             response = client.getresponse()
             if response.status != 200:
                 raise ValueError
@@ -752,7 +758,7 @@ def whois(peer):
         finally:
             client.close()
     except FileNotFoundError:
-        return json.loads(subprocess.check_output(['tailscale', 'whois', '--json', peer[0]], timeout=5))
+        return json.loads(subprocess.check_output(['tailscale', 'whois', '--json', source], timeout=5))
 
 
 def static_file(path, stamp):
