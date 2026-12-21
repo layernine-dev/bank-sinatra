@@ -21,6 +21,7 @@ MIN_PDFS = site.STATEMENT_MIN_PDFS
 AMEX_READY = STATE.with_name('amex-ready')
 READ_TIMEOUT = 480
 SIGN_OUT_TIMEOUT = 60
+PAUSE_SETTLED = 15 * 60
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND
 
@@ -34,13 +35,46 @@ def save(state):
     os.replace(f.name, STATE)
 
 
+def pause_marker(bank):
+    command = [Path(part).name for part in COMMANDS[bank]]
+    if bank in site.FINTS_READERS:
+        import fints_sync
+        return fints_sync.CARD_PAUSE if '--miles' in command else fints_sync.ACCOUNT_PAUSE
+    if bank == 'Amex':
+        return STATE.with_name('amex-paused')
+    if 'amazon.py' in command:
+        return STATE.with_name('amazon-paused')
+    if 'portals.py' in command and command[-1] in ('sutor', 'schwaebisch'):
+        return STATE.with_name(command[-1] + '-unconfirmed')
+
+
+def paused_readers(minimum_age=0):
+    """Readers whose scheduled runs wait for an owner start."""
+    result = set()
+    for bank in COMMANDS:
+        try:
+            marker = pause_marker(bank)
+            if (marker and time.time() - marker.stat().st_mtime >= minimum_age
+                    # The portals count unconfirmed logins and retry the first one on schedule.
+                    and (not marker.name.endswith('-unconfirmed') or int(marker.read_text()) >= 2)):
+                result.add(bank)
+        except FileNotFoundError:
+            pass
+        except (ImportError, OSError, ValueError, KeyError) as error:
+            print(f'Pause state unavailable for {bank} ({type(error).__name__})', file=sys.stderr)
+    return result
+
+
 def remind(state, prepare=False, *, preview=False):
     month = date.today().strftime('%Y-%m')
     recurring = site.WEEKLY_READS and not prepare
-    due = site.WEEKLY_READS() if recurring else set()
+    due = set(site.WEEKLY_READS()) if recurring else set()
+    # The viewer offers a paused reader without a reminder of its own. A running read may set its marker briefly.
+    paused = paused_readers(PAUSE_SETTLED) if preview or prepare or due or not site.BATCH_VIEWER else set()
+    due |= paused
     if not state or state['status'] == 'done':
         previous = state if state.get('month') == month else {}
-        if previous and not prepare and not recurring:
+        if previous and not (prepare or recurring or paused or (preview and site.STATEMENT_PLAN)):
             return
         if prepare and (REQUEST.exists() or state.get('active') or state.get('pending') or state.get('delivery')):
             print('Preparation skipped: outstanding statement work', file=sys.stderr)
@@ -49,11 +83,11 @@ def remind(state, prepare=False, *, preview=False):
         outcomes = previous.get('outcomes', {})
         # A skipped Amex read becomes eligible only after explicit setup and preparation.
         resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
-        pending = [bank for bank in COMMANDS if bank not in counts or (bank == 'Amex' and resume_amex)]
+        pending = [bank for bank in COMMANDS if bank not in counts or bank in paused or (bank == 'Amex' and resume_amex)]
         if site.STATEMENT_PLAN:
             if preview or prepare:
                 due.update(site.WEEKLY)
-            if due:
+            if due or preview or prepare:
                 due.update(item['reader'] for item in site.STATEMENT_PLAN().values() if not item['received'] and not item.get('not_expected'))
             pending = [bank for bank in COMMANDS if bank in due]
         elif recurring:
@@ -100,8 +134,8 @@ def remind(state, prepare=False, *, preview=False):
     elif preview:
         # A newly paused automatic reader must remain reachable during a portal retry.
         # Only the preview may extend scope, and submit recomputes the same version.
-        extra = [bank for bank in COMMANDS if bank in site.FINTS_READERS and bank in due
-                 and bank not in site.WEEKLY and bank not in state['pending']]
+        extra = [bank for bank in COMMANDS if bank not in state['pending'] and (bank in paused or (
+                 bank in site.FINTS_READERS and bank in due and bank not in site.WEEKLY))]
         if extra:
             return dict(state, pending=extra + state['pending'])
         return state
@@ -213,8 +247,11 @@ def collect(state):
         nonce = json.loads(f.read(256))
     if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
         return
-    # Private callbacks can fail. Evaluate the plan before the state claims a running batch.
+    # Private callbacks can fail. Evaluate them before the state claims a running batch.
     plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
+    # These readers run even if no statement is missing.
+    balances = {*site.WEEKLY, *(site.WEEKLY_READS() if site.WEEKLY_READS else ()), *paused_readers(),
+                *(bank for bank, result in state.get('outcomes', {}).items() if result == 'failed')}
     state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
                  started_at=int(time.time()), failures={})
     for bank in state['pending']:
@@ -251,8 +288,7 @@ def collect(state):
                 # A successful mailbox check may have no statement yet. The next batch
                 # rechecks the actual archive, independently of this run's PDF count.
                 minimum = 0
-            if (not site.STATEMENT_PLAN or missing or reader or bank in site.WEEKLY
-                    or bank in (site.WEEKLY_READS() if site.WEEKLY_READS else ())):
+            if not site.STATEMENT_PLAN or missing or reader or bank in balances:
                 read(COMMANDS[bank], env)
             files = [] if reader else [p for p, info in staged().items() if before.get(p) != info]
             if len(files) < minimum:
@@ -273,8 +309,7 @@ def collect(state):
                 outcomes[bank] = 'paused'
                 save(state)
                 print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
-            elif (site.STATEMENT_PLAN and bank not in site.WEEKLY
-                    and bank not in (site.WEEKLY_READS() if site.WEEKLY_READS else ())):
+            elif site.STATEMENT_PLAN and bank not in balances:
                 # Keep an unavailable document eligible without blocking the next balance batch.
                 state['pending'].remove(bank)
                 state['counts'][bank] = 0
