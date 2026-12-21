@@ -19,6 +19,8 @@ REQUEST = site.STORE / 'statements.request'
 COMMANDS = site.COMMANDS.copy()
 MIN_PDFS = site.STATEMENT_MIN_PDFS
 AMEX_READY = STATE.with_name('amex-ready')
+READ_TIMEOUT = 480
+SIGN_OUT_TIMEOUT = 60
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND
 
@@ -187,6 +189,22 @@ def delivery_key(path):
     return hashlib.sha256(os.fsencode(path.name)).hexdigest()
 
 
+def read(command, env):
+    """Give a reader time to sign out. The caller holds the batch lock until the reader has ended."""
+    with subprocess.Popen(command, cwd=PRIVATE, env=env) as reader:
+        try:
+            status = reader.wait(READ_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            reader.terminate()
+            try:
+                reader.wait(SIGN_OUT_TIMEOUT)
+            except subprocess.TimeoutExpired:
+                reader.kill()
+            raise
+    if status:
+        raise subprocess.CalledProcessError(status, command)
+
+
 def collect(state):
     with os.fdopen(os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
         REQUEST.unlink()
@@ -235,7 +253,7 @@ def collect(state):
                 minimum = 0
             if (not site.STATEMENT_PLAN or missing or reader or bank in site.WEEKLY
                     or bank in (site.WEEKLY_READS() if site.WEEKLY_READS else ())):
-                subprocess.run(COMMANDS[bank], cwd=PRIVATE, check=True, timeout=480, env=env)
+                read(COMMANDS[bank], env)
             files = [] if reader else [p for p, info in staged().items() if before.get(p) != info]
             if len(files) < minimum:
                 outcomes[bank] = 'missing'
