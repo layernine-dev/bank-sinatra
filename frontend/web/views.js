@@ -33,7 +33,9 @@ window.bankViews=(()=>{
       if(!Object.keys(graph).length)delete prefs.graphs[a.account_key]
     }else prefs[key]=value
   }
-  const visible=a=>(override(a).chart??prefs.chart)!==false
+  // Without a choice, a phone keeps its space for the list. A portfolio's history
+  // view has no list, so its chart starts open everywhere.
+  const visible=(a,depot)=>override(a).chart??prefs.chart??(!!depot||!mobileRail.matches)
   const chartType=a=>override(a).type||prefs.type||'auto'
   const stamp=p=>date(p.date+'T12:00:00')
   const byDay=(a,b)=>a.date<b.date?-1:a.date>b.date?1:0
@@ -296,7 +298,7 @@ window.bankViews=(()=>{
   let graphState
   function showGraph(a,depot){
     const panel=el('chart')
-    const open=visible(a)
+    const open=visible(a,depot)
     const source=depot||(open?cashSource(a||data):null)
     const type=chartType(a)
     if(graphState?.source===source&&graphState.account===a&&graphState.open===open&&
@@ -562,10 +564,10 @@ window.bankViews=(()=>{
       save()
       if(data)render(false)
     }))
-    function check(group,label,key,apply){
+    function check(group,label,key,apply,on=prefs[key]!==false){
       const field=node('input')
       field.type='checkbox'
-      field.checked=prefs[key]!==false
+      field.checked=on
       field.onchange=()=>{
         prefs[key]=field.checked
         save()
@@ -594,7 +596,7 @@ window.bankViews=(()=>{
     check(display,'Tagesüberschriften bei Sortierung nach Datum','days',()=>render(false))
     if(data)display.append(button('Spalten auswählen und anordnen',()=>el('columns').click()))
     const graphs=section(panel,'Diagramme')
-    check(graphs,'Diagramme standardmäßig anzeigen','chart',overview)
+    check(graphs,'Diagramme standardmäßig anzeigen','chart',overview,visible())
     function change(a,key,value){
       configure(a,key,value)
       save()
@@ -674,7 +676,7 @@ window.bankViews=(()=>{
       node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto.'),
       node('p','Zum Blättern ziehst du das Diagramm mit der Maus oder wischst seitwärts. Du kannst auch Mausrad, Trackpad oder die Pfeile im Diagramm nutzen. Bewege den Mauszeiger über einen Wert oder tippe ihn an, um Details zu sehen.'),
       node('p','Mit Tab gelangst du ins Diagramm. ← und ↑ wechseln zum vorigen Tag, → und ↓ zum nächsten. Bild ↑ blättert zurück, Bild ↓ vor. Pos1 und Ende springen zum ersten und letzten Wert.'),
-      node('p','Mit „Diagramm“ blendest du es für das gewählte Konto ein oder aus. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung.'))
+      node('p','Mit „Diagramm“ blendest du es für das gewählte Konto ein oder aus. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung. Auf dem Smartphone ist das Diagramm über der Liste anfangs zugeklappt.'))
     const depots=section(panel,'Depots')
     depots.append(node('p','Bei Depots gibt es zusätzlich die Ansicht „Verlauf“ mit Bestand und erfassten Werten. Die Suche filtert dort nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
       node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'))

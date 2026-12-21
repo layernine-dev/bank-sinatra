@@ -141,7 +141,9 @@ function loadPrefs(){
   let saved
   try{saved=JSON.parse(localStorage.getItem('bank-sinatra.view'))}catch{}
   for(const key of Object.keys(prefs))delete prefs[key]
-  Object.assign(prefs,{density:'compact',chart:true},saved)
+  // Every save used to include chart:true, so only a hidden chart was a choice.
+  if(saved?.chart===true&&!saved.version)delete saved.chart
+  Object.assign(prefs,{density:'compact'},saved,{version:2})
   document.documentElement.dataset.density=prefs.density
 }
 loadPrefs()

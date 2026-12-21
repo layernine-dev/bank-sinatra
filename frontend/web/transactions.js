@@ -20,7 +20,11 @@ function fitTree(){
   }else tree.open=desktopTreeOpen
 }
 fitTree()
-mobileRail.addEventListener('change',fitTree)
+mobileRail.addEventListener('change',()=>{
+  fitTree()
+  // The width decides whether the chart above the list starts open.
+  if(data&&mode!=='trend')bankViews.overview()
+})
 tree.addEventListener('click',event=>{
   if(mobileRail.matches&&event.target.closest('[data-category]')){
     tree.open=false

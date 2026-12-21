@@ -85,6 +85,7 @@
 /* Touch scrollbars overlay the plot. Keep them below the dates. */
 @media(pointer:coarse){
  .graph-scroll{padding-bottom:6px}
+ .graph-bar :is(button,select){min-height:36px}
  .view-setting{min-height:48px}
  .view-setting select{min-height:40px}
 }
