@@ -33,6 +33,8 @@ DOWNLOAD = BASE / 'downloads'
 CARDS = CONFIG / 'cards.json'
 # Select exact export account names only in the private site module.
 HALL = None
+FYRST = None
+FYRST_LOGIN = CONFIG / 'fyrst.json'
 MILES = None
 AMEX = None
 AMAZON = None

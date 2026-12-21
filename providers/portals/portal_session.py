@@ -112,7 +112,7 @@ def publish(name, balance, rows, *, sutor_positions=None):
     print(bank.install(None))
 
 
-def download(name, click):
+def download(name, click, *, validate=None):
     subprocess.run(BOT + ['mkdir', '-p', '-m700', str(DOWNLOAD)], cwd='/var/tmp', check=True)
     command('cdp', 'Page.setDownloadBehavior', '--param', 'behavior=allow', '--param', 'downloadPath=' + str(DOWNLOAD))
     before = set(DOWNLOAD.iterdir())
@@ -123,6 +123,8 @@ def download(name, click):
             path, = files
             pdf = subprocess.check_output(BOT + ['cat', str(path)], cwd='/var/tmp', timeout=15)
             if pdf.startswith(b'%PDF-') and b'%%EOF' in pdf[-1024:]:
+                if validate:
+                    name = validate(pdf)
                 target = Path(name)
                 if target.exists() and target.read_bytes() != pdf:
                     raise ValueError('Conflicting statement')

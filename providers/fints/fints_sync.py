@@ -32,7 +32,7 @@ CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --mi
 PLAIN_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
-DATA_AUTH = 'Automatisch · ggf. App'
+DATA_AUTH = 'Automatisch'
 DOCUMENT_AUTH = None
 
 

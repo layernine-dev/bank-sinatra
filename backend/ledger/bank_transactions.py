@@ -908,8 +908,10 @@ def statement_balances(accounts):
     values = [Decimal(r['value']) for r in snapshot['positions'] if r['value_currency'] == 'EUR']
     if len(values) != len(snapshot['positions']):
         raise ValueError('Unsupported portfolio currency')
-    for name, portfolio, value in [(site.TR_ACCOUNT, True, sum(values)),
-                                    (site.TR_CASH, False, Decimal(snapshot['cash_eur']))]:
+    updates = [(site.TR_ACCOUNT, True, sum(values))]
+    if 'cash_eur' in snapshot:
+        updates.append((site.TR_CASH, False, Decimal(snapshot['cash_eur'])))
+    for name, portfolio, value in updates:
         indices = [i for i, line in enumerate(accounts) if json.loads(line)['name'] == name]
         if not indices:
             continue

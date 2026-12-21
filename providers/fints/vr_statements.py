@@ -5,7 +5,7 @@ import sys
 
 
 DATA_AUTH = None
-DOCUMENT_AUTH = 'Keine separate TAN · Login ggf. mit App'
+DOCUMENT_AUTH = None
 
 
 def main():

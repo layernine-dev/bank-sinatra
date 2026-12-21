@@ -9,7 +9,7 @@ sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().pare
 import provider_settings as site
 import portal_session as session
 from portal_advanzia import advanzia
-from portal_miles import miles
+from portal_miles import fyrst, miles
 from portal_raisin import raisin
 from portal_schwaebisch import hall
 from portal_sutor import sutor
@@ -17,7 +17,7 @@ from portal_trade_republic import tr
 
 
 if __name__ == '__main__':
-    readers = {'tr': tr, 'miles': miles, 'schwaebisch': hall, 'sutor': sutor, 'advanzia': advanzia, 'raisin': raisin}
+    readers = {'fyrst': fyrst, 'tr': tr, 'miles': miles, 'schwaebisch': hall, 'sutor': sutor, 'advanzia': advanzia, 'raisin': raisin}
     scheduled = sys.argv[1:] in (['sutor', '--transactions'], ['schwaebisch', '--transactions'])
     if not scheduled and (len(sys.argv) != 2 or sys.argv[1] not in readers):
         raise SystemExit('Expected one supported portal')

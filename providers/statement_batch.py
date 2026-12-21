@@ -52,7 +52,7 @@ def remind(state, prepare=False, *, preview=False):
             if preview or prepare:
                 due.update(site.WEEKLY)
             if due:
-                due.update(item['reader'] for item in site.STATEMENT_PLAN().values() if not item['received'])
+                due.update(item['reader'] for item in site.STATEMENT_PLAN().values() if not item['received'] and not item.get('not_expected'))
             pending = [bank for bank in COMMANDS if bank in due]
         elif recurring:
             if preview:
@@ -224,7 +224,7 @@ def collect(state):
             env = dict(os.environ, DEST_FOLDER=str(PRIVATE), DEST_YEAR='false', BANK_OWNER_STARTED='1')
             if site.STATEMENT_PLAN:
                 missing = {name: item for name, item in plan.items()
-                           if item['reader'] == bank and not item['received']}
+                           if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
                 env['BANK_STATEMENT_IBANS'] = ','.join(item['iban'] for item in missing.values() if item['iban'])
                 env['BANK_STATEMENT_TARGETS'] = json.dumps({k: v['period'] for k, v in missing.items()})
                 # A successful mailbox check may have no statement yet. The next batch

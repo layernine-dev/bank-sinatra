@@ -921,7 +921,7 @@ function refreshRows(result){
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
     const issue=late?'Überfällig':p?.owner_required?'Freigabe nötig':p?.weekly_due?'Freigabe fällig':''
     const doc=p?.statement
-    const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received?1:0
+    const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received&&!doc.not_expected?1:0
     return {a,p,issue,doc,rank}
   }).sort((x,y)=>y.rank-x.rank)
 }
@@ -933,7 +933,7 @@ async function updateRefreshBadge(){
     if(locked)return
     const rows=refreshRows(result)
     const n=rows.filter(r=>r.issue).length
-    const docs=rows.filter(r=>r.doc&&!r.doc.received).length
+    const docs=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
     b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':'Bankabruf'+(n?' · '+n+' Konten offen':'')+(docs?' · '+docs+' Auszüge offen':'')
   }catch{b.textContent='Bankabruf · Status fehlt'}
 }
@@ -976,7 +976,7 @@ el('bankRefresh').onclick=()=>{
     latest=result
     const rows=refreshRows(result)
     const balances=rows.filter(r=>r.issue).length
-    const documents=rows.filter(r=>r.doc&&!r.doc.received).length
+    const documents=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
     const open=balances+documents
     planTitle.textContent='Zeitplan aller Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
     summary.textContent=result.schedule_stale?'Abrufplan veraltet':rows.length+' Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
@@ -1000,23 +1000,23 @@ el('bankRefresh').onclick=()=>{
       slot.append(p?.paused||p?.owner_required?'Mit Freigabe':p?.weekly_due?'Jetzt':relative(next))
       if(p?.rhythm)slot.append(node('small',p.rhythm))
       const auth=row.insertCell()
-      auth.textContent=p?.auth||'–'
+      auth.textContent=p?.owner_required||p?.paused?'Freigabe nötig':p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
       if(p?.renew_at){
         const info=node('span',' ⓘ','renewInfo')
         info.tabIndex=0
         const until=new Date(p.renew_at)
         const tip='Enable Banking · Zugriff bis '+until.toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.'
         info.setAttribute('aria-label',tip)
-        info.append(node('span',tip))
+        info.title=tip
         auth.append(info)
       }
       const receipt=row.insertCell()
       if(doc){
-        const label=doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
+        const label=doc.not_expected?'Kein Umsatz':doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
         receipt.append(node('span',label,'refreshPill '+(doc.received?'ok':doc.overdue?'late':'unknown')),
           node('small',doc.period))
       }else receipt.textContent='–'
-      row.insertCell().textContent=p?.documents||'–'
+      row.insertCell().textContent=p?.documents==='Gemeinsamer Login'?'':p?.documents||''
     }
     times.replaceChildren(table)
   }
@@ -1042,6 +1042,7 @@ el('bankRefresh').onclick=()=>{
   }
   const failureText={
     openPortal:'Das Bankportal konnte nicht geöffnet werden.',
+    portfolio:'Depotpositionen konnten nicht vollständig gelesen oder abgeglichen werden.',
     phone:'Weder Telefonfeld noch bestehende Anmeldung erkannt.',
     pin:'Nach der Telefonnummer erschien kein PIN-Feld.',
     statementMenu:'Im Profil wurde die Auszugsübersicht nicht gefunden.',
@@ -1057,7 +1058,7 @@ el('bankRefresh').onclick=()=>{
     sms:'Der SMS-Code fehlte, war abgelaufen oder konnte nicht eingetragen werden.',
     afterSms:'Nach dem SMS-Code wurde keine Kontoübersicht erkannt.',
     approval:'Die App-Freigabe konnte nicht bestätigt werden.'}
-  const steps={phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
+  const steps={portfolio:'Depotbestand lesen',phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
     raisinForm:'Anmeldeseite öffnen',raisinLogin:'Warte auf SMS-Feld oder Kontoübersicht',afterSms:'SMS-Code prüfen',
     approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
@@ -1069,10 +1070,10 @@ el('bankRefresh').onclick=()=>{
     const source=batch.sources?.[bank]
     if(source==='accounts')return ['Volksbank','Kontostände und Umsätze · FinTS']
     if(source==='miles')return ['Miles & More','Kartenumsätze · FinTS']
-    return ({'Trade Republic':['Trade Republic','Depotbestand und Abgleich mit dem Kontoauszug'],
+    return ({'Trade Republic':['Trade Republic','Depotbestand · fehlende Auszüge'],
       Advanzia:['Gebührenfrei','Kartensaldo und Buchungen aus der Abrechnung'],
       Raisin:['Raisin','Kontostand und Umsätze'],Volksbank:['Volksbank','Kontoauszüge · FinTS'],
-      DKB:['DKB','Kontoauszüge · App-Freigabe'], 'Miles & More':['Miles & More','Abrechnung · BestSign'],
+      FYRST:['FYRST','Kontoauszug · BestSign'],DKB:['DKB','Kontoauszüge · App-Freigabe'], 'Miles & More':['Miles & More','Abrechnung · BestSign'],
       Amex:['Amex','Kartenabruf'],'Amazon Visa':['Amazon Visa','Kartenabruf']})[bank]||[bank,'Auszüge']
   }
   function showBatch(batch,running){

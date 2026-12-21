@@ -1,6 +1,8 @@
 from datetime import datetime
 import json
 import os
+import re
+import subprocess
 from pathlib import Path
 import provider_settings as site
 import bank_transactions as bank
@@ -9,6 +11,7 @@ from portal_session import download, open_page, run, wait
 
 DATA_AUTH = 'BestSign möglich'
 DOCUMENT_AUTH = 'BestSign separat'
+FYRST_DOCUMENT_AUTH = 'BestSign'
 
 
 def miles_statements():
@@ -50,13 +53,62 @@ def miles_statements():
             wait("![...document.querySelectorAll('button[aria-label=Herunterladen]')].some(e=>e.offsetWidth)")
 
 
+def fyrst_statements():
+    targets = json.loads(os.environ['BANK_STATEMENT_TARGETS'])
+    period = targets[site.FYRST]
+    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+                if a['name'] == site.FYRST)
+    iban = account['number']
+    if not re.fullmatch(r'DE[0-9]{20}', iban):
+        raise ValueError('Missing statement account')
+
+    def validate(pdf):
+        text = subprocess.check_output(site.BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
+                                       cwd='/var/tmp', timeout=20).decode()
+        match = re.search(r'Kontoauszug vom \d{2}\.\d{2}\.\d{4} bis (\d{2}\.\d{2}\.\d{4})', text)
+        if not match or iban not in re.sub(r'\s', '', text):
+            raise ValueError('Unexpected statement account or document')
+        day = datetime.strptime(match[1], '%d.%m.%Y').date()
+        if day.isoformat()[:7] != period:
+            raise ValueError('Unexpected statement period')
+        return f'{day} Postbank FYRST Kontoauszug.pdf'
+
+    wait("document.querySelector('[data-test=fileRow]')")
+    clicked = run(r"""return await page.evaluate(period=>{
+      if(location.origin!=='https://my.fyrst.de')throw Error('origin')
+      const matches=[...document.querySelectorAll('[data-test=fileRow]')].filter(e=>{
+        const text=e.innerText
+        return /Kontoauszug/i.test(text)&&[...text.matchAll(/(\d{2})\.(\d{2})\.(\d{4})/g)]
+          .some(m=>m[3]+'-'+m[2]===period)
+      })
+      if(matches.length>1)throw Error('Ambiguous statement')
+      if(!matches.length)return false
+      matches[0].querySelector('[role=button]').click()
+      return true
+    },PERIOD)""".replace('PERIOD', json.dumps(period)))
+    if not clicked:
+        return
+    wait("document.querySelector('canvas')&&document.querySelector('button[aria-label=Herunterladen]:enabled')")
+    download(None, """await page.evaluate(()=>document.querySelector('button[aria-label=Herunterladen]:enabled').click())""",
+             validate=validate)
+    run("""await page.evaluate(()=>document.querySelector('button[aria-label="Schließen"]').click());return true""")
+
+
+def fyrst():
+    mailbox('https://my.fyrst.de', site.FYRST_LOGIN, 'user', 'password', fyrst_statements)
+
+
 def miles():
-    origin = 'https://banking.miles-and-more-kreditkarte.com'
+    mailbox('https://banking.miles-and-more-kreditkarte.com', site.MILES_LOGIN,
+            'FINTS_USER_ID', 'FINTS_PIN', miles_statements)
+
+
+def mailbox(origin, login, username, password, collect):
     open_page(origin + '/')
     overview = "document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]')?.offsetWidth"
 
     def enter(field, key):
-        value = json.loads(site.MILES_LOGIN.read_text())[key]
+        value = json.loads(login.read_text())[key]
         run(f"""if(await page.evaluate(()=>location.origin)!=={json.dumps(origin)})throw Error('origin')
           await page.fill('input[name={field}]',{json.dumps(value)})
           await page.press('Enter')
@@ -65,15 +117,15 @@ def miles():
     try:
         wait(f"document.querySelector('input[name=oneid]')||{overview}")
         if run("return await page.evaluate(()=>!!document.querySelector('input[name=oneid]'))"):
-            enter('oneid', 'FINTS_USER_ID')
+            enter('oneid', username)
             wait(f"document.querySelector('input[name=password]')||{overview}")
             if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
-                enter('password', 'FINTS_PIN')
+                enter('password', password)
         site.batch_step('bestSign')
         wait(overview, 210)
         site.batch_step('documents')
         run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]').click());return true")
-        miles_statements()
+        collect()
     finally:
         if run("return await page.evaluate(()=>!!document.querySelector('[data-test=metaNavBarMenuLogout]')?.offsetWidth)"):
             run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuLogout]').click());return true")

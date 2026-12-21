@@ -15,29 +15,54 @@ DATA_AUTH = '2FA · App'
 DOCUMENT_AUTH = 'Gemeinsame App-Freigabe'
 
 
-def tr_snapshot(wealth, cash, day):
-    def number(value):
-        return Decimal(value.replace('.', '').replace(',', '.'))
+def portfolio():
+    def number(text):
+        if not re.fullmatch(r'\d+(?:,\d{3})*(?:\.\d+)?', text):
+            raise ValueError('Unexpected portfolio number')
+        return Decimal(text.replace(',', ''))
 
-    if day.strftime('%d.%m.%Y') not in wealth or 'KONTOÜBERSICHT' not in cash:
-        raise ValueError('Missing statement date or summary')
-    balance = re.search(r'Cashkonto\s+([\d.,]+) EUR', wealth)
-    closing = re.search(r'Cashkonto[^\n]*\s([\d.,]+) €\s*$', cash, re.M)
-    if not balance or not closing or number(balance[1]) != number(closing[1]):
-        raise ValueError('Statement cash balances disagree')
-    rows = re.findall(r'^\s*([\d.,]+) Stk\.\s+(.+?)\s+([\d.,]+)\s+([\d.,]+)\s*\n'
-                      r'(?=(?:[^\n]*\n)?[^\n]*?(\d\d\.\d\d\.\d{4}))(?:[^\n]*\n)?\s*ISIN: ([A-Z]{2}[A-Z0-9]{9}\d)', wealth, re.M)
-    positions = [dict(isin=isin, name=name, quantity=str(number(quantity)), price=str(number(price)),
-                      currency='EUR', value=str(number(value)), value_currency='EUR',
-                      quote_date=datetime.strptime(quoted, '%d.%m.%Y').date().isoformat())
-                 for quantity, name, price, value, quoted, isin in rows]
-    total = re.search(r'ANZAHL POSITIONEN:\s*(\d+)\s+([\d.,]+) EUR', wealth)
-    if (not positions or not total or len(positions) != int(total[1])
-            or len({r['isin'] for r in positions}) != len(positions)
-            or sum(Decimal(r['value']) for r in positions) != number(total[2])):
-        raise ValueError('Incomplete portfolio statement')
+    def listing():
+        wait("document.querySelector('.portfolioPositionListItem')?.offsetWidth")
+        return run("""return await page.evaluate(()=>{
+          if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
+          const rows=[...document.querySelectorAll('.portfolioPositionListItem')].filter(e=>e.offsetWidth)
+          return {total:document.querySelector('.portfolioHeader__valueSection .typography').innerText.trim(),
+            rows:rows.map(e=>[e.closest('[data-value]').dataset.value,e.querySelector('.list-item__title').innerText,
+              e.querySelector('.list-item__subtitle').innerText])}
+        })""")
+
+    first = listing()
+    positions = []
+    for key, name, value in first['rows']:
+        if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}\d-brokerage', key) or not value.startswith('€'):
+            raise ValueError('Unsupported portfolio entry')
+        selector = f'[data-value="{key}"] .portfolioPositionListItem'
+        run(f"await sleep(600);await page.click({json.dumps(selector)});return true")
+        try:
+            wait("[...document.querySelectorAll('.list-row__title')].some(e=>e.innerText==='Shares')")
+            shares = run("""return await page.evaluate(()=>{
+              const rows=[...document.querySelectorAll('.list-row')].filter(e=>e.offsetWidth&&
+                e.querySelector('.list-row__title')?.innerText==='Shares')
+              if(rows.length!==1)throw Error('Ambiguous position')
+              return rows[0].innerText.split('\\n').at(-1).trim()
+            })""")
+            quantity = number(shares)
+            amount = number(value[1:])
+            if quantity <= 0:
+                raise ValueError('Missing share quantity')
+            positions.append(dict(isin=key[:12], name=name, quantity=str(quantity),
+                                  price=str(amount / quantity), currency='EUR', value=str(amount),
+                                  value_currency='EUR', quote_date=date.today().isoformat()))
+        finally:
+            run("await sleep(500);await page.click('[aria-label=Back]');return true")
+        if [r[0] for r in listing()['rows']] != [r[0] for r in first['rows']]:
+            raise ValueError('Portfolio changed during read')
+    if (not positions or len({r['isin'] for r in positions}) != len(positions)
+            or not first['total'].startswith('€')
+            or abs(sum(Decimal(r['value']) for r in positions) - number(first['total'][1:])) > Decimal('.01')):
+        raise ValueError('Incomplete portfolio')
     return dict(account=site.TR_ACCOUNT, source='Trade Republic', as_of=datetime.now(timezone.utc).isoformat(),
-                positions=positions, cash_eur=str(number(balance[1])))
+                positions=positions)
 
 
 def tr_statement(tab, label):
@@ -52,7 +77,7 @@ def tr_statement(tab, label):
     }"""
     wait(f"({create})()", 60)
     previous = tabs()
-    run(f"await page.evaluate(()=>({create})().click());return true")
+    run("await sleep(700);await page.click('button[aria-label=Create]');return true")
     select(previous, 'https://api.traderepublic.com')
     try:
         wait("document.contentType==='application/pdf'")
@@ -72,16 +97,18 @@ def tr_statement(tab, label):
     finally:
         command('cdp', 'Page.close')
         command('tab', tab)
-        run("await page.evaluate(()=>document.querySelector('[aria-label=Back]').click());return true")
+        run("await page.click('[aria-label=Back]');await sleep(700);return true")
 
 
 def tr_click(label):
-    run("""await page.evaluate(label=>{
-      if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
-      const target=[...document.querySelectorAll('body *')].filter(e=>e.offsetWidth&&e.innerText?.trim()===label).at(-1)
-      if(!target)throw Error('Missing control')
-      target.click()
-    },LABEL);return true""".replace('LABEL', json.dumps(label)))
+    wait(f"""[...document.querySelectorAll('body *')].some(e=>{{
+      if(!e.offsetWidth||e.innerText?.trim()!=={json.dumps(label)})return false
+      const r=e.getBoundingClientRect()
+      return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    }})""")
+    run(f"""await sleep(600);if(await page.evaluate(()=>location.origin)!=='https://app.traderepublic.com')throw Error('origin')
+        await page.click({json.dumps('text=' + label)})
+        return true""")
 
 
 def tr():
@@ -115,27 +142,35 @@ def tr():
     else:
         site.batch_step('approval')
         wait("document.querySelector('.appProfileButton')", 180)
-    site.batch_step('statementMenu')
     try:
+        site.batch_step('portfolio')
+        wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
+        run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
+        snapshot = portfolio()
+        save_positions('positions.json', snapshot)
+        if site.TR_CASH:
+            bank.install(None)
+        run("await page.press('Escape');await sleep(650);return true")
         day = date.today()
-        run("await page.click('.appProfileButton');return true")
-        wait("document.body.innerText.includes('Statements')")
-        tr_click('Statements')
-        site.batch_step('wealth')
-        wealth, summary = tr_statement(tab, 'Net Worth')
-        site.batch_step('cash')
-        cash, statement = tr_statement(tab, 'Account statements')
-        site.batch_step('validate')
-        snapshot = tr_snapshot(summary, statement, day)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        for label, pdf, name in [('Vermögensübersicht', wealth, site.TR_ACCOUNT), ('Kontoauszug', cash, site.TR_CASH)]:
+        reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT),
+                   ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)]
+        for step, control, label, name in reports:
             if targets is not None and name not in targets:
                 continue
+            if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
+                site.batch_step('statementMenu')
+                run("await page.click('.appProfileButton');return true")
+                tr_click('Statements')
+            site.batch_step(step)
+            pdf, text = tr_statement(tab, control)
+            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
+                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+                raise ValueError('Unexpected statement')
             target = Path(f'{day} Trade Republic {label}.pdf')
             if target.exists() and target.read_bytes() != pdf:
                 raise ValueError('Conflicting staged Trade Republic statement')
             bank.write(target, pdf, 0o600)
-        save_positions('positions.json', snapshot)
         site.batch_step('logout')
     finally:
         command('tab', tab)
@@ -154,5 +189,3 @@ def tr():
         wait("document.body.innerText.includes('Log out')")
         tr_click('Log out')
         wait("location.pathname==='/login'")
-    if site.TR_CASH:
-        bank.install(None)

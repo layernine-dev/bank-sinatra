@@ -230,15 +230,20 @@ Never infer holdings from a valuation.
 Configure TR_ACCOUNT as the unique portfolio account name and TR_LOGIN as an
 owner-only JSON file containing phone (German international format) and pin
 (strings). Register `portals.py tr` under Trade Republic only in the interactive
-batch. The English web portal requires app approval. The reader requests the
-current net worth statement and the default account statement period, checks
-cash, position count and total value in the German PDFs and publishes the
-securities snapshot alongside CHECKS as positions.json. Set BANK_HOLDINGS and
-the reconciliation option --holdings to that file. Set TR_CASH to the unique cash account name to publish both
-statement balances through the same writer. Use the same OS owner for the
-snapshot and writer. The available amount stays on its existing feed. No additional cash rows are created. Older holdings remain
-visible with their timestamp if a collection fails. Missing, empty or unsupported
-statement layouts require review.
+batch. The English web portal requires app approval. The reader checks the displayed portfolio total against the position
+values and reads share quantities from each position. The implied price is
+the observed position value divided by shares, dated on the observation day.
+It publishes positions.json alongside CHECKS. Set BANK_HOLDINGS and the
+reconciliation option --holdings to that file. Set TR_CASH to the linked
+cash account name. New portfolio observations do not replace the cash feed.
+Only missing archive documents require PDF generation.
+
+## FYRST
+
+Register `portals.py fyrst` in the owner batch. Set FYRST to the account
+label and FYRST_LOGIN to an owner-only JSON file with user and password.
+Supply the closed month in BANK_STATEMENT_TARGETS. The mailbox reader
+checks the account IBAN and statement end date before staging a PDF.
 
 ## Sutor
 

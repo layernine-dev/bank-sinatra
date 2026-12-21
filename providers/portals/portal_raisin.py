@@ -54,9 +54,9 @@ def raisin():
     inspect = f"""()=>{{
       if(location.origin!=={json.dumps(origin)})return 'redirect'
       const visible=s=>[...document.querySelectorAll(s)].some(e=>e.offsetWidth&&e.offsetHeight)
-      if(visible('#trigger-customerPrivateMenu'))return 'dashboard'
+      if(document.querySelector('#trigger-customerPrivateMenu')||visible('[aria-label="Open customer menu"]'))return 'dashboard'
       if(visible('{otp}'))return 'sms'
-      if(visible('[role=alert],.invalid-feedback,[aria-invalid=true]'))return 'rejected'
+      if([...document.querySelectorAll('form [role=alert],.invalid-feedback')].some(e=>e.offsetWidth&&e.innerText.trim()))return 'rejected'
       if(visible('iframe[src*=captcha]'))return 'captcha'
       if(visible('#username')&&visible('#password'))return 'form'
       return 'unknown'
@@ -102,8 +102,10 @@ def raisin():
             site.batch_step('afterSms')
         wait(f"location.origin==='{origin}'&&document.querySelector('#trigger-customerPrivateMenu')", 60)
         site.batch_step('transactions')
-        run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu').click());await sleep(600)
-          await page.evaluate(()=>document.querySelector('a[href*="account-transactions"]').click());return true""")
+        run("""await page.evaluate(()=>{
+          if(location.origin!=='https://www.raisin.com')throw Error('origin')
+          document.querySelector('a[href*="account-transactions"]').click()
+        });return true""")
         wait("location.pathname==='/de-de/account-transactions/'&&document.querySelector('tr td')")
         raisin_data(run(r"""return await page.evaluate(()=>{
  if(location.origin!=='https://www.raisin.com'||location.pathname!=='/de-de/account-transactions/')throw Error('origin')
