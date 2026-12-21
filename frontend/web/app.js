@@ -130,6 +130,7 @@ function popup(title){
   if(!el('themeHolder').contains(el('theme')))el('themeHolder').append(el('theme'))
   el('heading').textContent=title
   el('content').replaceChildren()
+  el('popup').scrollTop=0
   if(!el('popup').open)el('popup').showModal()
   return el('content')
 }
@@ -919,14 +920,14 @@ function reports(){
 
 el('columns').onclick=()=>{
   const panel=popup('Spalten')
-  const persist=()=>{
+  const persist=(k,control)=>{
     try{localStorage.setItem(storage,JSON.stringify(columns));localStorage.setItem('bank-sinatra.columns-v2','1')}catch{}
     if(!columns.includes(sort)&&(sort!=='booking_date'||direction!==-1)){
       sortTransactions('booking_date',-1)
     }else table()
-    draw()
+    draw(k,control)
   }
-  function draw(){
+  function draw(changed,control){
     panel.replaceChildren()
     for(const k of new Set([...columns,...Object.keys(labels)])){
       const line=node('div','','line')
@@ -936,7 +937,7 @@ el('columns').onclick=()=>{
       check.disabled=k==='amount'
       check.onchange=()=>{
         columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
-        persist()
+        persist(k,'input')
       }
       label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
       line.append(label)
@@ -945,14 +946,18 @@ el('columns').onclick=()=>{
         const move=button('Nach links',()=>{
           columns.splice(i,1)
           columns.splice(i-1,0,k)
-          persist()
+          persist(k,'button')
         })
         move.setAttribute('aria-label','Spalte '+labels[k]+' nach links verschieben')
         line.append(move)
       }
       panel.append(line)
+      // Every change rebuilds the rows. Stay on the control just used.
+      if(k===changed)(line.querySelector(control)||check).focus()
     }
-    panel.append(button('Standard wiederherstellen',()=>{columns=defaults.slice();persist()}))
+    const reset=button('Standard wiederherstellen',()=>{columns=defaults.slice();persist(null)})
+    panel.append(reset)
+    if(changed===null)reset.focus()
   }
   draw()
 }
