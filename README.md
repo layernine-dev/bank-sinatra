@@ -178,7 +178,10 @@ original bindings. Preserve `STATE_DIRECTORY`, `BANK_EXPORT`, `BANK_REFERENCE`,
 `PORT` and the selected authentication method. Direct launch with
 `BANK_TOKEN_FILE` uses loopback. Omitting it selects Tailscale with `OWNER`
 as the exact login name and optionally `OWNER_TAG` for trusted devices.
-Never proxy that listener through another authenticated device.
+Never proxy that listener through another authenticated device. Tailscale
+mode authorizes devices, not people or programs. If the server itself runs on
+an owner device, every local account and service on that host has the owner's
+access. Use a host where you trust all of them.
 
 For HTTPS over Tailscale, configure all three settings together. Set
 `BANK_TLS_PORT` to a separate port and
