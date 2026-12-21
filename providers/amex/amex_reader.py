@@ -25,6 +25,7 @@ DOWNLOADS = Path.home() / '.local/share/banking-amex/statements'
 SESSION = DOWNLOADS.with_name('session.json')
 VISION = 'https://api.openai.com/v1/chat/completions'
 MODEL = 'gpt-6-luna'
+unconfirmed_login = False
 QUESTION = ('This screenshot shows a Google reCAPTCHA image challenge: a {rows}x{cols} grid of equal tiles. '
             'A tile is addressed as [row, column], both 0-based from the top left.\n'
             'Task: "{task}"\n'
@@ -71,11 +72,11 @@ def browse(*args, script=None):
     if p.returncode:
         code = 'exit ' + str(p.returncode)
         try:
-            code = json.loads(p.stdout.strip().splitlines()[-1]).get('code') or code
+            code = json.loads(p.stdout.strip().split('\n')[-1]).get('code') or code
         except (ValueError, IndexError):
             pass
         raise RuntimeError(f'Ardia failed during {args[0]} ({code})')
-    return json.loads(p.stdout.strip().splitlines()[-1])['data']
+    return json.loads(p.stdout.strip().split('\n')[-1])['data']
 
 
 def run(source):
@@ -143,10 +144,12 @@ def login_trace():
 
 
 def login(credentials):
+    global unconfirmed_login
     trace = dict(start=datetime.now(timezone.utc).isoformat(), outcome='interrupted', requests=[])
     try:
         browse('cdp', 'Network.enable', '--param', 'maxPostDataSize:=0')
         sign_in(credentials, trace)
+        unconfirmed_login = False
     finally:
         print('Amex login ' + json.dumps(trace), file=sys.stderr)
         try:
@@ -168,6 +171,7 @@ def consent():
 
 
 def sign_in(credentials, trace):
+    global unconfirmed_login
     wait("document.querySelector('#eliloPassword')")
     consent()
     run(f"""
@@ -177,32 +181,38 @@ def sign_in(credentials, trace):
       await page.fill('#eliloPassword',{json.dumps(credentials['amex_password'])})
       if(!await page.evaluate(()=>document.querySelector('#rememberMe').checked))
         await page.click('label[for=rememberMe]')
-      await page.click('#loginSubmit')
+      if(!await page.evaluate(()=>!!document.querySelector('#loginSubmit')))throw Error('button')
       return true
     """)
+    unconfirmed_login = True
+    run(f"""if(await page.url()!=={json.dumps(LOGIN)})throw Error('Unexpected origin')
+      await page.click('#loginSubmit');return true""")
     captcha_since = None
     challenges = 0
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
-        status = run("""
-          return await page.evaluate(()=>{
-            if(location.origin==='https://global.americanexpress.com' &&
-               document.querySelector('a[href*="/activity/statements"]'))return 'ready'
-            if(location.origin==='https://www.americanexpress.com' &&
-               location.pathname==='/de-de/account/two-step-verification/verify' &&
-               document.querySelector('#trustDevice') && document.querySelector('#device-name-input'))return 'trust'
-            if(location.href!=='https://www.americanexpress.com/de-de/account/login')return 'waiting'
-            if(document.querySelector('textarea[name="g-recaptcha-response"]')?.value)return 'verified'
-            const challenge=document.querySelector('iframe[src*="/recaptcha/"][src*="/bframe"]')
-            const opened=challenge?.getBoundingClientRect()
-            if(opened?.width && opened.bottom>0 && opened.top<innerHeight &&
-               challenge.checkVisibility({visibilityProperty:true}))return 'challenge'
-            const captcha=document.querySelector('iframe[title="reCAPTCHA"]')
-            if(captcha?.offsetWidth && captcha.offsetHeight && captcha.checkVisibility({visibilityProperty:true}))
-              return 'captcha'
-            return 'waiting'
-          })
-        """)
+        try:
+            status = run("""
+              return await page.evaluate(()=>{
+                if(location.origin==='https://global.americanexpress.com' &&
+                   document.querySelector('a[href*="/activity/statements"]'))return 'ready'
+                if(location.origin==='https://www.americanexpress.com' &&
+                   location.pathname==='/de-de/account/two-step-verification/verify' &&
+                   document.querySelector('#trustDevice') && document.querySelector('#device-name-input'))return 'trust'
+                if(location.href!=='https://www.americanexpress.com/de-de/account/login')return 'waiting'
+                if(document.querySelector('textarea[name="g-recaptcha-response"]')?.value)return 'verified'
+                const challenge=document.querySelector('iframe[src*="/recaptcha/"][src*="/bframe"]')
+                const opened=challenge?.getBoundingClientRect()
+                if(opened?.width && opened.bottom>0 && opened.top<innerHeight &&
+                   challenge.checkVisibility({visibilityProperty:true}))return 'challenge'
+                const captcha=document.querySelector('iframe[title="reCAPTCHA"]')
+                if(captcha?.offsetWidth && captcha.offsetHeight && captcha.checkVisibility({visibilityProperty:true}))
+                  return 'captcha'
+                return 'waiting'
+              })
+            """)
+        except RuntimeError:
+            status = 'waiting'  # the page is navigating
         try:
             requests = login_trace()
         except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired):
@@ -570,7 +580,13 @@ def main():
           or not all(isinstance(credentials.get(key), str) and credentials[key]
                      for key in ('amex_user', 'amex_password'))):
         raise SystemExit('Amex statements require an authorized wrapper request')
-    print(json.dumps(read(credentials, transactions_only=transactions_only)))
+    try:
+        data = read(credentials, transactions_only=transactions_only)
+    except BaseException:
+        # The wrapper keeps automatic reads paused unless this rules out an open login.
+        print(json.dumps(dict(unconfirmed_login=unconfirmed_login)))
+        raise
+    print(json.dumps(data))
 
 
 if __name__ == '__main__':

@@ -24,7 +24,7 @@ DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
 def window(data):
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.AMEX)
     today = date.today()
     months = 'jan feb mär apr mai jun jul aug sep okt nov dez'.split()
@@ -124,6 +124,7 @@ def main():
                 if key in credentials:
                     payload[key] = credentials[key]
         if start is None and payload:
+            # Stays after an interruption and after a login that Amex did not confirm.
             paused.touch(mode=0o600)
         with subprocess.Popen(site.BOT + [sys.executable, '-I',
                                str(Path(__file__).with_name('amex_reader.py')), mode],
@@ -133,12 +134,15 @@ def main():
             output, _ = reader.communicate(json.dumps(payload))
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         result = subprocess.CompletedProcess(reader.args, reader.returncode, output)
+        if start is None and result.returncode and json.loads(output or '{}').get('unconfirmed_login') is False:
+            paused.unlink(missing_ok=True)
         if result.returncode == 75:
             if start is None:
                 raise SystemExit('Amex session unavailable')
             ready.unlink(missing_ok=True)
             raise SystemExit(75)
         result.check_returncode()
+        paused.unlink(missing_ok=True)
         data = json.loads(result.stdout)
         if not documents:
             snapshot = window(data)
@@ -147,7 +151,6 @@ def main():
         else:
             publish(data)
             ready.touch(mode=0o600)
-        paused.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':
