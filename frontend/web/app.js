@@ -23,9 +23,8 @@ function keepFocus(root,build,fallback){
   target?.focus({preventScroll:true})
 }
 // A live region announces every write, even one with the same text.
-function announce(text){
-  const info=el('info')
-  if(info.textContent!==text)info.textContent=text
+function announce(text,region=el('info')){
+  if(region.textContent!==text)region.textContent=text
 }
 const currencies=new Map()
 const decimalFormat=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:20})
@@ -131,7 +130,9 @@ function popup(title){
   el('heading').textContent=title
   el('content').replaceChildren()
   el('popup').scrollTop=0
-  if(!el('popup').open)el('popup').showModal()
+  // Moving on inside an open dialog removes the control that had focus.
+  if(el('popup').open)el('heading').focus({preventScroll:true})
+  else el('popup').showModal()
   return el('content')
 }
 let authVersion,pendingRead,saving=false,reading=false,pageGeneration=0,locked=false
@@ -1031,6 +1032,7 @@ el('bankRefresh').onclick=()=>{
   const panel=popup('Bankabruf')
   const status=node('div'),message=node('div'),challenge=node('div')
   status.setAttribute('aria-live','polite')
+  status.tabIndex=-1
   const start=button('Abruf starten',startRead,true)
   const queue=node('div','','readQueue')
   const history=node('div','','readHistory')
@@ -1243,9 +1245,9 @@ el('bankRefresh').onclick=()=>{
       }
       else{
         start.disabled=!!busy
-        status.textContent=busy?'FinTS läuft · Bank-App prüfen':finStarted?
+        announce(busy?'FinTS läuft · Bank-App prüfen':finStarted?
           ['accounts','miles'].map((key,i)=>(i?'Karte':'Konten')+' · '+
-          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte'
+          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte',status)
       }
       if(busy)start.disabled=true
       timer=setTimeout(poll,running||busy?1500:30000)
@@ -1253,7 +1255,7 @@ el('bankRefresh').onclick=()=>{
       if(!live()||id!==revision)return
       delete status.dataset.title
       // Keep a code the owner is typing. The next answer decides about it.
-      status.textContent='Abrufstatus nicht erreichbar.'
+      announce('Abrufstatus nicht erreichbar.',status)
       start.disabled=true
       timer=setTimeout(poll,5000)
     }
@@ -1267,6 +1269,7 @@ el('bankRefresh').onclick=()=>{
     revision++
     clearTimeout(timer)
     start.disabled=true
+    status.focus({preventScroll:true})
     message.textContent='Start läuft …'
     const group=latest.batch_enabled
     try{
