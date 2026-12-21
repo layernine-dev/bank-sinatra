@@ -24,10 +24,32 @@ Initialize from the existing complete export. Run `python3 -c 'import bank_trans
 in the trusted installation directory after each refresh or category change. Feed
 subsequent complete MoneyMoney exports to `install(files)`, a mapping of file names to
 UTF-8 text. Do not send a partial set of years. Unrepresented year files are removed.
-Use `compose(files, current())` to inspect the proposed publication without writing.
-Bank-specific balances and transaction histories may cover different periods.
+An import without any booking is refused. Use `compose(files, current())` to inspect
+the proposed publication without writing. Bank-specific balances and transaction
+histories may cover different periods.
 
-### Renamed FinTS accounts
+The writer completes and syncs every changed file before it replaces the first one,
+so a full disk changes nothing. Published files have mode 0644. If the writer creates
+the export folder itself, it uses mode 0750. Grant the viewer's account access to it.
+
+### Corrections and missing windows
+
+- A source may report a booking again under the same id with another day (at most seven
+  days apart) or another amount, but not both. If the rest of the evidence agrees, the
+  new version replaces the old one and keeps its earlier keys and the owner's decision.
+- An import does not contain bookings that only a direct source supplied. While that
+  source has no usable window, for example after the account was created again, the
+  writer keeps those bookings and a newer balance from the publication.
+- During an import, a PSD2 snapshot that cannot be read as expected skips only its own
+  account and the run reports it. A refresh without an import still stops with an error.
+- If two sources report a different number of equal payments on one day, the larger group
+  is published. It is marked `source_conflict` while its evidence is ambiguous.
+
+### Renamed accounts
+
+An account outside `fints` takes the name in the export. Its history, keys and decisions
+follow if both sides hold exactly one account with that number, with the same UUID and
+bank code, and no other account carries that UUID.
 
 A MoneyMoney rename of an account in `fints` is accepted when the publication and the
 export each hold exactly one account with that number, both with the same UUID and bank
@@ -45,10 +67,13 @@ published name.
 
 If `fints` already names the new account before MoneyMoney exports the rename, the
 writer's FinTS-only refresh keeps the published account and notes it instead of
-failing. The FinTS accounts job still cannot verify that account in the publication,
-so it reports a failed verification and keeps its read-incomplete marker. Scheduled
-reads then stop without contacting the bank. After the next MoneyMoney export
-publishes the new name, start FinTS once from Bank Sinatra with owner confirmation.
+failing. The FinTS accounts job cannot verify that account in the publication. It
+reports a failed verification and keeps its read-incomplete marker, which does not stop
+later reads. Scheduled reads continue if the saved bank parameters allow a plain read,
+and the first one after the next MoneyMoney export verifies the new name. Otherwise they
+fail without contacting the bank until that export publishes the new name. If the last
+verified read is too old by then, start FinTS once from Bank Sinatra with owner
+confirmation.
 
 ## Enable Banking publication
 
@@ -77,8 +102,9 @@ days, including the purchase day. The match must also be unique in reverse.
 The purchase inherits the spending category unless explicitly categorized. The
 funding debit and an observed matching wallet transfer become Umbuchungen. The
 writer preserves their previous categories in paypal_original. It never fabricates
-a missing transfer. Per-purchase choices use the provider reference across later
-imports. A manual funding decision takes precedence and breaks the automatic match.
+a missing transfer. A payment that has left the reduced window keeps its links after an
+import as long as all of its original bookings are still present. Per-purchase choices
+use the provider reference across later imports. A manual funding decision takes precedence and breaks the automatic match.
 
 Review credits, other currencies, balance activity, duplicate amounts and unresolved
 funding separately. A provider observation without verified funding is available
