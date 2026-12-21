@@ -988,9 +988,8 @@ el('columns').onclick=()=>{
   const panel=popup('Spalten')
   function draw(focus){
     try{localStorage.setItem(storage,JSON.stringify(columns));localStorage.setItem('bank-sinatra.columns-v2','1')}catch{}
-    if(!columns.includes(sort)&&(sort!=='booking_date'||direction!==-1)){
-      sortTransactions('booking_date',-1)
-    }else table()
+    if(!columns.includes(sort)&&sort!=='booking_date')sortTransactions('booking_date',-1)
+    else table()
     list()
     // Every change rebuilds the rows. Stay on the control just used.
     const target=panel.querySelector(focus)
@@ -1006,13 +1005,15 @@ el('columns').onclick=()=>{
       columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
       draw('[data-column='+k+'] input')
     }
-    label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
+    label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':
+      k==='booking_date'&&grouped()?labels[k]+' (steht in den Tagesüberschriften)':labels[k])
     row.append(label)
     panel.append(row)
     return row
   }
   function list(){
-    panel.replaceChildren(node('small','Die oberste Spalte steht in der Liste ganz links.'))
+    panel.replaceChildren(node('small','Die oberste Spalte steht in der Liste ganz links.'+
+      (grouped()&&columns.includes('booking_date')?' Das Datum bekommt eine eigene Spalte, sobald die Liste nicht nach Tagen gruppiert ist.':'')))
     columns.forEach((k,i)=>{
       const row=line(k)
       for(const [arrow,to,side] of [['↑',i-1,'links'],['↓',i+1,'rechts']]){

@@ -376,28 +376,26 @@ function sortTransactions(column,order){
   // Nobody has seen the bookings between the top and the selection.
   lastTop=list.scrollTop
 }
+// Day headings already show the date, so the rows below them leave it out.
+// The chosen columns stay complete for copying and for all other orders.
+function grouped(){
+  return sort==='booking_date'&&prefs.days!==false
+}
+function visibleColumns(chosen=columns){
+  return grouped()?chosen.filter(k=>k!=='booking_date'):chosen
+}
 let headerKey
 function buildHeader(){
-  const signature=[...columns,sort,direction].join()
+  const signature=[...columns,grouped(),sort,direction].join()
   if(signature===headerKey)return
   headerKey=signature
-  list.classList.toggle('standard',columns.join()===defaults.join())
+  const visible=visibleColumns(),dated=visible.includes('booking_date')
+  list.classList.toggle('standard',visible.join()===visibleColumns(defaults).join())
+  list.classList.toggle('grouped',grouped())
   const head=node('tr')
   head.setAttribute('role','row')
   head.setAttribute('aria-rowindex',1)
-  const first=node('th')
-  first.setAttribute('role','columnheader')
-  first.setAttribute('aria-label','Aktionen')
-  head.append(first)
-  let min=55
-  const widths=columns.map(k=>{
-    const size={booking_date:104,value_date:118,amount:142,category:146,party:185}[k]||150
-    min+=size
-    return 'minmax('+size+'px,'+(k==='party'?4:k==='category'?1.5:1)+'fr)'
-  })
-  list.style.setProperty('--tracks','55px '+widths.join(' '))
-  list.style.setProperty('--minimum',min+'px')
-  for(const k of columns){
+  function heading(k){
     const cell=node('th','',k)
     cell.setAttribute('role','columnheader')
     if(k===sort)cell.setAttribute('aria-sort',direction===1?'ascending':'descending')
@@ -405,8 +403,23 @@ function buildHeader(){
       sortTransactions(k,k===sort?-direction:1)
       el('head').querySelector('[aria-sort] button').focus({preventScroll:true})
     }))
-    head.append(cell)
+    return cell
   }
+  // Without a date column, the space above the row buttons sorts by date.
+  const first=dated?node('th'):heading('booking_date')
+  first.setAttribute('role','columnheader')
+  if(dated)first.setAttribute('aria-label','Aktionen')
+  head.append(first)
+  const start=dated?55:76
+  let min=start
+  const widths=visible.map(k=>{
+    const size={booking_date:104,value_date:118,amount:142,category:146,party:185}[k]||150
+    min+=size
+    return 'minmax('+size+'px,'+(k==='party'?4:k==='category'?1.5:1)+'fr)'
+  })
+  list.style.setProperty('--tracks',start+'px '+widths.join(' '))
+  list.style.setProperty('--minimum',min+'px')
+  head.append(...visible.map(heading))
   el('head').replaceChildren(head)
 }
 
@@ -415,7 +428,7 @@ function buildHeader(){
 let offsets=[],dayHeight,rowHeight,windowStart=-1,windowEnd=-1
 const mounted=new Map()
 function startsDay(i){
-  return sort==='booking_date'&&prefs.days!==false&&shown[i].booking_date!==shown[i-1]?.booking_date
+  return grouped()&&shown[i].booking_date!==shown[i-1]?.booking_date
 }
 function layout(){
   const style=getComputedStyle(list)
@@ -443,7 +456,7 @@ function dayHeader(i){
   const header=node('tr','','day'),cell=node('th'),line=node('div','','line')
   header.setAttribute('role','row')
   cell.setAttribute('role','rowheader')
-  cell.colSpan=columns.length+1
+  cell.colSpan=visibleColumns().length+1
   const stamp=weekday.format(new Date(day+'T12:00:00'))
   line.append(node('span',stamp))
   const balances=closingBalances.get(accountKey)?.get(day)
@@ -468,6 +481,8 @@ function mount(i){
   tr.setAttribute('role','row')
   const cell=node('td','','rowControls')
   cell.setAttribute('role','gridcell')
+  // The keyboard moves from row to row, past the day headings.
+  if(grouped())cell.append(node('span',display(r,'booking_date'),'rowDate'))
   const copy=button('',e=>{
     e.stopPropagation()
     copyRows([r])
@@ -488,7 +503,7 @@ function mount(i){
     cell.append(read)
   }
   tr.append(cell)
-  for(const k of columns){
+  for(const k of visibleColumns()){
     const text=display(r,k)
     const td=node('td',text,k+(k!=='amount'||Number(r.amount)<0?'':Number(r.amount)>0?' positive':' zero'))
     td.setAttribute('role','gridcell')
