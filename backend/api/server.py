@@ -676,7 +676,8 @@ refresh_lock = threading.Lock()
 def refresh_status():
     path = refresh_dir / 'status'
     state = json.loads(path.read_bytes()) if path.exists() else {}
-    if state.get('active') and time.monotonic() - state['started'] > 900:
+    # The clock restarts at boot. A later start time is from an earlier boot.
+    if state.get('active') and not 0 <= time.monotonic() - state['started'] <= 900:
         state['active'] = 'interrupted'
     state.pop('started', None)
     state['batch_enabled'] = os.getenv('BANK_BATCH') == '1'
