@@ -618,6 +618,9 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
     rows = [r for r in published[1][key] if not closing_summary(r)]
     expected = Counter(map(booking, rows))
     missing, extra = expected - observed, observed - expected
+    if imported:
+        # It can also have settled an entry that was still pending in the direct read.
+        missing -= Counter((*k[:-1], True) for k in observed.elements() if not k[-1])
     inside = sum(n for k, n in missing.items() if k[-1] and start <= date.fromisoformat(k[0]) <= end)
     pending = sum(n for k, n in missing.items() if not k[-1])
     unclear = identity_gaps(direct_rows, rows, source.get('issuer'))
