@@ -47,6 +47,8 @@ empty the lock file by hand.
   days apart) or another amount, but not both. The new version replaces the old one if
   the purpose or payment reference matches, nothing else contradicts it and the source
   also reports bookings from the old day or earlier. Otherwise both stay published.
+- Trade Republic, the portals and the card readers supply no id. The generated one
+  contains the day and amount, so a corrected booking appears next to the old one.
 - The replaced version's keys and the owner's decision move along, unless as many similar
   bookings as before remain on the old day. The decision then stays there.
 - An import does not contain bookings that only a direct source supplied. While that
@@ -59,7 +61,9 @@ empty the lock file by hand.
 
 An account outside `fints` takes the name in the export. Its history, keys and decisions
 follow if both sides hold exactly one account with that number, with the same UUID and
-bank code, and no other account carries that UUID.
+bank code, and no other account carries that UUID. Provider settings such as `AMAZON` or
+`TR_CASH` select accounts by that name. Update them after a rename. Until then the reader
+fails and its published bookings stay as they are.
 
 A MoneyMoney rename of an account in `fints` is accepted when the publication and the
 export each hold exactly one account with that number, both with the same UUID and bank

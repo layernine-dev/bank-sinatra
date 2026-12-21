@@ -307,7 +307,7 @@ pages. Treat transport failure after a write as indeterminate and reload before 
 Only when fints_refresh is true, the authenticated GET /api/v1/fints reads
 volatile status. The fields accounts and miles are waiting, running, ok or
 failed. active is the current step, null on completion or interrupted after
-timeout. Results include completion timestamps accounts_at and miles_at.
+a timeout or restart. Results include completion timestamps accounts_at and miles_at.
 Use account direct.at for data freshness. Empty status means no recent run.
 An optional `schedule` maps account names to display strings `rhythm`, `auth`
 and `documents`, optional flags `paused`, `owner_required`, `weekly_due`, `waiting`, optional `next_at` and either
