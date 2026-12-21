@@ -303,7 +303,7 @@ def source_windows(config, attempt):
         a, = [a for a in accounts if a.get('iban') == number]
         balance = a['balance']
         rows = []
-        for line in read(store / (number + '.jsonl'), {}, 'window').splitlines():
+        for line in read(store / (number + '.jsonl'), {}, 'window').split('\n'):
             if not line.strip():
                 continue
             row = json.loads(line, parse_float=Decimal)
@@ -678,7 +678,7 @@ def main():
     now = datetime.now(timezone.utc)
     schedule = {}
     if os.getenv('BANK_SCHEDULE'):
-        schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_text())) or {}
+        schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_bytes())) or {}
     monthly = args.quote_max_age_days
     after = published[0] if published else {}
     keys = sorted(after, key=lambda k: (str(k[0]), str(k[1])))
