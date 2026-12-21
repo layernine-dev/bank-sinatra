@@ -53,6 +53,14 @@
  align-items:center;padding:.5rem 1rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere
 }
 #portfolio .holding b{text-align:right}
+/* Rows of the evaluation open their bookings. The heading keeps its sum above the amounts. */
+#portfolio button.holding{
+ grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(8rem,max-content) .5rem;
+ width:100%;border-width:0 0 1px;border-radius:0;text-align:left
+}
+#portfolio button.holding::after{content:'›';content:'›' / '';color:var(--muted);font-size:1.25rem;line-height:.8}
+#portfolio button.holding:focus-visible{outline-offset:-2px}
+#portfolio .breakdown h2{padding-inline-end:2.2rem}
 .depot-evidence>summary{list-style:none}
 .depot-evidence>summary::-webkit-details-marker{display:none}
 .depot-evidence summary>span small{color:var(--green)}
@@ -81,11 +89,14 @@
  #summary.expanded #chart .graph-scroll svg{height:110px}
  #portfolio .holding{padding:.4rem .6rem;gap:.45rem}
  #portfolio h2{padding-inline:.6rem}
+ #portfolio .breakdown h2{padding-inline-end:1.55rem}
+ #portfolio button.holding{grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(6.5rem,max-content) .5rem}
 }
 /* Touch scrollbars overlay the plot. Keep them below the dates. */
 @media(pointer:coarse){
  .graph-scroll{padding-bottom:6px}
  .graph-bar :is(button,select){min-height:36px}
+ #portfolio button.holding{min-height:44px}
  .view-setting{min-height:48px}
  .view-setting select{min-height:40px}
 }

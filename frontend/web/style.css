@@ -136,6 +136,9 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 #quickFilter{display:none}
 #year{flex-shrink:0;max-width:40%}
 section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
+#drill.line{flex-wrap:nowrap}
+#drill button{flex:none;color:var(--green)}
+#drill b{margin-left:auto;flex:none;padding-inline-end:.35rem}
 #clear{color:var(--green);overflow:hidden;text-overflow:ellipsis}
 #resetFilters,#columns{background:none;color:var(--muted);border:0;flex-shrink:0}
 #columns{margin-left:auto}
@@ -283,7 +286,8 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  .toolbar .line{gap:.3rem}
  #year{padding-inline:.3rem}
  #list,section>#portfolio{flex:1 0 228px;min-height:228px;contain:size}
- #inspector{min-height:0;max-height:48dvh;padding:.55rem .75rem 0}
+ /* The actions wrap here, so they cover more of the scrolling details. */
+ #inspector{min-height:0;max-height:48dvh;padding:.55rem .75rem 0;scroll-padding-bottom:8.5rem}
 }
 @media(max-width:875px){
  #list.standard{--row-height:65px;scroll-padding-top:50px}

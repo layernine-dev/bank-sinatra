@@ -165,13 +165,19 @@ function filterCounts(){
   }
   quickFilter.value=filter
 }
+// The bookings behind one row of the evaluation. It has checked their kind and
+// amount, and its categories do not include the bookings of subcategories.
+function inDrill(r){
+  return r.booked&&!informational(r)&&r.currency===drill.currency&&Math.sign(Number(r.amount))===drill.sign&&
+    r.category.length===drill.category.length&&drill.category.every((v,i)=>v===r.category[i])
+}
 // A selected booking counts as read. Keep it in the unread view while it is
 // selected, otherwise its details would close as soon as they open.
 function filterRows(held){
   const keep=filter==='unread'&&held?.size?held:null
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
   // Both full snapshots and in-place read updates advance the revision.
-  const scope=JSON.stringify([data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature()])
+  const scope=JSON.stringify([data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature(),drill?.key])
   const query=q.join(' '),key=JSON.stringify([scope,filter,query])
   if(!keep&&key===resultKey)return
   resultKey=keep?null:key
@@ -196,7 +202,7 @@ function filterRows(held){
       if(!inProfile(r))continue
       if(accountKey?accountKey!==r.account_key:account&&account!==r.account)continue
       if(category.length&&!category.every((v,i)=>v===r.category[i]))continue
-      if(!advanced.matches(r))continue
+      if(!advanced.matches(r)||drill&&!inDrill(r))continue
     }
     if(collect){
       const text=searchText(r)
@@ -229,7 +235,7 @@ function filterRows(held){
     searchResults.set(query,collect)
   }
   selectable=result.length-summaries-observations
-  noMatch=!standalone&&!result.length&&isFiltered()
+  noMatch=!standalone&&!result.length&&(!!drill||isFiltered())
   listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?counted(selectable,'Buchung','Buchungen')+
     (proposals?' · '+counted(proposals,'Vorschlag','Vorschläge'):'')+
     (observations?' · '+counted(observations,'PayPal-Hinweis','PayPal-Hinweise')+' nicht mitgezählt':'')+
@@ -249,9 +255,10 @@ function showEmpty(){
   box.replaceChildren(node('strong',listStatus))
   if(!noMatch)return
   const query=el('search').value.trim(),period=periodLabel()
-  const terms=[query&&'Suche „'+query+'“',filter!=='all'&&filterButtons[quickFilter.selectedIndex].dataset.label,path(category),
+  const terms=[drill?.label,query&&'Suche „'+query+'“',filter!=='all'&&filterButtons[quickFilter.selectedIndex].dataset.label,path(category),
     period!=='Alle Jahre'&&period,...advanced.describe()].filter(Boolean)
-  box.append(node('span','Aktiv: '+terms.join(' · ')),button('Filter zurücksetzen',clearFilters))
+  box.append(node('span','Aktiv: '+terms.join(' · ')))
+  if(isFiltered())box.append(button('Filter zurücksetzen',clearFilters))
 }
 function clearFilters(){
   filter='all'
@@ -277,6 +284,15 @@ function render(reset=true){
   el('clear').title='Filter für '+path(category)+' entfernen'
   el('clear').setAttribute('aria-label',el('clear').title)
   el('available').textContent=a?.available!=null?'Verfügbar'+(a.available_at?' (Stand '+date(a.available_at)+')':'')+' · '+euros(a.available,a.available_currency||'EUR'):''
+  if(mode!=='drill')drill=null
+  // The evaluation covers all booked transactions, whether read or not, and
+  // no transfers. Filters without an effect there must not narrow it unseen.
+  const idle=f=>mode==='breakdown'&&f!=='all'&&f!=='open'
+  if(idle(filter))filter='all'
+  for(const [i,b] of filterButtons.entries()){
+    const option=quickFilter.options[i]
+    b.hidden=option.hidden=option.disabled=idle(b.dataset.filter)
+  }
   el('resetFilters').disabled=!isFiltered()
   const previous=reset||list.hidden?null:captureSelection()
   // Only a portfolio has a history view. All others show their chart above the list.
@@ -684,10 +700,7 @@ function setRead(rows,read){
 }
 function updateReadState({keys,read}){
   profileBar()
-  if(list.hidden){
-    if(mode==='breakdown')render(false)
-    return
-  }
+  if(list.hidden)return
   if(filter==='read'||filter==='unread')return render(false)
   for(const [i,item] of mounted)readButton(item.read,shown[i])
   for(const key of keys)if(filteredKeys.has(key))counts.read+=read?1:-1

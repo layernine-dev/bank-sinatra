@@ -427,8 +427,29 @@ window.bankViews=(()=>{
     appendHistory()
   }
 
-  // Keep the last rendered breakdown across mode changes. Its rows are
-  // display-only, so reattaching it also reuses exact totals and formatting.
+  // A row of the evaluation opens its bookings. All other filters stay, so the
+  // list has the count and the sum of the row.
+  function openGroup(category,currency,sign,label){
+    drill={category,currency,sign,label,key:groupKey(category,currency,sign),
+      top:el('portfolio').scrollTop,page:document.querySelector('main').scrollTop}
+    mode='drill'
+    render()
+    list.focus({preventScroll:true})
+  }
+  function closeGroup(){
+    const {key,top,page}=drill,tab=el('breakdown')
+    mode='breakdown'
+    render()
+    el('portfolio').scrollTop=top
+    document.querySelector('main').scrollTop=page
+    if(document.activeElement===tab)return
+    const row=[...el('portfolio').querySelectorAll('[data-group]')].find(b=>b.dataset.group===key)
+    ;(row||tab).focus({preventScroll:true})
+  }
+  const groupKey=(category,currency,sign)=>JSON.stringify([currency,sign,category])
+
+  // Keep the last rendered breakdown across mode changes. Reattaching it also
+  // reuses exact totals and formatting.
   let breakdownRows,breakdownView
   function analysis(panel,rows){
     announce('Nur gebuchte Umsätze · ohne Umbuchungen und Summen aus Kartenabrechnungen')
@@ -436,7 +457,7 @@ window.bankViews=(()=>{
       if(panel.firstChild!==breakdownView)panel.replaceChildren(breakdownView)
       return
     }
-    const view=node('div')
+    const view=node('div','','breakdown')
     // Walk the actual path components instead of serializing each booking.
     // The branch itself may also have bookings, including the empty path.
     const groups=new Map(),items=[]
@@ -475,8 +496,12 @@ window.bankViews=(()=>{
           heading.append(...totals(group.filter(x=>x.currency===currency)))
           view.append(heading)
         }
-        const row=node('div','','holding')
-        row.append(node('span',path(g.category)||'Ohne Kategorie'),node('small',counted(g.rows.length,'Buchung','Buchungen')),node('b',euros(g.amount,g.currency)))
+        const name=path(g.category)||'Ohne Kategorie'
+        const row=button('',()=>openGroup(g.category,g.currency,sign,title+' · '+name))
+        row.className='holding'
+        row.dataset.group=groupKey(g.category,g.currency,sign)
+        row.title='Buchungen anzeigen'
+        row.append(node('span',name),node('small',counted(g.rows.length,'Buchung','Buchungen')),node('b',euros(g.amount,g.currency)))
         view.append(row)
       }
     }
@@ -505,8 +530,17 @@ window.bankViews=(()=>{
     }
     const breakdown=mode==='breakdown'
     for(const id of ['transactions','trend','breakdown']){
-      el(id).classList.toggle('active',mode===id)
-      el(id).setAttribute('aria-pressed',String(mode===id))
+      const active=mode===id||!!drill&&id==='breakdown'
+      el(id).classList.toggle('active',active)
+      el(id).setAttribute('aria-pressed',String(active))
+    }
+    const bar=el('drill')
+    bar.hidden=!drill
+    el('list').setAttribute('aria-label',['Umsatzliste',drill?.label].filter(Boolean).join(' · '))
+    if(drill){
+      bar.children[0].onclick=closeGroup
+      bar.children[1].textContent=drill.label
+      bar.children[2].textContent=euros(decimalSum(shown),drill.currency)
     }
     panel.hidden=!depot&&!breakdown
     el('list').hidden=!panel.hidden
@@ -665,7 +699,7 @@ window.bankViews=(()=>{
       ['Strg/⌘ + F oder /','Suchen'],['↑ / ↓','Buchung auswählen'],['Umschalt + ↑ / ↓','Auswahl erweitern'],
       ['Strg/⌘ + C','Auswahl kopieren · Format in den Einstellungen'],
       ['Strg/⌘ + A','Alle Treffer in der Liste auswählen'],['Eingabe','Kategorie wählen'],
-      ['M','Auswahl als gelesen oder ungelesen markieren'],['Esc','Auswahl aufheben oder Dialog schließen']
+      ['M','Auswahl als gelesen oder ungelesen markieren'],['Esc','Auswahl aufheben, Dialog schließen oder zurück zur Auswertung']
     ]){
       const row=node('div','','view-setting')
       row.append(node('kbd',keys),node('span',action))
@@ -682,6 +716,7 @@ window.bankViews=(()=>{
       node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'))
     const filters=section(panel,'Auswertung')
     filters.append(node('p','Suche und Filter grenzen die Auswertung ein. Vorgemerkte Umsätze, Umbuchungen und Abrechnungssummen bleiben außen vor. Beträge werden je Währung getrennt addiert.'),
+      node('p','Wähle eine Zeile aus, um ihre Buchungen zu sehen. Mit „← Auswertung“ kommst du zurück.'),
       node('p','PayPal-Hinweise ohne eigene Buchung zählen weder im Diagramm noch in den Summen mit.'))
     panel.append(button('Einstellungen',settings))
   }
@@ -692,5 +727,5 @@ window.bankViews=(()=>{
     graphState=breakdownRows=breakdownView=null
     depotChoices.clear()
   }
-  return {overview,save,settings,help,dispose:release}
+  return {overview,closeGroup,save,settings,help,dispose:release}
 })()

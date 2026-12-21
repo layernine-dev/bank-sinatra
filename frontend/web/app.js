@@ -136,6 +136,8 @@ try{
 }catch{}
 const advanced=window.createBankFilters(el('advancedFilters'),()=>filterChanged())
 let mode='transactions'
+// The row of the evaluation whose bookings are listed while mode is 'drill'.
+let drill=null
 const prefs={}
 function loadPrefs(){
   let saved
@@ -211,6 +213,7 @@ function lockPage(ownerChanged=false){
   authVersion=data=undefined
   account=accountKey=''
   category=[]
+  drill=null
   discardTransactions()
   advanced.dispose()
   bankCategories.dispose()
@@ -1061,7 +1064,8 @@ document.onkeydown=e=>{
     e.preventDefault()
     const rows=Array.from(selected,i=>shown[i])
     setRead(rows)
-  }else if(e.key==='Escape'){selectAll(false);el('list').focus()}
+  }else if(e.key==='Escape'&&drill&&!selected.size)bankViews.closeGroup()
+  else if(e.key==='Escape'){selectAll(false);el('list').focus()}
   else if(e.target===el('list')&&mod&&e.key.toLowerCase()==='a'){
     e.preventDefault()
     selectAll(true)
@@ -1459,6 +1463,10 @@ function pickCategory(explicit){
 el('settings').onclick=()=>bankViews.settings()
 el('rules').onclick=()=>bankCategories.manageRules()
 for(const id of ['transactions','trend','breakdown']){
-  el(id).onclick=()=>{mode=id;render()}
+  el(id).onclick=()=>{
+    if(drill&&id==='breakdown')return bankViews.closeGroup()
+    mode=id
+    render()
+  }
 }
 refresh()
