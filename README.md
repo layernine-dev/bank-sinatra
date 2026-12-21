@@ -216,10 +216,11 @@ guides an agent through installation and verification.
 ## Contributing and license
 
 Read AGENTS.md in the source checkout. Enable the local privacy check with
-`git config core.hooksPath .githooks`. It checks the index before a commit.
-GitHub Actions repeats the check after upload. Review every change locally
-before pushing, including commit metadata and history. Never include financial
-records in issue reports.
+`git config core.hooksPath .githooks`. It checks the index, the message and the
+author before a commit, and all pushed history before a push. Commit with a
+noreply address. GitHub Actions repeats the check, but only after upload. A
+pattern cannot recognize every private value. Review every change locally
+before pushing. Never include financial records in issue reports.
 
 [MIT](LICENSE). The bundled stylesheet retains the daisyUI and Tailwind CSS
 license notices.
