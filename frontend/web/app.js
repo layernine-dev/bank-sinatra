@@ -76,7 +76,11 @@ function totals(items){
   return [...groups].map(([currency,rows])=>euros(decimalSum(rows),currency)).join(' · ')
 }
 const day=new Intl.DateTimeFormat('de-DE',{dateStyle:'medium'})
-const date=d=>day.format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(d)?d+'T12:00:00':d))
+// Banks also report value dates such as 30 February. Show calendar dates as sent.
+const date=d=>{
+  const parts=/^(\d{4})-(\d{2})-(\d{2})(?:T12:00:00)?$/.exec(d)
+  return parts?parts[3]+'.'+parts[2]+'.'+parts[1]:day.format(new Date(d))
+}
 const path=c=>c.join(' › ')
 const labels={
   booking_date:'Datum',value_date:'Wertstellung',account:'Konto',party:'Empfänger / Auftraggeber',name:'Name',
