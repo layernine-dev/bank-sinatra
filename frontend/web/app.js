@@ -989,7 +989,7 @@ function refreshRows(result){
     const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
     const age=(Date.now()-Date.parse(a.direct.at))/3600000
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
-    const issue=late?'Überfällig':p?.owner_required?'Freigabe nötig':p?.weekly_due?'Freigabe fällig':''
+    const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due?'Freigabe fällig':''
     const doc=p?.statement
     const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received&&!doc.not_expected?1:0
     return {a,p,issue,doc,rank}
@@ -1067,10 +1067,10 @@ el('bankRefresh').onclick=()=>{
       row.insertCell().append(relative(a.direct.at))
       const next=p?.next_at||p?.due_at
       const slot=row.insertCell()
-      slot.append(p?.paused||p?.owner_required?'Mit Freigabe':p?.weekly_due?'Jetzt':relative(next))
+      slot.append(p?.owner_required?'Manuell starten':p?.paused?'Mit Freigabe':p?.weekly_due?'Jetzt':relative(next))
       if(p?.rhythm)slot.append(node('small',p.rhythm))
       const auth=row.insertCell()
-      auth.textContent=p?.owner_required||p?.paused?'Freigabe nötig':p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
+      auth.textContent=p?.paused?'Freigabe nötig':p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
       if(p?.renew_at){
         const info=node('span',' ⓘ','renewInfo')
         info.tabIndex=0

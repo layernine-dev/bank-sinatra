@@ -25,6 +25,7 @@ COMPANY_SHARED = tuple(iban for iban, account in bank_transactions.FINTS.items()
 TIMEOUT = 15 * 60
 OWNER_TIMEOUT = 420
 ACCOUNT_PAUSE = bank_transactions.STORE / 'approval-required'
+DIALOG_REFUSAL = ACCOUNT_PAUSE.with_name('dialog-refused')
 ACCOUNT_NOTICE = 'FinTS account reads paused. Use the owner batch or run fints_sync.py --tan.'
 CARD_PAUSE = bank_transactions.MILES.parent / 'approval-required'
 CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --miles --tan.'
@@ -403,6 +404,18 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 print(f'FinTS {commands[0]}: approval requested', file=sys.__stderr__)
             elif '3076' in codes:
                 print(f'FinTS {commands[0]}: approval waived', file=sys.__stderr__)
+        # A rejected plain initialization has no outstanding approval. Retry only
+        # at scheduled slots, without offering HKTAN or retrying credential errors.
+        if (not batch and not card and commands == ['HKIDN', 'HKVVB']
+                and '9075' in codes and not codes.intersection({'0030', '3955', '3956', '3957'})
+                and all(c in ('9075', '9800') for c in codes if c.startswith('9'))):
+            try:
+                DIALOG_REFUSAL.touch(mode=0o600, exist_ok=False)
+            except FileExistsError:
+                pass  # Keep the first rejection time across retries.
+            if time.time() - DIALOG_REFUSAL.stat().st_mtime < site.READ_GRACE_HOURS * 3600:
+                print('FinTS initialization refused (9075), retry at next scheduled slot', file=sys.__stderr__)
+                raise RuntimeError('Plain initialization refused')
         # A general 9xxx failure can precede the specific SCA response.
         for code in stop_codes:
             if code in codes:
@@ -563,8 +576,9 @@ def main() -> int:
                 company = COMPANY_SHARED + COMPANY_ONLY
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
             if (not card and not (args.tan or args.owner_started or args.status)
-                    and ACCOUNT_PAUSE.exists() and preflight(False, scheduled=False) == 0):
-                print('Account approval required, previous publication still current', flush=True)
+                    and (ACCOUNT_PAUSE.exists() or DIALOG_REFUSAL.exists())
+                    and preflight(False, scheduled=False) == 0):
+                print('Account read deferred, previous publication still current', flush=True)
                 continue
             failed = True
             reason = str(error) if str(error) in (CARD_NOTICE, ACCOUNT_NOTICE) else type(error).__name__
@@ -582,6 +596,8 @@ def main() -> int:
                 earliest = started.replace(microsecond=0) if job is miles else started
                 if not earliest <= stamp <= datetime.now(timezone.utc):
                     raise EvidenceError('No fresh publication for this attempt')
+                if job is accounts:
+                    DIALOG_REFUSAL.unlink(missing_ok=True)
                 pending.unlink()
                 print(f'{job.__name__}: FinTS export verified', flush=True)
             except Exception as error:

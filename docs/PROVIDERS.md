@@ -124,6 +124,10 @@ HKTAN version 7 process 4 accompanies HKIDN or a read such as HKCAZ or HKKKU.
 It contains no TAN. The bank may grant an exemption (3076) or send an approval
 request to the app **before** the reader sees 3955. Process S checks its status.
 0030 indicates an outstanding authorization. 9075 rejects weak authentication.
+An isolated 9075 at plain account dialog initialization starts a retry window
+of READ_GRACE_HOURS. Only regular slots retry. A further refusal after the
+window pauses automatic reads. The first refusal timestamp survives retries
+until a new account publication is verified.
 An earlier exemption cannot predict the next decision. Neither `--no-tan`
 nor a dry run prevents the first request.
 
