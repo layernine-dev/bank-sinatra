@@ -94,15 +94,24 @@ def settlements(records, hints, pinned=None):
     return {key: next(iter(owners)) for key, owners in claims.items() if len(owners) == 1 and present[key] == 1}
 
 
+def sole_claims(rows, field, choices):
+    """A decision that several bookings refer to stays unresolved."""
+    claims = defaultdict(list)
+    for row in rows:
+        if row.get(field) in choices:
+            claims[row[field]].append(row)
+    return {prior: identity(group[0]) for prior, group in claims.items() if len(group) == 1}
+
+
 def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=None):
     """Only the publisher can establish a new link from a previous publication."""
     saved = {k[8:]: v for k, v in choices.items() if k.startswith('pending:') and k[8:] in choices}
-    origins = {r['decision_origin']: identity(r) for r in rows if r.get('decision_origin') in choices}
+    origins = sole_claims(rows, 'decision_origin', choices)
     hints, pinned = {}, {}
     if previous is None:
         # The viewer consumes published decisions. A missing link must stay
         # unresolved even when a later import leaves only one candidate.
-        pinned = {r['settled_from']: identity(r) for r in rows if r.get('settled_from') in choices}
+        pinned = sole_claims(rows, 'settled_from', choices)
     elif saved:
         predecessors = defaultdict(list)
         pending_refs = Counter()
@@ -574,6 +583,12 @@ def paypal_matches(snapshot, selected, rows):
     return dict(as_of=snapshot['as_of'], payments=payments, balances=snapshot.get('balances', []))
 
 
+def source_category(row):
+    """Linked rows skip apply(). Never keep a choice or rule projected by an earlier publication."""
+    if 'original_category' in row:
+        row['category'] = row.pop('original_category')
+
+
 def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=None):
     """Publish booked payments once, deriving only the wallet side of external funding."""
     if aliases is None:
@@ -642,6 +657,9 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         if identity(purchase) in choices and purchases:
             # Do not replace an earlier explicit MoneyMoney decision with a provider alias.
             continue
+        for row in (purchase, transfer, funding if status == 'matched' else None):
+            if row:
+                source_category(row)
         if not purchases:
             # The payment is booked even if the corresponding card debit
             # has yet to arrive. Competing debits still require review.
