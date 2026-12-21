@@ -43,10 +43,15 @@ window.bankCache=(()=>{
   function transaction(mode,action){
     return new Promise((resolve,reject)=>{
       const open=indexedDB.open(name,1)
+      // Some browsers never answer. The online view must not wait for them.
+      let expired=false
+      const timer=setTimeout(()=>{expired=true;reject(Error('Cache unavailable'))},3000)
       open.onupgradeneeded=()=>open.result.createObjectStore('snapshot')
       open.onerror=open.onblocked=()=>reject(Error('Cache unavailable'))
       open.onsuccess=()=>{
         const db=open.result
+        clearTimeout(timer)
+        if(expired)return db.close()
         try{
           const tx=db.transaction('snapshot',mode)
           const request=action(tx.objectStore('snapshot'))
