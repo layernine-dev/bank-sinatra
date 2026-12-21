@@ -108,8 +108,14 @@ def transactions():
               return null
             const rows=Array.from(document.querySelectorAll('header'))
               .filter(e=>/^[0-9]+[.]/.test(e.innerText))
-              .map(e=>[e.parentElement.parentElement.parentElement.innerText.split('\n')[0],
-                       e.innerText.split('\n').filter(Boolean)])
+              .map(e=>{
+                // Only authorizations display a status below the amount.
+                const status=e.querySelector('[data-testid="transactions-table-row-amount-helper-styled"]')
+                const fields=e.innerText.split('\n').filter(Boolean)
+                const value=status ? fields.at(-2) : fields.at(-1)
+                return [e.parentElement.parentElement.parentElement.innerText.split('\n')[0],
+                        fields[0],fields[1],value,Boolean(status)]
+              })
             const text=document.body.innerText
             const balance=text.split('Verbraucht')[1]?.trim().split('\n')[0]
             if(!balance?.includes('€')||!rows.length)return null
@@ -141,24 +147,25 @@ def publish(data):
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
     items = []
     copies = Counter()
-    for month, fields in data['rows']:
+    for month, label_day, merchant, amount_text, pending in data['rows']:
         if month == 'DIESER MONAT':
             today = date.today()
             y, m = today.year, today.month
         else:
             label, year = month.split()
             y, m = int(year), MONTHS.index(label) + 1
-        day = date(y, m, int(fields[0].split('.')[0])).isoformat()
-        value = bank.money(amount(fields[-1]))
-        merchant = fields[1]
+        day = date(y, m, int(label_day.split('.')[0])).isoformat()
+        value = bank.money(amount(amount_text))
         key = hashlib.sha256(json.dumps([day, merchant, value]).encode()).hexdigest()
+        if pending:
+            key = 'pending:' + key
         copies[key] += 1
         items.append(dict(booking_date=day, value_date=day, account=account['name'],
                           account_number=account['number'], amount=value, name=merchant, purpose=None,
-                          id=f'amazon:{key}:{copies[key]}', currency='EUR', booked=True, category=[]))
+                          id=f'amazon:{key}:{copies[key]}', currency='EUR', booked=not pending, category=[]))
     path = bank.AMAZON
     path.parent.mkdir(mode=0o700, exist_ok=True)
-    bank.write(path, bank.encode(dict(account=account, transactions=items)).encode(), 0o600)
+    bank.write(path, bank.encode(dict(account=account, transactions=items, pending_supported=True)).encode(), 0o600)
     print(f'Amazon Visa: {len(items)} transactions')
     print(bank.install(None))
 
