@@ -808,6 +808,19 @@ class Handler(BaseHTTPRequestHandler):
                         503: 'Die Daten sind vorübergehend nicht verfügbar. Bitte versuche es später erneut.'}
         super().send_error(code, explain=explanations.get(code, 'Die Anfrage konnte nicht verarbeitet werden.'))
 
+    def version_string(self):
+        return 'Bank Sinatra'
+
+    def send_response(self, code, message=None, cache='no-store'):
+        super().send_response(code, message)
+        # Other sites can embed these URLs from an authorized device. Keep the
+        # referrer policy at same-origin: no-referrer would turn Origin into null.
+        self.send_header('Cache-Control', cache)
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
+
     @property
     def scheme(self):
         return 'https' if isinstance(self.connection, ssl.SSLSocket) else 'http'
@@ -854,13 +867,11 @@ class Handler(BaseHTTPRequestHandler):
         if not compressed and len(body) > 1024 and self.accepts_gzip():
             body = gzip.compress(body, compresslevel=1)
             compressed = True
-        self.send_response(status)
+        self.send_response(status, cache='private, max-age=31536000, immutable' if immutable else 'no-store')
         if compressed:
             self.send_header('Content-Encoding', 'gzip')
         self.send_header('Vary', 'Accept-Encoding')
-        self.send_header('Cache-Control', 'private, max-age=31536000, immutable' if immutable else 'no-store')
         self.send_header('Content-Type', mime if mime.startswith('font/') else mime + '; charset=utf-8')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         view = memoryview(body)
@@ -977,7 +988,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Set-Cookie', f'bs={session}; HttpOnly; SameSite=Strict; Path=/{secure}')
                 self.send_header('Location', '/')
                 self.send_header('Content-Length', '0')
-                self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 return
             if not self.authorized():

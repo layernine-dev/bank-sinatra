@@ -16,8 +16,9 @@ HTTP listener to a network.
 Web writes require same-origin Origin. Native writes omit Origin and send
 `X-Bank-Sinatra: 1`. Send UTF-8 JSON with `Content-Type: application/json`
 (an optional charset must be utf-8) and a Content-Length of at most 2 MiB.
-Another media type returns 415. Successful API responses are marked
-no-store. Never log response bodies or tokens.
+Another media type returns 415. Only GET and POST are supported. All responses
+except versioned static files are marked no-store. Browsers may not embed
+responses in other sites or guess their type. Never log response bodies or tokens.
 
 An optional second HTTPS listener uses the same bind address and authorization.
 Set BANK_TLS_CERT and BANK_TLS_KEY to paths to a certificate chain and its
