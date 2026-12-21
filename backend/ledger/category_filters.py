@@ -11,7 +11,17 @@ import secrets
 import unicodedata
 from uuid import UUID
 
-from statement_evidence import is_summary
+
+def is_summary(row):
+    return (type(row['id']) is int and row['booked'] and row['currency'] == 'EUR'
+            and Decimal(str(row['amount'])) > 0
+            and re.match(r'(?:kredit)?kartenabrechnung\b', row.get('name') or '', re.I))
+
+
+def closing_summary(row):
+    return (is_summary(row) and row.get('category') == ['Automatisch', 'Einseitige Umbuchungen']
+            and re.fullmatch(r'Kreditkartenabrechnung [a-zA-ZäöüÄÖÜ]+ [0-9]{4}', row['name']))
+
 
 KEY = 'filters:v1'
 _PREVIEW_KEY = secrets.token_bytes(32)

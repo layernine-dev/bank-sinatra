@@ -7,7 +7,6 @@ import json
 import os
 from pathlib import Path
 import category_filters as cf
-from statement_evidence import is_summary
 
 
 def account_key(account):
@@ -165,7 +164,7 @@ def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=N
 
 
 def rule_key(row):
-    if row.get('paypal_status') or is_summary(row):
+    if row.get('paypal_status') or cf.is_summary(row):
         return None
     merchant = ' '.join((row['name'] or '').casefold().split())
     if not row['booked'] or not merchant or merchant.startswith(('paypal', 'klarna', 'sumup')):
@@ -347,7 +346,7 @@ class CategoryIndex:
         return updates
 
 
-def load(folder: Path, year, choices, extra_categories=(), reader=read, statement_evidence=None,
+def load(folder: Path, year, choices, extra_categories=(), reader=read,
          selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=()):
     all_accounts = list(reader(folder / 'Konten.jsonl'))
     if cards:
@@ -384,10 +383,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
     if year_range is not None:
         selected_years = {y for y in years if year_range[0] <= y <= year_range[1]}
     selected = {f'{int(y):04d}' for y in selected_years} if selected_years is not None else {f'{int(year):04d}'}
-    summaries = set()
-    if statement_evidence:
-        from statement_evidence import confirmed
-        summaries = set(confirmed(rows, statement_evidence, identity).values())
+    summaries = {id(r) for r in rows if cf.closing_summary(r)}
     keys = {id(r): identity(r) for r in rows}
     if category_index is not None:
         category_index.prepare(rows, accounts, keys, summaries, extra_categories)
