@@ -253,7 +253,8 @@ def combine_evidence(primary, other, *, inherit_category=False):
         if alternatives:
             primary['corroborated_references'] = sorted(alternatives)
     if methods and inherit_category and not primary['category']:
-        category = other.get('original_category', other['category'])
+        # A published funding debit shows Umbuchungen. Only its earlier category is a source value.
+        category = other.get('original_category', other.get('paypal_original', other['category']))
         if category:
             primary['category'] = category
             contributors = ['MoneyMoney'] if type(other['id']) is int else other.get('enriched_by') or []
@@ -1048,6 +1049,38 @@ def statement_balances(accounts):
         accounts[i] = encode(account) + '\n'
 
 
+def retain_payments(records, published, snapshot, bindings):
+    """Restore PayPal links that the payment window no longer lists.
+
+    Imports and direct rows do not know them. Without its funding leg an expense would count
+    twice, so restore a payment only if each of its original bookings is still present.
+    """
+    def key(row):
+        return (row['account_number'], row['account'], type(row['id']), row['id'],
+                row['booking_date'], Decimal(row['amount']), row['currency'])
+    archived = banking_ledger.paypal_archive(snapshot, published)
+    payments, present = defaultdict(list), defaultdict(list)
+    for row in published:
+        if id(row) in archived and (event := row.get('paypal_payment') or row.get('paypal_event')):
+            payments[event].append(row)
+    if not payments:
+        return
+    for row in records:
+        present[key(row)].append(row)
+    for rows in payments.values():
+        derived = [row for row in rows if str(row['id']).startswith(('paypal:', 'paypal-funding:'))]
+        legs = [(row, present[key(row)]) for row in rows if row not in derived]
+        if (any(len(found) != 1 for _, found in legs)
+                or any((row['account'], row['account_number']) not in bindings for row in derived)):
+            continue
+        for row, (current,) in legs:
+            if not current.get('paypal_status'):
+                current['paypal_original'] = current.get('original_category', current['category'])
+                current.update({k: v for k, v in row.items()
+                                if k in ('category', 'pair', 'pair_key') or k.startswith('paypal_') and k != 'paypal_original'})
+        records.extend(row for row in derived if not present[key(row)])
+
+
 def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | None = None, *,
             deferred: list[str] | None = None) -> dict[str, str]:
     """The folder's files from MoneyMoney's `files` and the FinTS store.
@@ -1224,6 +1257,12 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
                 for row in group:
                     row.update(category=category, source_conflict=True, enriched_by=['MoneyMoney'])
     last_publication = published if existing else ()
+    snapshot = None
+    if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
+        with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
+            snapshot = json.load(stream)
+        retain_payments(records, [json.loads(line, parse_float=Number) for line in last_publication], snapshot,
+                        {(account['name'], account['number']) for account in map(json.loads, accounts)})
     carried = link_decisions(records, last_publication, choices)
     historical_evidence.annotate(records, evidence, booking_links)
     cf.reset(records)
@@ -1245,9 +1284,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             accounts[i] = encode(account) + '\n'
     metadata = [json.loads(line, parse_float=Number) for line in accounts]
     renamed_accounts = banking_ledger.previous_names(metadata)
-    if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
-        with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW)) as stream:
-            banking_ledger.project_paypal(json.load(stream), metadata, records, choices, aliases=aliases)
+    if snapshot:
+        banking_ledger.project_paypal(snapshot, metadata, records, choices, aliases=aliases)
         accounts = [encode(a) + '\n' if a.get('type') == 'PayPal' else line
                     for a, line in zip(metadata, accounts)]
     years: dict[str, list[tuple[tuple, str]]] = {}
