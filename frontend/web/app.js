@@ -1082,6 +1082,7 @@ el('bankRefresh').onclick=()=>{
         if(live()&&challengeId===batch.challenge)challenge.textContent='Code übermittelt'
       }catch{send.disabled=false;message.textContent='Code konnte nicht übermittelt werden.'}
     },true)
+    code.onkeydown=e=>{if(e.key==='Enter'&&!send.disabled)send.click()}
     challenge.append(code,send)
     code.focus()
   }
@@ -1206,8 +1207,8 @@ el('bankRefresh').onclick=()=>{
     }catch{
       if(!live()||id!==revision)return
       delete status.dataset.title
+      // Keep a code the owner is typing. The next answer decides about it.
       status.textContent='Abrufstatus nicht erreichbar.'
-      showChallenge(null)
       start.disabled=true
       timer=setTimeout(poll,5000)
     }
