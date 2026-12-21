@@ -351,7 +351,6 @@ function acceptDelta(snapshot){
   cacheRevision(snapshot.revision)
 }
 function cacheRevision(revision){
-  delete el('info').dataset.offline
   data.revision=revision
   // The POST confirmed the delta but supplied no new fingerprints. Wait
   // for a matching authenticated version before persisting this state.
@@ -363,7 +362,11 @@ function cacheRevision(revision){
 let confirmWrite,writeQueue=Promise.resolve()
 function refresh(change,requested,background=false){
   if(!change)return synchronize(null,requested,background)
-  const write=()=>synchronize(change,requested,false)
+  const write=()=>{
+    // A batch that starts now is sent as it is. Later marks open a new one.
+    if(waitingRead===change.body)waitingRead=null
+    return synchronize(change,requested,false)
+  }
   writeQueue=writeQueue.then(write,write)
   return writeQueue
 }
@@ -378,7 +381,8 @@ async function synchronize(change,requested,background){
   saving=!!change
   reading=change?.endpoint==='read'
   let saved=false,created=false
-  if(change)info.textContent='Änderung wird gespeichert …'
+  // Read marks follow every selection and scroll. Only report their errors.
+  if(change&&!reading)info.textContent='Änderung wird gespeichert …'
   try{
     if(change){
       const read=change.endpoint==='read'
@@ -394,7 +398,7 @@ async function synchronize(change,requested,background){
       saved=true
       const result=checkedOwner(await response.json())
       if(read){
-        if(follows(data,result)&&body.keys.every(key=>byKey.get(key)?.read===body.previous)){
+        if(follows(data,result)&&body.keys.every(key=>byKey.get(key)?.read===!body.read)){
           for(const key of body.keys)byKey.get(key).read=body.read
           cacheRevision(result.revision)
           updateReadState(body)

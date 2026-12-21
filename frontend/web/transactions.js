@@ -46,7 +46,7 @@ function discardTransactions(){
   windowStart=windowEnd=-1
   labelAccounts=null
   accountLabels=new WeakMap()
-  activeCategory=resultKey=searchScope=headerKey=null
+  activeCategory=resultKey=searchScope=headerKey=waitingRead=null
   listStatus=''
   for(const collection of [byKey,orders,searchResults,filteredKeys,selected,mounted,plannedReads])collection.clear()
 }
@@ -593,7 +593,9 @@ function mark(indices=mounted.keys()){
 }
 // Sequence rapid toggles against the last requested state, including writes
 // waiting in the queue. Persist and display only server-confirmed changes.
+// Scrolling adds to the waiting batch instead of queueing a request per frame.
 const plannedReads=new Map()
+let waitingRead
 function setRead(rows,read){
   const state=r=>plannedReads.get(r.key)?.read??r.read
   read??=rows.some(r=>!state(r))
@@ -603,10 +605,14 @@ function setRead(rows,read){
     for(let i=0;i<keys.length;i+=4000)setRead(keys.slice(i,i+4000).map(k=>byKey.get(k)),read)
     return
   }
-  const body={keys,read,previous:!read}
+  const joined=waitingRead?.read===read&&waitingRead.keys.length+keys.length<=4000
+  const body=joined?waitingRead:{keys:[],read}
+  body.keys.push(...keys)
   for(const key of keys)plannedReads.set(key,body)
+  if(joined)return
+  waitingRead=body
   refresh({endpoint:'read',body}).finally(()=>{
-    for(const key of keys)if(plannedReads.get(key)===body)plannedReads.delete(key)
+    for(const key of body.keys)if(plannedReads.get(key)===body)plannedReads.delete(key)
   })
 }
 function updateReadState({keys,read}){
