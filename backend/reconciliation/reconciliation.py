@@ -345,16 +345,16 @@ def source_windows(config, attempt):
 
     def contents(data, number, issuer):
         rows = []
+        # Like the writer: Trade Republic supplies booked rows only. Elsewhere cancelled and
+        # rejected transactions are not bookings, and any other unexpected state is refused.
         booked_only = issuer == 'Trade Republic'
-        # Cancelled and rejected transactions are not bookings.
-        entries = [t for t in data['transactions'] if t['status'] not in ('CNCL', 'RJCT')]
+        entries = [t for t in data['transactions']
+                   if (t['status'] == 'BOOK' if booked_only else t['status'] not in ('CNCL', 'RJCT'))]
         counts = Counter(t.get('entry_reference') for t in entries)
         for t in entries:
             side = t['credit_debit_indicator']
             if t['status'] not in ('BOOK', 'PDNG') or side not in ('DBIT', 'CRDT'):
                 raise ValueError('Unexpected AIS status')
-            if booked_only and t['status'] != 'BOOK':
-                continue
             if not booked_only and not t['entry_reference']:
                 raise ValueError('Missing booking reference')
             value = t['transaction_amount']
@@ -370,7 +370,7 @@ def source_windows(config, attempt):
         closing = [b['balance_amount'] for b in data['balances']['balances'] if b['balance_type'] == 'CLBD']
         available = [b['balance_amount'] for b in data['balances']['balances']
                      if b.get('name') == 'Balance of type "AVAILABLE"' and b['balance_amount']['currency'] == 'EUR']
-        if not (available if booked_only else closing):
+        if len(available) != 1 if booked_only else not closing:
             raise ValueError('Missing balance')
         return dict(available=balances(dict(balances=available)), balances=balances(dict(balances=closing)), rows=rows)
 

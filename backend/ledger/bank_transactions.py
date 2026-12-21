@@ -487,13 +487,6 @@ class SnapshotError(ValueError):
 
 def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
     iban = account['number']
-    for t in data['transactions']:
-        # A skipped row could hide a booking. Refuse every state that is neither booked nor pending.
-        if t['status'] not in ('BOOK', 'PDNG'):
-            state = t['status'] if re.fullmatch('[A-Z]{4}', str(t['status'])) else 'missing'
-            raise SnapshotError(f'unexpected booking state ({state})')
-        if t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
-            raise SnapshotError('missing debit or credit indicator')
     if account['bank_code'] == 'TRBKDEBB':
         available, = (x['balance_amount'] for x in data['balances']['balances']
                       if x['name'] == 'Balance of type "AVAILABLE"' and x['balance_amount']['currency'] == 'EUR')
@@ -502,10 +495,11 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
         entries = []
         occurrences = defaultdict(int)
         for t in data['transactions']:
+            # Only booked rows are published. No other state can affect the account.
             if t['status'] != 'BOOK':
                 continue
-            if not t['booking_date']:
-                raise SnapshotError('missing booking date')
+            if t['credit_debit_indicator'] not in ('DBIT', 'CRDT') or not t['booking_date']:
+                raise SnapshotError('missing booking date or debit/credit indicator')
             currency = t['transaction_amount']['currency']
             value = abs(Decimal(t['transaction_amount']['amount']))
             signed = money(-value if t['credit_debit_indicator'] == 'DBIT' else value)
@@ -525,6 +519,12 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
     account['refreshed_at'] = datetime.fromisoformat(data['fetched_at']).isoformat(timespec='seconds').replace('+00:00', 'Z')
     result = []
     for t in data['transactions']:
+        # A skipped row could hide a booking. Refuse every state that is neither booked nor pending.
+        if t['status'] not in ('BOOK', 'PDNG'):
+            state = t['status'] if re.fullmatch('[A-Z]{4}', str(t['status'])) else 'missing'
+            raise SnapshotError(f'unexpected booking state ({state})')
+        if t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
+            raise SnapshotError('missing debit or credit indicator')
         debit = t['credit_debit_indicator'] == 'DBIT'
         side = 'creditor' if debit else 'debtor'
         amount = abs(Decimal(t['transaction_amount']['amount']))

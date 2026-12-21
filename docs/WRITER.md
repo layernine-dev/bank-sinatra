@@ -97,11 +97,13 @@ The IBAN and corresponding BIC must match an existing export account.
 | `FYRST-*.json` | `PBNKDEFF` | Closing balance, booked and pending transactions |
 | `Trade Republic-*.json` | `TRBKDEBB` | Available EUR cash and booked transactions |
 
-Rows in state `CNCL` or `RJCT` are not bookings and are ignored. Any other state except
-`BOOK` and `PDNG`, a missing reference or date and a missing balance make the snapshot
-unusable. The writer then skips only this account and keeps its last publication and read
-time. An import still adds its own bookings. The run names the account and the reason,
-and the [audit](CUTOVER.md) reports `direct_skipped`.
+For Trade Republic only `BOOK` rows count. Every other state is ignored. For DKB and FYRST,
+rows in state `CNCL` or `RJCT` are ignored, and any other state except `BOOK` and `PDNG`
+makes the snapshot unusable. A missing balance also makes it unusable, as does a counted
+row without a date or debit/credit indicator, or for DKB and FYRST without a reference.
+The writer then skips only this account and keeps its last publication and read time. An
+import still adds its own bookings. The run names the account and the reason, and the
+[audit](CUTOVER.md) reports `direct_skipped`.
 
 Trade Republic available cash stays separate from the booked closing balance.
 Adding another bank to `BANKS` alone does not publish its snapshots. FinTS
