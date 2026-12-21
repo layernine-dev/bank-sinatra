@@ -9,10 +9,10 @@ import os
 import random
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 
@@ -241,7 +241,7 @@ def sign_in(credentials, trace):
             try:
                 if challenges > 2:
                     raise RuntimeError('challenge-unsolved')
-                trace['challenge'] = solve(credentials)
+                trace['challenge'] = solve(credentials, deadline)
             except RuntimeError as error:
                 trace['outcome'] = str(error) or 'interactive-challenge'
                 print('Amex CAPTCHA not solved: ' + trace['outcome'], file=sys.stderr)
@@ -275,7 +275,7 @@ def sign_in(credentials, trace):
     raise SystemExit(75)
 
 
-def solve(credentials):
+def solve(credentials, deadline):
     """Click through the image challenge with answers from OpenAI vision.
 
     Returns once the token exists, with the number of vision calls and verify attempts. Without a
@@ -304,7 +304,8 @@ def solve(credentials):
         chosen = set()
         for _ in range(6):
             # New images keep appearing in the clicked tiles of some challenges.
-            if calls == 8 or not state['prompt'] or len(state['tiles']) != state['size'] ** 2:
+            if (calls == 8 or time.monotonic() >= deadline or not state['prompt']
+                    or len(state['tiles']) != state['size'] ** 2):
                 raise RuntimeError('challenge-unsolved')
             calls += 1
             answer = ask(key, model, *snapshot(state, hint))
@@ -344,7 +345,11 @@ def snapshot(state, hint):
     size = state['size']
     if len(state['tiles']) != size * size:
         raise RuntimeError('challenge-grid')
-    left, top, boxes = state['outer'][0], state['outer'][1], [t['box'] for t in state['tiles']]
+    # The boxes refer to the visible part, the clip to the whole document. Without the
+    # scroll offset the screenshot shows the login page instead of the grid.
+    offset = run('return await page.evaluate(()=>[visualViewport.pageLeft,visualViewport.pageTop])')
+    left, top = state['outer'][0] + offset[0], state['outer'][1] + offset[1]
+    boxes = [t['box'] for t in state['tiles']]
     clip = dict(x=left + min(b[0] for b in boxes), y=top + min(b[1] for b in boxes), scale=1,
                 width=max(b[0] + b[2] for b in boxes) - min(b[0] for b in boxes),
                 height=max(b[1] + b[3] for b in boxes) - min(b[1] for b in boxes))
@@ -365,7 +370,7 @@ def ask(key, model, png, question):
         with urlopen(request, timeout=90) as response:
             content = json.load(response)['choices'][0]['message']['content']
         return json.loads(content[content.index('{'):content.rindex('}') + 1])['tiles']
-    except (URLError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise RuntimeError('vision-unavailable') from None
 
 
@@ -428,7 +433,8 @@ def load_session():
         browse('cdp', 'Network.deleteCookies', '--param', 'name=' + cookie['name'],
                '--param', 'domain=' + cookie['domain'], '--param', 'path=' + cookie['path'])
     # any() alone would stop at the first cookie that was set.
-    return any([browse('cdp', 'Network.setCookie', '--params', json.dumps(cookie))['result']['success']
+    # Other local users can read command arguments, so the values go through stdin.
+    return any([browse('cdp', 'Network.setCookie', '--params', '-', script=json.dumps(cookie))['result']['success']
                 for cookie in cookies])
 
 
@@ -449,6 +455,10 @@ def member():
     return False
 
 
+def close(target):
+    browse('cdp', 'Target.closeTarget', '--target', 'browser', '--param', 'targetId:=' + json.dumps(target))
+
+
 def open_page(url):
     """Open url in a visible tab, as input needs one, enlarge its window for a challenge; return its target."""
     before = {t['tabId'] for t in browse('tab', 'list')['tabs']}
@@ -460,16 +470,25 @@ def open_page(url):
             break
         time.sleep(.5)
     else:
+        # A redirect to another host still leaves a tab behind.
+        fresh = [t for t in browse('tab', 'list')['tabs'] if t['tabId'] not in before]
+        if len(fresh) == 1:
+            close(fresh[0]['targetId'])
         raise RuntimeError('No unique Amex tab')
-    browse('tab', fresh[0]['tabId'])
-    # A challenge with four rows is 579 px tall; the small window of the desktop session cuts it off.
-    window = browse('cdp', 'Browser.getWindowForTarget')['result']['windowId']
-    browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
-           '--param', 'bounds:={"windowState":"normal"}')
-    browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
-           '--param', 'bounds:={"left":10,"top":0,"width":1300,"height":870}')
-    wait('innerHeight>=800', 10)
-    return fresh[0]['targetId']
+    target = fresh[0]['targetId']
+    try:
+        browse('tab', fresh[0]['tabId'])
+        # A challenge with four rows is 579 px tall; the small window of the desktop session cuts it off.
+        window = browse('cdp', 'Browser.getWindowForTarget')['result']['windowId']
+        browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
+               '--param', 'bounds:={"windowState":"normal"}')
+        browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
+               '--param', 'bounds:={"left":10,"top":0,"width":1300,"height":870}')
+        wait('innerHeight>=800', 10)
+    except BaseException:
+        close(target)
+        raise
+    return target
 
 
 def collect(transactions_only=False):
@@ -527,17 +546,25 @@ def read(credentials, *, transactions_only):
         save_session()  # Amex rotates cookies during the visit; keep the newest ones.
         return data
     finally:
-        browse('cdp', 'Target.closeTarget', '--target', 'browser', '--param', 'targetId:=' + json.dumps(tab))
+        close(tab)
+
+
+def stop(*_):
+    # Close the tab first. A repeated request must not interrupt that.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit('Amex read terminated')
 
 
 def main():
+    signal.signal(signal.SIGTERM, stop)
     args = sys.argv[1:]
     if args not in (['--transactions'], ['--statements']):
         raise SystemExit('Expected an explicit Amex reader mode from amex.py')
     transactions_only = args == ['--transactions']
     credentials = json.load(sys.stdin)
     if transactions_only:
-        if credentials != {} and not (site.CARD_LOGIN and credentials.get('start') in ('automatic', 'batch')):
+        if credentials != {} and credentials.get('start') != 'batch' and not (
+                site.CARD_LOGIN and credentials.get('start') == 'automatic'):
             raise SystemExit('Unexpected credentials for Amex session read')
     elif (not isinstance(credentials, dict) or credentials.get('start') not in ('batch', 'setup')
           or not all(isinstance(credentials.get(key), str) and credentials[key]
