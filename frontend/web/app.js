@@ -10,6 +10,23 @@ function button(label,action,active=false){
   b.onclick=action
   return b
 }
+// Rebuilding a panel must not send keyboard focus back to the start of the page.
+// Return to the control with the same label, else to the one in the same place.
+function keepFocus(root,build,fallback){
+  const controls=()=>[...root.querySelectorAll('button,summary')]
+  const focused=root.contains(document.activeElement)?document.activeElement:null
+  const label=focused?.textContent,index=controls().indexOf(focused)
+  build()
+  if(!focused||root.contains(document.activeElement))return
+  const next=controls()
+  const target=!root.hidden&&(next.find(x=>x.textContent===label)||next[index])||fallback
+  target?.focus({preventScroll:true})
+}
+// A live region announces every write, even one with the same text.
+function announce(text){
+  const info=el('info')
+  if(info.textContent!==text)info.textContent=text
+}
 const currencies=new Map()
 const decimalFormat=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:20})
 function euros(v,c){
@@ -267,7 +284,7 @@ async function loadSnapshot(signal,force){
     if(el('info').dataset.offline){
       delete el('info').dataset.offline
       if(list.hidden)bankViews.overview()
-      else el('info').textContent=listStatus
+      else announce(listStatus)
     }
     return true
   }
@@ -677,13 +694,25 @@ const paypalReasons={
   currency:'Währungswechsel prüfen',unmatched:'Passende Abbuchung noch offen',
   balance:'Möglicherweise aus PayPal-Guthaben bezahlt',review:'Prüfung erforderlich'
 }
+// A read mark or a background refresh rebuilds the panel for the same booking.
+// Keep its open details and scroll position then.
+let inspected
 function inspect(){
-  const panel=el('inspector')
+  const panel=el('inspector'),key=selected.size===1?shown[selected.values().next().value].key:null
+  const same=key!=null&&key===inspected
+  const open=panel.querySelector('details')?.open,top=panel.scrollTop
+  inspected=key
+  keepFocus(panel,()=>describeSelection(panel),el('list'))
+  if(!same)return
+  if(open)panel.querySelector('details').open=true
+  panel.scrollTop=top
+}
+function describeSelection(panel){
   panel.replaceChildren()
   const summary=!selected.size&&informational(shown[cursor])
   panel.hidden=!selected.size&&!summary
   if(el('list').hidden){panel.hidden=true;return}
-  el('info').textContent=listStatus
+  announce(listStatus)
   if(panel.hidden)return
   const rows=summary?[shown[cursor]]:Array.from(selected,i=>shown[i])
   const single=rows.length===1
