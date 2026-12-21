@@ -798,6 +798,11 @@ def versioned_index():
     return body
 
 
+class Server(ThreadingHTTPServer):
+    # The default backlog of five stalls bursts of parallel requests for a second.
+    request_queue_size = 128
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 20
     protocol_version = 'HTTP/1.1'
@@ -1061,7 +1066,7 @@ def start_tls():
     tls_port = int(os.environ['BANK_TLS_PORT'])
     if not 1 <= tls_port <= 65535 or tls_port == port:
         raise ValueError
-    server = ThreadingHTTPServer((address, tls_port), Handler)
+    server = Server((address, tls_port), Handler)
     server.hosts = {f'{name.rsplit(":", 1)[0]}:{tls_port}' for name in hosts}
     if tls_port == 443:
         server.hosts.update(name.rsplit(':', 1)[0] for name in hosts)
@@ -1074,7 +1079,7 @@ def start_tls():
 
 
 if __name__ == '__main__':
-    server = ThreadingHTTPServer((address, port), Handler)
+    server = Server((address, port), Handler)
     server.hosts = hosts
     if os.getenv('BANK_TLS_PORT'):
         try:
