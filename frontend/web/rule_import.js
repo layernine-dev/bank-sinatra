@@ -25,7 +25,7 @@ window.openRuleImport = function(){
   let conflictRows=0, ambiguousRows=0
   const scope='Alle Jahre'
   const conditions='Händlerregeln gelten für jeden Betrag und jeden Verwendungszweck. Für genauere Vorgaben kannst du stattdessen eine Bedingungsregel anlegen.'
-  const limits='Regeln gelten rückwirkend und für künftige Buchungen in allen Jahren. Sie haben Vorrang vor Bedingungsregeln. Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'
+  const limits='Regeln gelten rückwirkend und für künftige Buchungen in allen Jahren. Sie haben Vorrang vor Konto- und Bedingungsregeln. Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'
   const count=(n,one,many)=>n+' '+(n===1?one:many)
   const numberOfRules=n=>count(n,'Regel','Regeln')
 
@@ -72,7 +72,8 @@ window.openRuleImport = function(){
         g.issues.add('Mögliche Umbuchung')
       if(r.filter_protected&&!r.category.length)g.issues.add('Geschützte Buchung ohne Kategorie, z. B. mögliche Umbuchung')
       if(r.rule)g.issues.add('Regel vorhanden für „'+path(r.rule)+'“')
-      if(r.automatic||r.filter_id)g.issues.add('Bereits automatisch zugeordnet')
+      // A merchant rule also outranks an account rule unless a source category exists.
+      if(r.automatic||r.filter_id||r.owner_rule&&!r.original_category?.length)g.issues.add('Bereits automatisch zugeordnet')
       if(r.filter_conflict)g.issues.add('Widersprüchliche Bedingungsregeln')
       if(r.original_category?.length&&JSON.stringify(r.original_category)!==JSON.stringify(r.category))
         g.issues.add('Abweichung von der importierten Kategorie „'+path(r.original_category)+'“')
@@ -139,7 +140,7 @@ window.openRuleImport = function(){
       g.open?count(g.open,'Buchung erhält','Buchungen erhalten')+' die Kategorie.':'Alle bisherigen Buchungen haben eine Kategorie. Die Regel gilt für künftige Buchungen.'))
     block.append(disclosure('Buchungen prüfen ('+g.rows.length+')',d=>{
       for(const row of g.rows){
-        const status=row.filter_id?'Bedingungsregel':row.automatic?'Händlerregel':row.manual?'Manuell':''
+        const status=row.filter_id?'Bedingungsregel':row.owner_rule?'Kontoregel':row.automatic?'Händlerregel':row.manual?'Manuell':''
         const text=[date(row.booking_date+'T12:00:00'),row.name,euros(row.amount,r.currency),
           path(row.category)||(reasons.length?'Ohne Kategorie':'Neu → '+path(category)),status].filter(Boolean)
         const line=node('p',text.join(' · '))
