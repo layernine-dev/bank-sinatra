@@ -3,7 +3,7 @@
 window.createBankFilters = function(root, onChange){
   const key='bank-sinatra.filters.v1'
   let year, active={period:'all'}, predicate=()=>true
-  let saved=new Map(),appliedBounds=['',''],damaged=false
+  let saved=new Map(),appliedBounds=['',''],damaged=false,appliedName=''
   const conflicts=new Set()
   function stored(){
     const raw=localStorage.getItem(key)
@@ -142,7 +142,7 @@ window.createBankFilters = function(root, onChange){
         case 'none':if(row.category.length)return false;break
         case 'assigned':if(!row.category.length)return false;break
         case 'manual':if(!row.manual)return false;break
-        case 'rule':if(!row.automatic&&!row.filter_id)return false;break
+        case 'rule':if(!row.automatic&&!row.filter_id&&!row.owner_rule)return false;break
         case 'proposal':if(!row.suggestion)return false;break
       }
       return (!party||(row.name||'').toLowerCase().includes(party))&&
@@ -162,7 +162,7 @@ window.createBankFilters = function(root, onChange){
     period.value=c.period||''
     period.hidden=acrossYears(c.period)
     flow.value=c.flow||''
-    preset.value=name
+    preset.value=appliedName=name
     const extra=Object.keys(active).filter(k=>!['period','flow'].includes(k))
     const custom=c.period==='custom'
     edit.textContent=extra.length?'Filter ('+extra.length+') …':'Weitere Filter …'
@@ -178,7 +178,7 @@ window.createBankFilters = function(root, onChange){
     from.setCustomValidity(fields.period.value==='custom'&&!from.value&&!until.value?'Bitte gib ein Start- oder Enddatum ein oder wähle „Alle Jahre“.':'')
     until.setCustomValidity(from.value&&until.value&&from.value>until.value?'Das Enddatum darf nicht vor dem Startdatum liegen.':'')
     for(const field of [min,max]){
-      field.setCustomValidity(field.value&&!validAmount(field.value)?'Bitte gib einen Betrag ohne Vorzeichen ein, zum Beispiel 12,50.':'')
+      field.setCustomValidity(field.value&&!validAmount(field.value)?'Bitte gib einen Betrag ohne Vorzeichen und Tausendertrennzeichen ein, zum Beispiel 1250,00.':'')
     }
     if(max.validity.valid&&max.value&&Number(max.value.replace(',','.'))<Number(min.value.replace(',','.')))
       max.setCustomValidity('„Betrag bis“ darf nicht kleiner sein als „Betrag ab“.')
@@ -247,16 +247,21 @@ window.createBankFilters = function(root, onChange){
     apply(c,true,name)
     dialog.close()
   }
+  // Enter would otherwise submit the form and drop the entered name.
+  fields.title.onkeydown=e=>{
+    if(e.key!=='Enter'||fields.store.disabled)return
+    e.preventDefault()
+    fields.store.click()
+  }
   fields.remove.onclick=async()=>{
     if(await save(selectPreset.value))load(draft())
   }
   function refreshPresets(){
     if(dialog.open)return
     try{
-      const previous=preset.value
       saved=stored()
       syncPresets()
-      if(JSON.stringify(saved.get(previous))===JSON.stringify(active))preset.value=previous
+      if(JSON.stringify(saved.get(appliedName))===JSON.stringify(active))preset.value=appliedName
     }catch{}
   }
   const onStorage=e=>{if(e.key===key||e.key===null)refreshPresets()}
@@ -326,6 +331,7 @@ window.createBankFilters = function(root, onChange){
       active={period:'all'}
       appliedBounds=['','']
       predicate=()=>true
+      appliedName=''
       saved.clear()
       conflicts.clear()
     },
