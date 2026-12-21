@@ -35,7 +35,7 @@ window.bankViews=(()=>{
   }
   // Without a choice, a phone keeps its space for the list. A portfolio's history
   // view has no list, so its chart starts open everywhere.
-  const visible=(a,depot)=>override(a).chart??prefs.chart??(!!depot||!mobileRail.matches)
+  const visible=(a,depot)=>override(a).chart??prefs.chart??(!!depot||!phone.matches)
   const chartType=a=>override(a).type||prefs.type||'auto'
   const stamp=p=>date(p.date+'T12:00:00')
   const byDay=(a,b)=>a.date<b.date?-1:a.date>b.date?1:0

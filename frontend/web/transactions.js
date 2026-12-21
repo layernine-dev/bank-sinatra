@@ -20,9 +20,10 @@ function fitTree(){
   }else tree.open=desktopTreeOpen
 }
 fitTree()
-mobileRail.addEventListener('change',()=>{
-  fitTree()
-  // The width decides whether the chart above the list starts open.
+mobileRail.addEventListener('change',fitTree)
+// A phone, also held sideways, starts with the chart above the list collapsed.
+const phone=window.matchMedia('(max-width:790px),(max-height:500px) and (pointer:coarse)')
+phone.addEventListener('change',()=>{
   if(data&&mode!=='trend')bankViews.overview()
 })
 tree.addEventListener('click',event=>{
