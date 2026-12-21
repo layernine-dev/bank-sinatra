@@ -1043,6 +1043,11 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         elif account.name == old[0]:
             files = _relabel(files, new, old[0])
             accounts = lines(files[ACCOUNTS])
+    # Every other account takes the export's name. Its history, keys and decisions follow.
+    for number in {json.loads(line).get('number') for line in accounts} - FINTS.keys() - {None, ''}:
+        if ACCOUNTS in files and (rename := _verified_rename(number, accounts, existing)):
+            old, new = rename
+            existing = _relabel(existing, old, new[0], choices)
     published = year_lines(existing or files)
     base = year_lines(files)
     previous, incoming, ambiguous, _ = _account_bindings(accounts, existing)
