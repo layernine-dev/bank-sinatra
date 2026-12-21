@@ -23,7 +23,7 @@ removals. At most the first 100 changed bookings are returned. The other
 counts cover protected bookings and remaining conflicts in the match sets.
 A rule with no changes can still affect future bookings.
 
-Manual choices, source categories and merchant rules take precedence. Pending
+Manual choices, source categories, merchant rules and account rules take precedence. Pending
 items, statement summaries, likely internal transfers and other protected
 bookings are excluded. If several matching rules agree on a category it is
 applied once. Different targets leave the booking uncategorized. Use
@@ -41,8 +41,10 @@ dialog before confirmation cancels the draft. No bank collection is requested.
 **Händlerregeln** lists eligible payment partners across all years, grouped
 by the server's rule ID. Include partners without rules to
 create a rule. The same account, normalized name, currency and direction
-(negative or nonnegative) match across all years. The preview lists potentially
-affected rows from the full snapshot. Deletion can uncover a conditional rule, so the
+(negative or nonnegative) match across all years. Pending items, possible card
+closing credits, bookings linked to a PayPal payment and names starting with PayPal,
+Klarna or SumUp are not eligible. The preview lists potentially
+affected rows from the full snapshot. Deletion can uncover an account or conditional rule, so the
 preview identifies potential changes without predicting a replacement.
 Manual decisions and original assignments remain intact.
 
@@ -102,8 +104,9 @@ The first matching account rule wins after manual and merchant choices,
 before conditional filters. Explicit transfer targets are allowed. Pending
 items, confirmed summaries, source conflicts, observations and matched
 payment funding are excluded. Existing source categories are retained by
-default. Set `recheck` to true only with owner instructions to reassess an
-entire imported category. Such rows keep the original value separately and
+default. Set `recheck` to true only with owner instructions to reassess every
+booking whose imported category equals the `category` of that rule. All account
+rules then apply to these rows in order. They keep the original value separately and
 may become uncategorized. The projection is viewer-only. It never rewrites
 the source, publisher decisions or other consumers. Inspect priorities,
 alternatives and assignment counts in **Regeln → Kontoregeln**.
