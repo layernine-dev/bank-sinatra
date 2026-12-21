@@ -89,6 +89,8 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
  .tools,#tree{flex:none}
  #tree[open]{flex:1 1 0}
  #tree>summary{position:sticky;top:0;background:var(--rail-background);z-index:1}
+ /* Keep a focused control clear of the sticky heading, also when aside itself scrolls. */
+ aside,#tree[open]{scroll-padding-top:2.5rem}
 }
 #accounts button{display:grid;grid-template-columns:1.15rem minmax(0,1fr) max-content;gap:.5rem;min-height:2.28rem}
 #accounts button span:nth-child(2){overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -138,7 +140,7 @@ section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 .filters button{border:0;font-weight:530;flex:none;color:var(--muted)}
 .filters button.active:not(.bs-btn){background:var(--selection);color:var(--green)}
 .filters button:not(.active) span{font-weight:450}
-#list{overflow:auto;overflow-anchor:none;min-height:0;flex:1;border-block:1px solid var(--line);--row-height:44px;--day-height:27px}
+#list{overflow:auto;overflow-anchor:none;min-height:0;flex:1;border-block:1px solid var(--line);--row-height:44px;--day-height:27px;scroll-padding-top:29px}
 :root[data-density=regular] #list{--row-height:56px}
 #list:focus-visible{outline-offset:-2px}
 #list:has(+#empty:not([hidden])){flex:none;min-height:0;contain:none}
@@ -276,7 +278,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  #inspector{min-height:0;max-height:48dvh;padding:.55rem .75rem 0}
 }
 @media(max-width:875px){
- #list.standard{--row-height:65px}
+ #list.standard{--row-height:65px;scroll-padding-top:50px}
  :root[data-density=regular] #list.standard{--row-height:76px}
  #list.standard table{min-width:0}
  #list.standard tr:not(.day,.gap){grid-template-columns:32px minmax(0,1fr) minmax(105px,36%)}
