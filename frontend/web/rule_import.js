@@ -203,14 +203,15 @@ window.openRuleImport = function(){
       available+=n
       blocked+=t.items.length-n
     }
-    box.append(node('strong','Geprüfte Buchungen · '+scope),
+    box.append(node('p','Vorschläge für Empfänger und Auftraggeber, die in deinen Buchungen immer wieder vorkommen.'),
       node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+' · '+
-        counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')),
-      node('small','Für Kategorien aus importierten Regelvorlagen werden wiederkehrende Empfänger und Auftraggeber vorgeschlagen. '+conditions))
-    if(conflictRows)box.append(node('p',counted(conflictRows,'Buchung','Buchungen')+
-      ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.'))
-    if(ambiguousRows)box.append(node('p',counted(ambiguousRows,'Buchung','Buchungen')+
-      ' ohne eindeutiges Konto ausgeschlossen.'))
+        counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')))
+    const notes=['Vorgeschlagen werden Kategorien aus importierten Regelvorlagen. Dafür braucht es mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.',
+      limits,conditions]
+    if(conflictRows)notes.push(counted(conflictRows,'Buchung','Buchungen')+
+      ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.')
+    if(ambiguousRows)notes.push(counted(ambiguousRows,'Buchung','Buchungen')+' ohne eindeutiges Konto ausgeschlossen.')
+    box.append(explain(...notes))
     return box
   }
 
@@ -218,9 +219,7 @@ window.openRuleImport = function(){
     const actions=node('div','','catBar')
     actions.append(previews[0],clear)
     panel.replaceChildren(summary())
-    panel.append(node('p',limits),
-      node('small','Mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.'),
-      search,actions,list,previews[1])
+    panel.append(search,actions,list,previews[1])
     updateSelection()
     draw()
     dialog.scrollTop=0

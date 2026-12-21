@@ -307,7 +307,7 @@ window.bankViews=(()=>{
       dispose()
       dispose=()=>{}
       const bar=node('div','','graph-bar')
-      const toggle=button(open?'Diagramm ausblenden':'Diagramm einblenden',()=>{
+      const toggle=button('Diagramm',()=>{
         configure(a,'chart',!open)
         showGraph(a,depot)
         if(!a||a.account_key)save()
@@ -673,7 +673,7 @@ window.bankViews=(()=>{
       node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'),
       node('p','Zum Blättern ziehst du das Diagramm mit der Maus oder wischst seitwärts. Du kannst auch Mausrad, Trackpad oder die Pfeile im Diagramm nutzen. Bewege den Mauszeiger über einen Wert oder tippe ihn an, um Details zu sehen.'),
       node('p','Mit Tab gelangst du ins Diagramm. ← und ↑ wechseln zum vorigen Tag, → und ↓ zum nächsten. Bild ↑ blättert zurück, Bild ↓ vor. Pos1 und Ende springen zum ersten und letzten Wert.'),
-      node('p','„Diagramm ausblenden“ gilt nur für das gewählte Konto. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung.'))
+      node('p','Mit „Diagramm“ blendest du es für das gewählte Konto ein oder aus. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung.'))
     const filters=section(panel,'Auswertung')
     filters.append(node('p','Suche und Filter grenzen die Auswertung ein. Vorgemerkte Umsätze, Umbuchungen und Abrechnungssummen bleiben außen vor. Beträge werden je Währung getrennt addiert.'),
       node('p','PayPal-Hinweise ohne eigene Buchung zählen weder im Diagramm noch in den Summen mit.'))

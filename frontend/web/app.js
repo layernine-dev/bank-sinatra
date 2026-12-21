@@ -10,6 +10,12 @@ function button(label,action,active=false){
   b.onclick=action
   return b
 }
+// One sentence introduces a page. The rest waits here until someone asks for it.
+function explain(...texts){
+  const box=node('details','','explain')
+  box.append(node('summary','So funktioniert es'),...texts.map(text=>node('p',text)))
+  return box
+}
 // Rebuilding a panel must not send keyboard focus back to the start of the page.
 // Return to the same place if the label matches, else to that label, else to the place.
 function keepFocus(root,build,fallback){

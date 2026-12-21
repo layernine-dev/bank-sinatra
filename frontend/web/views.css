@@ -11,6 +11,9 @@
 .graph-bar button,.graph-bar select{font:inherit;min-height:1.9rem;padding:.1rem .5rem}
 .graph-bar button[aria-label]{font-size:1.1rem;min-width:2.2rem;line-height:1}
 .graph-bar button[aria-expanded]{border-color:transparent;color:var(--green)}
+/* aria-expanded already says the state, so the triangle stays silent where that is supported. */
+.graph-bar button[aria-expanded]::before{content:'▸ ';content:'▸ ' / ''}
+.graph-bar button[aria-expanded=true]::before{content:'▾ ';content:'▾ ' / ''}
 .graph-detail{flex:1 1 9rem;text-align:right;font-weight:550}
 /* A narrow pane gets a second line for the day and its arrows, whatever the amount's length. */
 @container pane (width<640px){

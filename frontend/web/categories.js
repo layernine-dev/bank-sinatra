@@ -552,7 +552,8 @@ window.bankCategories=(()=>{
       frame=requestAnimationFrame(draw)
     }
     all.onchange=draw
-    box.append(node('p','Wähle einen Empfänger oder Auftraggeber aus deinen Buchungen. Die Regel gilt in allen Jahren für denselben Namen, dasselbe Konto, dieselbe Währung und dieselbe Umsatzart.'),
+    box.append(node('p','Wähle einen Empfänger oder Auftraggeber aus deinen Buchungen.'),
+      explain('Die Regel gilt in allen Jahren für denselben Namen, dasselbe Konto, dieselbe Währung und dieselbe Umsatzart.'),
       search,label,list)
     if(data.loaded_years.length&&data.importedRules?.length&&window.openRuleImport){
       box.insertBefore(button('Regelvorschläge prüfen …',()=>window.openRuleImport()),search)
@@ -578,8 +579,9 @@ window.bankCategories=(()=>{
     box.append(tabs)
     tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true})
     if(tab==='owner'){
-      box.append(node('p','Die erste passende Regel gilt. Jede Zeile ist eine Alternative. Änderungen übernimmt der Agent.'),
-        node('small','Gezählt werden automatische Zuordnungen über alle Profile und Jahre. Bereits importierte Kategorien bleiben in der Regel erhalten.'))
+      box.append(node('p','Die erste passende Regel gilt. Änderungen übernimmt der Agent.'),
+        explain('Jede Zeile einer Regel ist eine Alternative. Die Zahl nennt die automatischen Zuordnungen über alle Profile und Jahre.',
+          'Bereits importierte Kategorien bleiben in der Regel erhalten.'))
       const counts=new Map()
       for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
       const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
@@ -619,7 +621,8 @@ window.bankCategories=(()=>{
     const rules=data.filters||[], labels=accounts()
     const create=button('+ Regel anlegen',()=>editor([]),true)
     box.append(node('p','Mit einer Bedingungsregel kannst du zum Beispiel alle Ausgaben mit „Miete“ im Verwendungszweck der Kategorie „Wohnen“ zuordnen.'),
-      node('small','Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang vor Bedingungsregeln. Schlagen Bedingungsregeln verschiedene Kategorien vor, bleibt die Buchung ohne Kategorie.'))
+      explain('Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang vor Bedingungsregeln.',
+        'Schlagen Bedingungsregeln verschiedene Kategorien vor, bleibt die Buchung ohne Kategorie.'))
     if(rules.length<100)box.append(create)
     else box.append(node('p','Das Limit von 100 Bedingungsregeln ist erreicht. Lösche zuerst eine Regel, um eine neue anzulegen.'))
     if(rules.length){
