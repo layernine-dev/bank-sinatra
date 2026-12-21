@@ -874,7 +874,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                         elif not any(row.get('source_conflict') for row in a + b):
                             for i, j in links.items():
                                 if chosen is b:
-                                    combine_evidence(b[j], a[i])
+                                    combine_evidence(b[j], a[i], inherit_category=True)
                                 else:
                                     combine_evidence(a[i], b[j])
                         selected = [encode(row) + '\n' for row in chosen]
