@@ -799,7 +799,7 @@ def versioned_index():
 
 
 class Server(ThreadingHTTPServer):
-    # The default backlog of five stalls bursts of parallel requests for a second.
+    # Up to Python 3.14 the default is five, which stalls bursts of parallel requests.
     request_queue_size = 128
 
 
