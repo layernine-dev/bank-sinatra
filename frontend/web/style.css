@@ -210,7 +210,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 /* A new dialog focuses its title and a started refresh its status for screen readers. Neither is a control. */
 :is(#heading,.readBanner>div):focus-visible{outline:none}
 #content{padding:1rem}
-#content form{display:grid;gap:.7rem}
+#content form{display:grid;grid-template-columns:minmax(0,1fr);gap:.7rem}
 #content details{border-top:1px solid var(--line)}
 #content :is(.view-group,.catBooking) details{border:0}
 #content>.line{min-height:2.4rem;margin:0}
