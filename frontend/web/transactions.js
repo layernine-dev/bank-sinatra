@@ -439,7 +439,11 @@ function dayHeader(i){
   const stamp=weekday.format(new Date(day+'T12:00:00'))
   line.append(node('span',stamp))
   const balances=closingBalances.get(accountKey)?.get(day)
-  if(balances)line.append(node('b','Saldo '+totals([...balances.values()])))
+  if(balances){
+    const total=node('b','Saldo ')
+    total.append(...totals([...balances.values()]))
+    line.append(total)
+  }
   line.title=[...line.children].map(c=>c.textContent).join(' · ')
   cell.append(line)
   header.append(cell)

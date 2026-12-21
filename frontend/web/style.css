@@ -54,6 +54,8 @@ summary{padding:.55rem .15rem;font-weight:550}
 p{white-space:pre-wrap;margin:.55rem 0}
 b,#balance,.filters{font-variant-numeric:tabular-nums}
 b{font-weight:570}
+.sum{white-space:nowrap}
+.sum+.sum{margin-inline-start:.9em}
 header,.brand,.line,nav button,.filters,.tools,.settingActions{display:flex;align-items:center;gap:.55rem}
 .line{justify-content:space-between}
 header{padding:.62rem .95rem;border-bottom:1px solid var(--divider);background:var(--page)}

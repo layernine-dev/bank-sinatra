@@ -42,7 +42,7 @@
 #portfolio{flex:1;overflow:auto;min-height:0;font-variant-numeric:tabular-nums}
 #portfolio>.view-setting{padding:.35rem 1rem}
 #portfolio>button,#portfolio>p{margin:.65rem 1rem}
-#portfolio h2{padding:.55rem 1rem;font-size:1rem;background:var(--page);border-block:1px solid var(--line)}
+#portfolio h2{display:flex;justify-content:space-between;gap:1rem;padding:.55rem 1rem;font-size:1rem;background:var(--page);border-block:1px solid var(--line)}
 #portfolio .holding{
  display:grid;grid-template-columns:minmax(0,1.7fr) minmax(0,1fr) minmax(8rem,max-content);gap:.7rem;
  align-items:center;padding:.5rem 1rem;border-bottom:1px solid var(--line);overflow-wrap:anywhere

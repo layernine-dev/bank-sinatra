@@ -438,10 +438,19 @@ window.bankViews=(()=>{
     }
     for(const g of items)g.amount=decimalSum(g.rows)
     items.sort((a,b)=>a.currency.localeCompare(b.currency)||Math.abs(b.amount)-Math.abs(a.amount))
+    const several=items.some(g=>g.currency!==items[0].currency)
     for(const sign of [-1,1]){
+      const title=sign<0?'Ausgaben':'Einnahmen'
       const group=items.filter(g=>sign*Number(g.amount)>0)
-      view.append(node('h2',(sign<0?'Ausgaben':'Einnahmen')+' · '+(totals(group)||'–')))
+      if(!group.length)view.append(node('h2',title+' –'))
+      let currency
       for(const g of group){
+        if(currency!==g.currency){
+          currency=g.currency
+          const heading=node('h2',title+(several?' in '+currency:'')+' ')
+          heading.append(...totals(group.filter(x=>x.currency===currency)))
+          view.append(heading)
+        }
         const row=node('div','','holding')
         row.append(node('span',path(g.category)||'Ohne Kategorie'),node('small',counted(g.rows.length,'Buchung','Buchungen')),node('b',euros(g.amount,g.currency)))
         view.append(row)
@@ -487,7 +496,7 @@ window.bankViews=(()=>{
       el('balance').textContent=''
       el('caption').textContent=unboundDepot?'Separater Import':'Depot ohne eindeutige Kontozuordnung'
     }else{
-      el('balance').textContent=totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[]))
+      el('balance').replaceChildren(...totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[])))
       el('caption').textContent=a?.updated?'Kontostand vom '+date(a.updated):a?'Kontostand':
         counted(profileAccounts().length,'Konto','Konten')+' · Aktuelle Kontostände'
     }

@@ -93,6 +93,7 @@ function decimalSum(items){
   const digits=String(sum<0n?-sum:sum).padStart(scale+1,'0')
   return (sum<0n?'-':'')+(scale?digits.slice(0,-scale)+'.'+digits.slice(-scale):digits)
 }
+// One element per currency. A dot between them would stand next to a minus sign.
 function totals(items){
   const groups=new Map()
   for(const entry of items){
@@ -100,7 +101,7 @@ function totals(items){
     if(!groups.has(entry.currency))groups.set(entry.currency,[])
     groups.get(entry.currency).push(entry)
   }
-  return [...groups].map(([currency,rows])=>euros(decimalSum(rows),currency)).join(' · ')
+  return [...groups].flatMap(([currency,rows],i)=>[i?' ':'',node('span',euros(decimalSum(rows),currency),'sum')])
 }
 const day=new Intl.DateTimeFormat('de-DE',{dateStyle:'medium'})
 // Banks also report value dates such as 30 February. Show calendar dates as sent.
@@ -768,12 +769,16 @@ function describeSelection(panel){
   const single=rows.length===1
   const r=rows[0]
   const line=node('div','','line')
-  const booked=single?[]:rows.filter(row=>row.booked)
-  const pending=single?[]:rows.filter(row=>!row.booked)
-  const amount=single?value(r,'amount'):[booked.length?'Gebucht '+totals(booked):'',
-    pending.length?'Vorgemerkt '+totals(pending):''].filter(Boolean).join(' · ')
+  const amount=node('b',single?value(r,'amount'):'')
+  if(!single)for(const [label,booked] of [['Gebucht',true],['Vorgemerkt',false]]){
+    const group=rows.filter(row=>!!row.booked===booked)
+    if(!group.length)continue
+    const part=node('span',label+' ','sum')
+    part.append(...totals(group))
+    amount.append(' ',part)
+  }
   line.append(node('strong',single?r.name||accountLabel(r):whole(rows.length)+' Buchungen ausgewählt'),
-    node('b',amount),
+    amount,
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
   panel.scrollTop=0
@@ -1180,7 +1185,7 @@ el('bankRefresh').onclick=()=>{
       if(optional&&!p.paused)hints.push('Manchmal verlangt die Bank beim Abruf '+
         ({App:'eine Freigabe in ihrer App',mTAN:'einen Code per SMS',BestSign:'eine Freigabe mit BestSign'}[optional]||'eine Freigabe ('+optional+')')+'.')
       if(p?.renew_at)hints.push('Enable Banking · Zugriff bis '+new Date(p.renew_at).toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.')
-      if(hints.length)auth.append(hint(hints.join('\n')))
+      if(hints.length)auth.append(auth.textContent&&' ',hint(hints.join('\n')))
       const receipt=row.insertCell()
       if(doc){
         const label=doc.not_expected?'Kein Umsatz':doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
