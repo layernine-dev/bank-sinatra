@@ -126,12 +126,17 @@ def main():
         if start is None and payload:
             # Stays after an interruption and after a login that Amex did not confirm.
             paused.touch(mode=0o600)
+        # The reader has to close its tab before the lock is released. It stops when its input ends, which needs no
+        # permission to signal another user and also happens if this process is killed. The reader inherits the lock
+        # for that case, unless BOT closes extra descriptors as sudo does.
         with subprocess.Popen(site.BOT + [sys.executable, '-I',
-                               str(Path(__file__).with_name('amex_reader.py')), mode],
-                              cwd='/var/tmp', stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as reader:
-            # The reader has to close its tab before this process releases the lock.
-            signal.signal(signal.SIGTERM, lambda *_: reader.terminate())
-            output, _ = reader.communicate(json.dumps(payload))
+                               str(Path(__file__).with_name('amex_reader.py')), mode], cwd='/var/tmp',
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              pass_fds=[lock.fileno()]) as reader:
+            reader.stdin.write(json.dumps(payload) + '\n')
+            reader.stdin.flush()
+            signal.signal(signal.SIGTERM, lambda *_: reader.stdin.close())
+            output = reader.stdout.read()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         result = subprocess.CompletedProcess(reader.args, reader.returncode, output)
         if start is None and result.returncode and json.loads(output or '{}').get('unconfirmed_login') is False:

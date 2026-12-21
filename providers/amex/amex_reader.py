@@ -12,6 +12,7 @@ import re
 import signal
 import subprocess
 import sys
+import threading
 import time
 from urllib.request import Request, urlopen
 
@@ -565,13 +566,28 @@ def stop(*_):
     raise SystemExit('Amex read terminated')
 
 
+def watch_input():
+    """Stop when amex.py closes the input or no longer exists. End hard if the cleanup hangs."""
+    # sys.stdin would hold a lock that the interpreter needs on exit.
+    while os.read(0, 1):
+        pass
+    # A signal to the process may miss the main thread and leave its browser command running.
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+    time.sleep(45)  # statement_batch.py kills amex.py after 60 seconds
+    try:
+        os.write(1, json.dumps(dict(unconfirmed_login=unconfirmed_login)).encode())
+    finally:
+        os._exit(1)
+
+
 def main():
     signal.signal(signal.SIGTERM, stop)
     args = sys.argv[1:]
     if args not in (['--transactions'], ['--statements']):
         raise SystemExit('Expected an explicit Amex reader mode from amex.py')
     transactions_only = args == ['--transactions']
-    credentials = json.load(sys.stdin)
+    credentials = json.loads(sys.stdin.readline())
+    threading.Thread(target=watch_input, daemon=True).start()
     if transactions_only:
         if credentials != {} and credentials.get('start') != 'batch' and not (
                 site.CARD_LOGIN and credentials.get('start') == 'automatic'):
