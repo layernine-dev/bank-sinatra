@@ -372,7 +372,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     years = sorted([int(f.stem) for f in folder.glob('[0-9][0-9][0-9][0-9].jsonl')], reverse=True)
     records, categories = [], {tuple(c) for c in extra_categories if c}
     history = defaultdict(list)
-    amounts = defaultdict(list)
+    amounts = defaultdict(lambda: defaultdict(list))
     known_transfers = set()
     # A range filters output only. Suggestions and their validation on save
     # must use the same history even when the save targets just one year.
@@ -422,13 +422,15 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             if group[1]:
                 history[group].append(category)
         if row['booked'] and amount:
-            amounts[row['currency'], amount].append(row)
+            amounts[row['currency'], amount][date.fromisoformat(row['booking_date']).toordinal()].append(row)
 
     def candidates(row):
-        for other in amounts[row['currency'], -row['amount']]:
+        days = amounts.get((row['currency'], -row['amount']))
+        if not days:
+            return
+        day = date.fromisoformat(row['booking_date']).toordinal()
+        for other in (r for near in range(day - 3, day + 4) for r in days.get(near, ())):
             if (other['account'], other['account_number']) == (row['account'], row['account_number']):
-                continue
-            if abs((date.fromisoformat(row['booking_date']) - date.fromisoformat(other['booking_date'])).days) > 3:
                 continue
             if frozenset((row['account_number'], other['account_number'])) not in known_transfers:
                 continue
@@ -540,16 +542,18 @@ def paypal_archive(snapshot, rows):
 
 def paypal_candidates(snapshot, rows, wallet):
     """Only booked, mutually unique, same-currency funding is eligible."""
-    funding = [r for r in rows if r['booked'] and (r['account'], r['account_number']) != wallet
-               and 'paypal' in ((r['name'] or '') + ' ' + (r['purpose'] or '')).casefold()]
+    funding = defaultdict(list)
+    for r in rows:
+        if (r['booked'] and (r['account'], r['account_number']) != wallet
+                and 'paypal' in ((r['name'] or '') + ' ' + (r['purpose'] or '')).casefold()):
+            funding[r['currency'], Decimal(r['amount'])].append(r)
     uses = Counter()
     payments = []
     for payment in snapshot['payments']:
         day = date.fromisoformat(payment['day'])
         value = abs(Decimal(payment['amount'])) * (1 if payment.get('credit') else -1)
-        candidates = [r for r in funding if r['currency'] == payment['currency']
-                      and Decimal(r['amount']) == value
-                      and 0 <= (date.fromisoformat(r['booking_date']) - day).days <= 7]
+        candidates = [r for r in funding.get((payment['currency'], value), ())
+                      if 0 <= (date.fromisoformat(r['booking_date']) - day).days <= 7]
         uses.update(id(r) for r in candidates)
         payments.append((payment, value, candidates))
     for payment, value, candidates in payments:
