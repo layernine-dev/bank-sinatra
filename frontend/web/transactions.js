@@ -240,9 +240,9 @@ function render(reset=true){
   el('title').textContent=a?accountLabel(a):account||'Alle Konten'
   const id=JSON.stringify(category)
   if(!activeCategory?.isConnected||activeCategory.dataset.category!==id){
-    activeCategory?.classList.remove('active')
+    if(activeCategory)setCurrent(activeCategory,false)
     activeCategory=[...el('categories').querySelectorAll('[data-category]')].find(item=>item.dataset.category===id)
-    activeCategory?.classList.add('active')
+    if(activeCategory)setCurrent(activeCategory,true)
   }
   el('clear').hidden=!category.length
   el('clear').textContent=path(category)+' ×'

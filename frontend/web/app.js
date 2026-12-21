@@ -367,7 +367,7 @@ function acceptDelta(snapshot){
   if(changedRows)indexRows()
   if(changedTree){
     advanced.update(data,year)
-    bankCategories.render(el('categories'))
+    categoryTree()
   }
   render(false)
   cacheRevision(snapshot.revision)
@@ -566,6 +566,17 @@ function profileBar(){
 }
 function sidebar(){
   profileBar()
+  keepFocus(el('accounts'),accountList)
+  categoryTree()
+}
+function categoryTree(){
+  keepFocus(el('categories'),()=>bankCategories.render(el('categories')))
+}
+function setCurrent(b,on){
+  b.classList.toggle('active',on)
+  b.setAttribute('aria-current',String(on))
+}
+function accountList(){
   const nav=el('accounts')
   nav.replaceChildren()
   function add(name,balances=[],updated,key='',label=name){
@@ -576,9 +587,10 @@ function sidebar(){
       account=name
       accountKey=key
       mode=depot?'trend':'transactions'
-      for(const entry of nav.querySelectorAll('button'))entry.classList.toggle('active',entry===b)
+      for(const entry of nav.querySelectorAll('button'))setCurrent(entry,entry===b)
       render()
-    },!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
+    })
+    setCurrent(b,!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
     b.classList.toggle('depot',!!depot)
     const icon=node('span','','accountIcon')
     icon.classList.add(!name?'all':b.classList.contains('depot')?'securities':/visa|amex|mastercard|credit|advanzia|karte/i.test(name)?'card':/spar|tagesgeld|festgeld/i.test(name)?'saving':'bank')
@@ -597,7 +609,6 @@ function sidebar(){
     if(group!==fullPath)nav.append(node('h2',group=fullPath,a.display_group?'customSection':''))
     add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
   }
-  bankCategories.render(el('categories'))
 }
 function createCategory(assign){
   const assigning=typeof assign==='function'
