@@ -403,6 +403,8 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         snapshot = json.loads(Path(snapshot_path).read_bytes())
         project_paypal(snapshot, accounts, rows, choices, preview=True, aliases=aliases)
         years = sorted(set(years) | {date.fromisoformat(p['day']).year for p in snapshot['payments']}, reverse=True)
+    else:
+        retired_purchases(rows, choices, aliases)
     if year_range is not None:
         selected_years = {y for y in years if year_range[0] <= y <= year_range[1]}
     selected = {f'{int(y):04d}' for y in selected_years} if selected_years is not None else {f'{int(year):04d}'}
@@ -605,10 +607,59 @@ def source_category(row):
         row['category'] = row.pop('original_category')
 
 
+def purchase_category(purchase, funding, own, inherited, choices, aliases):
+    """The owner's decision, then the purchase's own source category, then the one of its funding debit."""
+    key = identity(purchase)
+    if funding:
+        debit = identity(funding)
+        origin = aliases.get(debit, debit)
+        if 'pending:' + origin in choices:
+            # A choice on the pending debit describes the purchase. Retain one
+            # expense and keep the eventual funding legs as internal transfers.
+            selected = choices[origin]
+            choices.pop(debit, None)
+            aliases.pop(debit, None)
+            if key not in choices and selected != ['Umbuchungen']:
+                choices[key] = selected
+                aliases[key] = origin
+    if key in choices:
+        return choices[key]
+    # A transfer category describes the funding leg, not what was bought.
+    if own in ([], ['Automatisch', 'PayPal']) and inherited and inherited[0] != 'Umbuchungen':
+        return inherited
+    return own
+
+
+def retired_purchases(rows, choices, aliases):
+    """Payments outside the window keep their links, but the owner can still decide on the purchase.
+
+    The published category may be an earlier decision or a transfer category.
+    Both legs keep their source category in paypal_original.
+    """
+    debits = {}
+    for row in rows:
+        if row.get('paypal_status') == 'matched' and not row.get('paypal_payment'):
+            debits[identity(row)] = row
+            debits[row.get('paypal_event'), Decimal(row['amount'])] = row
+    for row in rows:
+        if not row.get('paypal_payment'):
+            continue
+        funding, inherited = None, []
+        if row.get('paypal_status') == 'matched':
+            funding = debits.get((row['paypal_payment'], Decimal(row['amount']))) or debits.get(row.get('pair_key'))
+            # Without its debit, for example on a deleted account, only the published category is left.
+            inherited = funding.get('paypal_original', []) if funding else row['category']
+        own = row.get('paypal_original', row['category'])
+        row.pop('original_category', None)
+        row['category'] = purchase_category(row, funding, own, inherited, choices, aliases)
+
+
 def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=None):
     """Publish booked payments once, deriving only the wallet side of external funding."""
     if aliases is None:
         aliases = {}
+    archived = paypal_archive(snapshot, rows)
+    retired_purchases([r for r in rows if id(r) in archived], choices, aliases)
     wallets = [a for a in accounts if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']]
     if len(wallets) != 1:
         return
@@ -621,7 +672,6 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         wallet.update(balances=balances, refreshed_at=snapshot['as_of'])
     if not snapshot['payments'] and not snapshot.get('window_start'):
         return
-    archived = paypal_archive(snapshot, rows)
     rows[:] = [r for r in rows if id(r) in archived or (r['account'], r['account_number']) != binding
                or not str(r['id']).startswith(('paypal:', 'paypal-funding:'))]
     by_value = defaultdict(list)
@@ -709,28 +759,13 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         merchant = ' '.join((p.get('merchant') or '').casefold().split())
         if purchases and merchant and merchant == ' '.join((purchase['name'] or '').casefold().split()):
             purchase['paypal_verified'] = True
-        category = choices.get(identity(purchase))
-        if status == 'matched':
-            # A choice on the pending debit describes the purchase. Retain one
-            # expense and keep the eventual funding legs as internal transfers.
-            if pending_key:
-                selected = choices[pending_key]
-                choices.pop(funding_key, None)
-                aliases.pop(funding_key, None)
-                if not category and selected != ['Umbuchungen']:
-                    category = selected
-                    choices[identity(purchase)] = category
-                    aliases[identity(purchase)] = pending_key
-            if not category and purchase['category'] not in ([], ['Automatisch', 'PayPal']):
-                category = purchase['category']
-            # A transfer category describes the funding leg, not what was bought.
-            if not category and funding['category'][:1] != ['Umbuchungen']:
-                category = funding['category']
+        matched = funding if status == 'matched' else None
+        purchase['category'] = purchase_category(purchase, matched, purchase['category'],
+                                                 matched['category'] if matched else [], choices, aliases)
+        if matched:
             for row, opposite in ((funding, transfer or purchase), (transfer, funding)):
                 if row:
                     row.update(paypal_original=row['category'], category=['Umbuchungen'],
                                paypal_status='matched', paypal_event=p['id'],
                                pair=opposite['account'], pair_key=identity(opposite))
             purchase.update(pair=funding['account'], pair_key=identity(funding))
-        if category:
-            purchase['category'] = category
