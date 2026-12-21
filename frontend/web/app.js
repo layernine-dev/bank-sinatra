@@ -972,46 +972,56 @@ el('retry').onclick=()=>{
 }
 el('columns').onclick=()=>{
   const panel=popup('Spalten')
-  const persist=(k,control)=>{
+  function draw(focus){
     try{localStorage.setItem(storage,JSON.stringify(columns));localStorage.setItem('bank-sinatra.columns-v2','1')}catch{}
     if(!columns.includes(sort)&&(sort!=='booking_date'||direction!==-1)){
       sortTransactions('booking_date',-1)
     }else table()
-    draw(k,control)
+    list()
+    // Every change rebuilds the rows. Stay on the control just used.
+    const target=panel.querySelector(focus)
+    ;(target.disabled?target.parentElement.querySelector('button:enabled'):target).focus()
   }
-  function draw(changed,control){
-    panel.replaceChildren()
-    for(const k of new Set([...columns,...Object.keys(labels)])){
-      const line=node('div','','line')
-      const label=node('label'),check=node('input')
-      check.type='checkbox'
-      check.checked=columns.includes(k)
-      check.disabled=k==='amount'
-      check.onchange=()=>{
-        columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
-        persist(k,'input')
-      }
-      label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
-      line.append(label)
-      const i=columns.indexOf(k)
-      if(i>0){
-        const move=button('Nach links',()=>{
-          columns.splice(i,1)
-          columns.splice(i-1,0,k)
-          persist(k,'button')
-        })
-        move.setAttribute('aria-label','Spalte '+labels[k]+' nach links verschieben')
-        line.append(move)
-      }
-      panel.append(line)
-      // Every change rebuilds the rows. Stay on the control just used.
-      if(k===changed)(line.querySelector(control)||check).focus()
+  function line(k){
+    const row=node('div','','line'),label=node('label'),check=node('input')
+    row.dataset.column=k
+    check.type='checkbox'
+    check.checked=columns.includes(k)
+    check.disabled=k==='amount'
+    check.onchange=()=>{
+      columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
+      draw('[data-column='+k+'] input')
     }
-    const reset=button('Standard wiederherstellen',()=>{columns=defaults.slice();persist(null)})
-    panel.append(reset)
-    if(changed===null)reset.focus()
+    label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
+    row.append(label)
+    panel.append(row)
+    return row
   }
-  draw()
+  function list(){
+    panel.replaceChildren(node('small','Die oberste Spalte steht in der Liste ganz links.'))
+    columns.forEach((k,i)=>{
+      const row=line(k)
+      for(const [arrow,to,side] of [['↑',i-1,'links'],['↓',i+1,'rechts']]){
+        const move=button(arrow,()=>{
+          columns.splice(i,1)
+          columns.splice(to,0,k)
+          draw('[data-column='+k+'] [data-to='+side+']')
+        })
+        move.dataset.to=side
+        move.title='Spalte '+labels[k]+' weiter nach '+side
+        move.setAttribute('aria-label',move.title)
+        move.disabled=!columns[to]
+        row.append(move)
+      }
+    })
+    const more=Object.keys(labels).filter(k=>!columns.includes(k))
+    if(more.length)panel.append(node('h3','Weitere Spalten'))
+    more.forEach(line)
+    const reset=button('Standard wiederherstellen',()=>{columns=defaults.slice();draw('#columnReset')})
+    reset.id='columnReset'
+    panel.append(reset)
+  }
+  list()
 }
 el('keys').onclick=()=>bankViews.help()
 document.onkeydown=e=>{
