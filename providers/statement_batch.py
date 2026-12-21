@@ -195,6 +195,8 @@ def collect(state):
         nonce = json.loads(f.read(256))
     if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
         return
+    # Private callbacks can fail. Evaluate the plan before the state claims a running batch.
+    plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
     state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
                  started_at=int(time.time()), failures={})
     for bank in state['pending']:
@@ -204,7 +206,6 @@ def collect(state):
     state.setdefault('counts', dict.fromkeys(COMMANDS))
     delivery = state.setdefault('delivery', {})
     outcomes = state.setdefault('outcomes', {})
-    plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
     for bank in state['pending'].copy():
         if bank == 'Amex' and not AMEX_READY.exists():
             state['pending'].remove(bank)
@@ -212,7 +213,9 @@ def collect(state):
             outcomes[bank] = 'paused'
             save(state)
             continue
-        STATE.with_name('step').unlink(missing_ok=True)
+        # An interrupted reader can leave its progress and prompt behind.
+        for name in ('step', 'challenge'):
+            STATE.with_name(name).unlink(missing_ok=True)
         state['active'] = bank
         save(state)
         try:
@@ -252,7 +255,8 @@ def collect(state):
                 outcomes[bank] = 'paused'
                 save(state)
                 print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
-            elif site.STATEMENT_PLAN and bank not in site.WEEKLY and bank not in site.WEEKLY_READS():
+            elif (site.STATEMENT_PLAN and bank not in site.WEEKLY
+                    and bank not in (site.WEEKLY_READS() if site.WEEKLY_READS else ())):
                 # Keep an unavailable document eligible without blocking the next balance batch.
                 state['pending'].remove(bank)
                 state['counts'][bank] = 0
@@ -316,10 +320,24 @@ def current_step():
         return None
 
 
+def interrupted():
+    """A collector holds the exclusive lock for its entire run. A free lock proves that it stopped."""
+    try:
+        with (STATE.parent / 'lock').open('a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            # It may have finished between the first read and this lock.
+            return json.loads(STATE.read_text())['status'] == 'running'
+    except BlockingIOError:
+        return False
+
+
 def viewer_batch(change):
     """Only expose the reader list, progress and current challenge to the viewer."""
     state = json.loads(STATE.read_text()) if STATE.exists() else {}
     action = change.get('action')
+    if action == 'status' and state.get('status') == 'running' and interrupted():
+        state.update(status='failed')
+        state.pop('active', None)
     if action == 'status' or action == 'answer':
         result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes', 'readers', 'started_at', 'failures')}
         if REQUEST.exists():
