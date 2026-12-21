@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import fcntl
 import json
@@ -205,6 +205,18 @@ def booking_links(before, after):
     return links
 
 
+def corrected(prior, current):
+    """The same source reports one booking under another day or amount. An id alone can be reused."""
+    if (type(prior['id']) is not type(current['id']) or prior['id'] != current['id']
+            or not banking_ledger.usable_reference(prior['id']) or prior['currency'] != current['currency']):
+        return False
+    days = abs((date.fromisoformat(prior['booking_date']) - date.fromisoformat(current['booking_date'])).days)
+    repriced = Decimal(prior['amount']) != Decimal(current['amount'])
+    if days > 7 or bool(days) == repriced:
+        return False
+    return bool(booking_links([dict(prior, id=None)], [dict(current, id=None)]))
+
+
 def corroborated(a, b):
     """Independent payment evidence beyond a shared merchant name."""
     usable = banking_ledger.usable_reference
@@ -252,7 +264,7 @@ def combine_evidence(primary, other, *, inherit_category=False):
 def link_decisions(records, published, choices):
     """Retain a decision across a provider id change only on reciprocal evidence.
 
-    Returns the ids of pending rows that carried fields from their last publication.
+    Returns the ids of rows that carried fields from a publication outside their bucket.
     """
     def bucket(row):
         return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
@@ -302,9 +314,24 @@ def link_decisions(records, published, choices):
         if origin in choices and uid not in choices:
             row['decision_origin'] = origin
             carried.add(id(row))
+
+    def by_id(groups):
+        index = defaultdict(list)
+        for row in (row for rows in groups.values() for row in rows):
+            index[row['account_number'], row['account'], type(row['id']), row['id']].append(row)
+        return index
+    # A correction moves a booking to another bucket under its own id. Its earlier
+    # version makes no claim on the bookings that remain in the bucket it left.
+    corrections, final = {}, by_id(after)
+    for key, old in by_id(before).items():
+        new = final.get(key, [])
+        old = [row for row in old if len(new) == 1 and corrected(row, new[0])]
+        if len(old) == 1 and not old[0].get('source_conflict'):
+            corrections[id(old[0])] = old[0], new[0]
     for key, old in before.items():
+        old = [row for row in old if id(row) not in corrections]
         new = after.get(key, [])
-        if not new:
+        if not (old and new):
             continue
         origins = [origin_of(row) for row in old]
         links = booking_links(old, new)
@@ -352,6 +379,19 @@ def link_decisions(records, published, choices):
                 continue
             if banking_ledger.identity(row) not in choices:
                 row['decision_origin'] = origin
+    # The earlier keys and the owner's decision follow the corrected booking.
+    for prior, current in corrections.values():
+        if current.get('source_conflict'):
+            continue
+        uid = banking_ledger.identity(prior)
+        chain = [uid, prior.get('previous_key'), *prior.get('previous_keys', []),
+                 current.get('previous_key'), *current.get('previous_keys', [])]
+        current['previous_keys'] = list(dict.fromkeys(k for k in chain if k))
+        origin = origin_of(prior)
+        if (origin in choices and 'decision_origin' not in current
+                and banking_ledger.identity(current) not in choices):
+            current['decision_origin'] = origin
+        carried.add(id(current))
     return carried
 
 
@@ -703,6 +743,20 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
 
     base, old = group(rows), group(year_lines(existing))
     categories = {}
+    def without_corrected(items, source, since=''):
+        """Drop earlier copies of bookings that `source` now reports under another day or amount."""
+        reported = defaultdict(list)
+        for row in (json.loads(line, parse_float=Number) for line in source):
+            if row['booked']:
+                reported[type(row['id']), row['id']].append(row)
+        kept = []
+        for line in items:
+            row = json.loads(line, parse_float=Number)
+            found = reported.get((type(row['id']), row['id']), ())
+            if not (row['booked'] and row['booking_date'] >= since and len(found) == 1 and corrected(row, found[0])):
+                kept.append(line)
+        return kept
+
     for binding, data in snapshots.items():
         if binding in ambiguous:
             continue
@@ -721,6 +775,12 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             for t in data['transactions']:
                 uid = 'ais:' + t['entry_reference']
                 details[uid] = None if uid in details else t
+        old[binding] = without_corrected(old[binding], base[binding])
+        if details:
+            # Only inside the requested range does a missing earlier version prove the correction.
+            since = (datetime.fromisoformat(data['fetched_at']).date() - timedelta(days=89)).isoformat()
+            for published in (base, old):
+                published[binding] = without_corrected(published[binding], direct, since)
         sources = [(incoming.get(binding), base[binding]), (previous.get(binding), old[binding]), (balance, direct)]
         try:
             timed = [(datetime.fromisoformat(json.loads(line).get('refreshed_at')), line, items)
