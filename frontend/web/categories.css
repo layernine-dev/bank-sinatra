@@ -5,8 +5,17 @@
 #categories .catBar button+button{flex:none;color:var(--green);font-size:.84rem;min-height:1.9rem}
 #categories .catGroup{margin-left:min(.85rem,5%);padding:0}
 #categories .catEdit{font-weight:550}
+/* Rows with rules name their number in the title and always keep the link. */
+@media(hover:hover){
+ #categories .catBar:not(:hover,:focus-within,:has(.active)) .catEdit:not([title*=" · "]){opacity:0}
+}
 #popup:has(.catView){width:min(94vw,48rem)}
 .catView{display:grid;grid-template-columns:minmax(0,1fr);gap:.8rem}
+/* The script focuses this container on opening. It is not a control. */
+.catView:focus-visible{outline:none}
+.catBar:has(>[aria-pressed]){justify-self:start;gap:2px;padding:2px;background:var(--track);border-radius:8px}
+.catBar>[aria-pressed]:not(.bs-btn){border:0;border-radius:6px;background:none}
+.catBar>[aria-pressed=true]:not(.bs-btn){background:var(--raised);color:var(--ink);font-weight:600;box-shadow:0 1px 3px #0002}
 .catView :is(button,input,select){min-height:2.25rem;min-width:0}
 .catView :is(button,select){overflow-wrap:anywhere}
 .catView button{white-space:normal;height:auto}
@@ -17,6 +26,8 @@
 .catView p:empty,.catResult:empty{display:none}
 .catView .catSort{border-bottom:1px solid var(--line);padding:.26rem 0;cursor:grab}
 .catSort span{flex:1}
+/* Keep "save" in view below a long list. */
+.catView:has(.catSort)>.catBar:last-child{position:sticky;bottom:0;margin-bottom:-1rem;padding:.7rem 0;background:var(--surface);border-top:1px solid var(--line)}
 .catSort button{width:2.4rem}
 .catView .catRule{display:grid;gap:.22rem;text-align:left;width:100%;padding:.65rem .8rem;justify-content:stretch}
 .catView div .catRule+button{margin-top:.4rem}

@@ -63,6 +63,8 @@
 .view-group small{margin:.3rem 0 .6rem}
 .view-setting{display:flex;gap:.6rem;align-items:center;justify-content:space-between;min-height:2.4rem}
 .view-setting select{max-width:60%;text-overflow:ellipsis}
+.view-setting input{margin:0}
+.view-setting:has(>kbd){display:grid;grid-template-columns:minmax(0,10rem) minmax(0,1fr);justify-items:start}
 .view-setting kbd{
  border-radius:.3rem;border:1px solid var(--divider);border-bottom-width:2px;background:var(--page);
  font:inherit;font-size:.92em;padding:.1rem .45rem;white-space:nowrap

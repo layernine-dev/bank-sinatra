@@ -3,7 +3,7 @@
  padding:.1rem;max-width:100%
 }
 .bf-bar>button,.bf-bar>select{flex:none;max-width:16rem;border-color:var(--control)}
-.bf-dialog{width:min(94vw,43rem);max-height:92dvh;overscroll-behavior:contain}
+.bf-dialog{--top:4dvh;width:min(94vw,43rem);overscroll-behavior:contain}
 .bf-dialog form{margin:0}
 .bf-head,.bf-actions{
  display:flex;align-items:center;justify-content:space-between;gap:.5rem;
@@ -21,8 +21,7 @@
  font-size:.84rem;color:var(--muted);gap:.12rem
 }
 .bf-dialog :is(input,select){
- width:100%;min-width:0;font-size:.93rem;color:var(--ink);
- padding:.3rem .45rem;border-color:var(--divider)
+ width:100%;min-width:0;height:2.3rem;font-size:.93rem;color:var(--ink);padding:.3rem .45rem
 }
 .bf-dialog :invalid:is(input,select){border-color:light-dark(#a83930,#ff9488)}
 .bf-dialog small{padding:0 1rem .85rem;font-size:.84rem}
@@ -34,7 +33,9 @@
  #advancedFilters>button[aria-haspopup]{padding-inline:.35rem}
  #advancedFilters>select{flex:1 1 7rem;width:7rem;padding-inline:.3rem}
 }
-@media(max-width:440px){
+@media(max-width:350px){
  .bf-options{grid-template-columns:minmax(0,1fr)}
+}
+@media(max-width:440px){
  .bf-presets{grid-template-columns:minmax(0,1fr);gap:.45rem}
 }
