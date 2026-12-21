@@ -265,10 +265,10 @@ function checkSnapshot(snapshot,version,years,requested){
   if(!matchesVersion(snapshot,version)||!Array.isArray(snapshot.rows)||!sameYears(snapshot.years,years)||
       !sameYears(snapshot.loaded_years,requested))throw Error('Inconsistent snapshot')
 }
-async function assemble(version,years,signal,force){
+async function assemble(version,years,signal){
   let parts=new Map()
   if(!data)parts=await bankCache.restore(version)
-  else if(!force&&authVersion?.scope===version.scope&&partYears(authVersion)){
+  else if(authVersion?.scope===version.scope&&partYears(authVersion)){
     const prior=bankCache.split(data.rows,Object.keys(authVersion.parts))
     for(const y of years)if(authVersion.parts[y]===version.parts[y])parts.set(y,prior.get(y))
     if(authVersion.header===version.header)parts.set('header',bankCache.headerOf(data))
@@ -314,7 +314,7 @@ async function loadSnapshot(signal,force){
   for(let attempt=0;attempt<2&&!snapshot;attempt++){
     const years=partYears(version)
     if(!years)break
-    try{snapshot=await assemble(version,years,signal,force)}
+    try{snapshot=await assemble(version,years,signal)}
     catch(error){
       signal.throwIfAborted()
       if(error.status!==409||attempt===1){
