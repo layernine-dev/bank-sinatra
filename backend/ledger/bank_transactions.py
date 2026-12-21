@@ -495,8 +495,10 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
                 id=f'{key}:{occurrences[key]}', booked=True, name=None,
                 purpose='Trade Republic · Buchung ohne Verwendungszweck', category=[])) + '\n')
         return entries, encode(account) + '\n'
-    balance = next(x['balance_amount'] for x in data['balances']['balances']
-                   if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency'])
+    balance = next((x['balance_amount'] for x in data['balances']['balances']
+                    if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency']), None)
+    if not balance:
+        raise ValueError(f"Missing closing balance for {account['name']}")
     account['balances'] = [dict(amount=money(Decimal(balance['amount'])), currency=balance['currency'])]
     account['refreshed_at'] = datetime.fromisoformat(data['fetched_at']).isoformat(timespec='seconds').replace('+00:00', 'Z')
     result = []
@@ -662,8 +664,11 @@ def _pending_category(source, selected, observed, details, choices):
     return category, ids
 
 
-def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str], choices, *, excluded=()):
-    """Overlay rolling bank windows without discarding history or repeating equal payments."""
+def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str], choices, *, excluded=(), notes=None):
+    """Overlay rolling bank windows without discarding history or repeating equal payments.
+
+    With `notes`, an unusable PSD2 snapshot only skips its own account.
+    """
     def protected(group):
         # A category override (including a filter) can have an empty original.
         fields = ('source_conflict_protected', 'direct_source', 'additional_sources', 'previous_key',
@@ -681,8 +686,8 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
         for path in Path(CONFIG['ais']).glob(f'{bank}-*.json'):
             if path.is_symlink() or not path.is_file():
                 continue
-            data = json.loads(path.read_text())
-            number = data['account']['account_id']['iban']
+            data = json.loads(path.read_text(encoding='utf-8'))
+            number = (data['account'].get('account_id') or {}).get('iban')
             candidates = by_bank[number, bic]
             if len(candidates) != 1:
                 continue
@@ -732,8 +737,6 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                 features.append('documents')
             capabilities[key] = features
             methods[key] = 'FinTS' if path == MILES else 'Portal'
-    if not snapshots:
-        return {}
     def group(source):
         by_account = defaultdict(list)
         for line in source:
@@ -743,6 +746,13 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
 
     base, old = group(rows), group(year_lines(existing))
     categories = {}
+    overlaid = set()
+
+    def refreshed(line):
+        # MoneyMoney leaves the time empty until an account's first refresh.
+        stamp = json.loads(line).get('refreshed_at')
+        return datetime.fromisoformat(stamp) if stamp else datetime.min.replace(tzinfo=timezone.utc)
+
     def without_corrected(items, source, since=''):
         """Drop earlier copies of bookings that `source` now reports under another day or amount."""
         reported = defaultdict(list)
@@ -766,7 +776,13 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             direct = [encode(r) + '\n' for r in data['transactions']]
             balance = encode(data['account']) + '\n'
         else:
-            direct, balance = linked_lines(data, json.loads(template, parse_float=Number))
+            try:
+                direct, balance = linked_lines(data, json.loads(template, parse_float=Number))
+            except (ValueError, KeyError, TypeError, ArithmeticError) as error:
+                if notes is None:
+                    raise
+                notes.append(f'PSD2 skipped, keeping published bookings: {error}')
+                continue
         issuer = issuers[binding]
         # linked_lines supplies a display date even if AIS omitted the value date.
         # Only the original observation can corroborate an imported booking.
@@ -783,8 +799,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                 published[binding] = without_corrected(published[binding], direct, since)
         sources = [(incoming.get(binding), base[binding]), (previous.get(binding), old[binding]), (balance, direct)]
         try:
-            timed = [(datetime.fromisoformat(json.loads(line).get('refreshed_at')), line, items)
-                     for line, items in sources if line]
+            timed = [(refreshed(line), line, items) for line, items in sources if line]
         except (TypeError, ValueError):
             continue
         if any(stamp.tzinfo is None for stamp, _, _ in timed):
@@ -946,7 +961,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             combined.update({k: direct_account[k] for k in ('available', 'available_at')})
             # Roll the last closing balance forward only when the new booked
             # movements independently explain the bank's available amount.
-            if (binding in previous and latest == previous[binding]
+            if (binding in previous and latest == previous[binding] and combined['refreshed_at']
                     and datetime.fromisoformat(data['fetched_at']) > datetime.fromisoformat(combined['refreshed_at'])
                     and [b['currency'] for b in combined['balances']] == ['EUR']):
                 def booked_euros(lines):
@@ -960,10 +975,34 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                     combined['refreshed_at'] = data['fetched_at']
 
         latest = encode(combined) + '\n'
+        overlaid.add(binding)
         if binding in incoming:
             accounts[accounts.index(incoming[binding])] = latest
         else:
             accounts.append(latest)
+
+    # An import holds no bookings that only a direct source supplied. Keep them while that source's
+    # window is missing or unusable, e.g. after the account was renamed or created again.
+    for binding in incoming.keys() & previous.keys() - overlaid - set(excluded):
+        imported, published = (json.loads(index[binding], parse_float=Number) for index in (incoming, previous))
+        if (binding[1] in FINTS or imported.get('type') == 'PayPal' or base[binding] == old[binding]
+                or imported.get('bank_code') != published.get('bank_code')):
+            continue
+        groups = defaultdict(lambda: ([], []))
+        for side, items in enumerate((base[binding], without_corrected(old[binding], base[binding]))):
+            for line in items:
+                row = json.loads(line, parse_float=Decimal)
+                if row['booked']:
+                    groups[row['booking_date'], Decimal(row['amount']), row['currency']][side].append(line)
+        retained = False
+        for present, earlier in groups.values():
+            if len(earlier) > len(present) and any(isinstance(json.loads(line)['id'], str) for line in earlier):
+                # As above, the larger source remains authoritative for the entire group.
+                base[binding] = [line for line in base[binding] if line not in present] + earlier
+                retained = True
+        if retained and refreshed(previous[binding]) > refreshed(incoming[binding]):
+            imported.update({k: published[k] for k in ('balances', 'refreshed_at')})
+            accounts[accounts.index(incoming[binding])] = encode(imported) + '\n'
     rows[:] = [line for items in base.values() for line in items]
     return categories
 
@@ -1157,7 +1196,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     # A verified rename is one binding in both indexes by now and never retired. An
     # unverified one keeps its published binding: never retire a configured binding.
     retired -= bindings.keys()
-    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired)
+    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired, notes=notes)
     for key in renamed:
         accounts.remove(incoming[key])
     for binding, line in balances.items():
