@@ -718,6 +718,7 @@ function inspect(){
         sidebar()
         render()
         choose(shown.indexOf(other))
+        lastTop=list.scrollTop
         el('list').focus({preventScroll:true})
       }):node('p',title))
       if(!r.paypal_status)transferActions(panel,r,other)

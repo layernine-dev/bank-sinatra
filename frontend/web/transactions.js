@@ -333,6 +333,8 @@ function sortTransactions(column,order){
   shown=orderedRows()
   table(previous)
   reveal(cursor)
+  // Nobody has seen the bookings between the top and the selection.
+  lastTop=list.scrollTop
 }
 let headerKey
 function buildHeader(){
