@@ -75,6 +75,7 @@
  #summary #chart .graph-scroll svg{height:76px}
  #summary.expanded #chart .graph-scroll svg{height:110px}
  #portfolio .holding{padding:.4rem .6rem;gap:.45rem}
+ #portfolio h2{padding-inline:.6rem}
 }
 /* Touch scrollbars overlay the plot. Keep them below the dates. */
 @media(pointer:coarse){.graph-scroll{padding-bottom:6px}}

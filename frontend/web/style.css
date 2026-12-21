@@ -177,6 +177,7 @@ button.ribbon{border:0;min-height:24px;max-width:100%;overflow:hidden;text-overf
 button.ribbon:hover{background:color-mix(in srgb,var(--tone) 23%,var(--surface))}
 button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 .footer{padding:.32rem .9rem;background:var(--page)}
+#info[data-offline]{color:var(--debit);font-weight:600}
 #keys{height:30px;font-size:.92rem}
 #search:focus-visible{outline:none}
 .search:focus-within{outline:2px solid var(--green);outline-offset:1px}
@@ -187,6 +188,8 @@ button.ribbon.empty{background:transparent;color:var(--muted);font-weight:420}
 dialog{--top:8dvh;margin-top:var(--top);background:var(--surface);color:var(--ink);border:1px solid var(--line);border-radius:.85rem;width:min(92vw,40rem);max-height:calc(100dvh - 2*var(--top));padding:0;box-shadow:0 18px 70px #0003;scrollbar-width:thin}
 dialog::backdrop{background:#16243352}
 dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bottom:1px solid var(--line);z-index:2}
+/* Opening a dialog focuses its title for screen readers. It is not a control. */
+#heading:focus-visible{outline:none}
 #content{padding:1rem}
 #content form{display:grid;gap:.7rem}
 #content details{border-top:1px solid var(--line)}
