@@ -4,11 +4,15 @@ window.bankCategories=(()=>{
   const id=JSON.stringify
   const compare=new Intl.Collator('de',{numeric:true}).compare
   let order=new Map(), rendered, cache=new WeakMap()
-  try{
-    const entries=JSON.parse(localStorage.getItem(storageKey))
-    if(Array.isArray(entries))for(const [k,v] of entries)
-      if(typeof k==='string'&&Array.isArray(v)&&v.every(s=>typeof s==='string'))order.set(k,v)
-  }catch{}
+  function readOrder(){
+    try{
+      const entries=JSON.parse(localStorage.getItem(storageKey))
+      order=new Map()
+      if(Array.isArray(entries))for(const [k,v] of entries)
+        if(typeof k==='string'&&Array.isArray(v)&&v.every(s=>typeof s==='string'))order.set(k,v)
+    }catch{}
+  }
+  readOrder()
 
   function select(label,options,current){
     const field=node('select')
@@ -110,6 +114,8 @@ window.bankCategories=(()=>{
 
   function sortDialog(){
     const box=view('Kategorien sortieren')
+    // Another tab may have sorted a different level in the meantime.
+    readOrder()
     const levelsInTree=catalog(data.categories).branches
     const branches=levelsInTree.filter(b=>b.items.length>1)
     if(!branches.length){
@@ -289,9 +295,10 @@ window.bankCategories=(()=>{
     field.onchange=()=>{setup();changed()}
     setup(condition)
     function read(){
-      const value=input.value.trim()
+      // Copied rows can contain tabs, which the server rejects.
+      const value=input.value.replace(/[\t\n\v\f\r\u2028\u2029]+/g,' ').trim()
       let error=value?'':'Bitte gib einen Wert ein.'
-      if(value&&/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(/\s/g,'')))
+      if(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/u.test(value))
         error='Der Text enthält unsichtbare Zeichen. Bitte gib ihn erneut ein.'
       if(value&&field.value==='amount'&&!/^\d{1,12}([.,]\d{1,2})?$/.test(value))
         error=/^\d{13}/.test(value)?'Bitte gib höchstens zwölf Stellen vor dem Komma ein.':
@@ -478,8 +485,8 @@ window.bankCategories=(()=>{
       },true)
       result.replaceChildren(node('strong',category?'Neue Kategorie · '+path(category):'Regel für „'+path(r.rule)+'“ löschen'),
         node('p',(category?'Die Regel gilt für alle Jahre. ':'Die Regel entfällt für alle Jahre. ')+'Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'),
-        node('small',category?'Diese Regel hat Vorrang vor Bedingungsregeln. Wenn du sie später löschst, greifen passende Bedingungsregeln wieder.':
-          'Passende Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
+        node('small',category?'Diese Regel hat Vorrang vor Konto- und Bedingungsregeln. Wenn du sie später löschst, greifen passende Konto- und Bedingungsregeln wieder.':
+          'Passende Konto- oder Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
         node('p','Alle Jahre · Betroffene Buchungen · '+affected.length+' von '+rows.length))
       if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+(eligibleRows.length-affected.length)))
       if(category&&affected.some(x=>x.pair||x.source_conflict||x.filter_protected))
@@ -488,7 +495,7 @@ window.bankCategories=(()=>{
       moreRows(result,affected,x=>{
         const row=booking({...x,after:category})
         if(category&&(x.filter_protected||x.pair||x.source_conflict))row.append(node('small','Bitte prüfe diese Buchung vor der Zuordnung.'))
-        if(!category)row.append(node('span',(path(x.category)||'Ohne Kategorie')+' → Passende Bedingungsregel oder ohne Kategorie'))
+        if(!category)row.append(node('span',(path(x.category)||'Ohne Kategorie')+' → Passende Konto- oder Bedingungsregel oder ohne Kategorie'))
         return row
       })
       result.scrollIntoView({block:'nearest'})
