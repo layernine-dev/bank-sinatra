@@ -26,7 +26,7 @@ import stat
 import subprocess
 import tempfile
 
-CONFIG = json.loads(Path(os.environ.get('BANK_WRITER_CONFIG', '/etc/banking/writer.json')).read_text())
+CONFIG = json.loads(Path(os.environ.get('BANK_WRITER_CONFIG', '/etc/banking/writer.json')).read_text(encoding='utf-8'))
 TARGET = Path(CONFIG['export'])
 LOCK = Path(CONFIG['lock'])
 ACCOUNTS = 'Konten.jsonl'
@@ -57,6 +57,7 @@ PARTY = 'EntryDetails.TransactionDetails.RelatedParties.'
 AGENT = 'EntryDetails.TransactionDetails.RelatedAgents.{}Agent.FinancialInstitutionIdentification.BICFI'
 REMITTANCE = 'EntryDetails.TransactionDetails.RemittanceInformation.Unstructured'
 MANDATE = 'EntryDetails.TransactionDetails.References.MandateIdentification'
+SURROGATE = re.compile('[\ud800-\udfff]')
 # The bank appends the SEPA fields to the remittance text ("… EREF: … IBAN: … BIC: … ABWA: …"); the
 # export has them in fields of their own, as MoneyMoney writes the purpose without them.
 SEPA_FIELDS = re.compile(r'\s+(?:EREF|MREF|CRED|IBAN|BIC|ABWA|ABWE|KREF|COAM|OAMT|DEBT|PURP|SVWZ):\s.*$', re.S)
@@ -83,6 +84,9 @@ def encode(value) -> str:
         return '{' + ','.join(f'{json.dumps(key)}:{encode(item)}' for key, item in value.items()) + '}'
     if isinstance(value, list):
         return '[' + ','.join(map(encode, value)) + ']'
+    if isinstance(value, str):
+        # Providers can cut an emoji in half. UTF-8 cannot represent the remaining surrogate.
+        value = SURROGATE.sub('\ufffd', value)
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -94,7 +98,8 @@ def sort_key(row: dict) -> tuple:
 
 
 def lines(text: str) -> list[str]:
-    return [line + '\n' for line in text.splitlines() if line.strip()]
+    # Bank text can contain U+2028 or U+0085, which splitlines would treat as the end of a record.
+    return [line + '\n' for line in text.split('\n') if line.strip()]
 
 
 def text(raw: dict, key: str) -> str | None:
@@ -660,7 +665,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     portals = [STORE / name / 'window.json' for name in ('schwaebisch', 'sutor', 'advanzia', 'raisin')]
     for path in (MILES, AMAZON, AMEX, *portals):
         if path.exists():
-            card = json.loads(path.read_text(), parse_float=Number)
+            card = json.loads(path.read_text(encoding='utf-8'), parse_float=Number)
             account = card['account']
             key = account['name'], account['number']
             if key not in templates:
@@ -905,7 +910,7 @@ def statement_balances(accounts):
         return
     path = site.INVENTORY.with_name('positions.json')
     try:
-        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8')
     except FileNotFoundError:
         return
     with stream:
@@ -952,7 +957,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     a note to `deferred`; every other error is still raised.
     """
     try:
-        with os.fdopen(os.open(CONFIG['choices'], os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+        with os.fdopen(os.open(CONFIG['choices'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
             choices = json.load(stream)
     except FileNotFoundError:
         choices = {}
@@ -1200,7 +1205,7 @@ def publish_cards(target, accounts):
             continue
         card = Account(f'{site.CARD_LABEL} · {number[-4:]}', date.min, 'Kreditkarte')
         cards.append(json.loads(balance_line(number, card, None, stored), parse_float=str))
-        with (target / f'{number}.jsonl').open() as stream:
+        with (target / f'{number}.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 rows.append(json.loads(converted(json.loads(line), number, card), parse_float=str))
     if len(cards) != len(selected) or len({a['name'] for a in cards}) != len(cards):
@@ -1240,7 +1245,7 @@ def record_valuations(composed, imported=None):
     import positions
     path = site.VALUATIONS
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
                 raise PermissionError('Untrusted valuation file')
