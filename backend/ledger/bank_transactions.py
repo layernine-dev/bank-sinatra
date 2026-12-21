@@ -336,7 +336,7 @@ def link_decisions(records, published, choices):
     for key, old in by_id(before).items():
         new = final.get(key, [])
         old = [row for row in old if len(new) == 1 and corrected(row, new[0])]
-        if (len(old) == 1 and not old[0].get('source_conflict')
+        if (len(old) == 1
                 and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
             corrections[id(old[0])] = old[0], new[0]
     for key, old in before.items():
@@ -390,10 +390,9 @@ def link_decisions(records, published, choices):
                 continue
             if banking_ledger.identity(row) not in choices:
                 row['decision_origin'] = origin
-    # The earlier keys and the owner's decision follow the corrected booking.
+    # The earlier keys and the owner's decision follow the corrected booking. Its own id proves the
+    # link, so a conflict between sources about the rest of the bucket does not matter here.
     for prior, current in corrections.values():
-        if current.get('source_conflict'):
-            continue
         uid = banking_ledger.identity(prior)
         chain = [uid, prior.get('previous_key'), *prior.get('previous_keys', []),
                  current.get('previous_key'), *current.get('previous_keys', [])]
