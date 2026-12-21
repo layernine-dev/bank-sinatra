@@ -71,3 +71,39 @@ bookings before approving a broader match.
 - The server checks representative bookings and current rules. Other evidence
   can change before saving. After a conflict or uncertain write outcome, reload
   and review again. Remove individual rules in **Händlerregeln**.
+
+## Ordered account rules
+
+The setup agent can maintain a private `preferences.json` in the viewer state
+directory. Its optional `rules` array is independent of imported expressions.
+The viewer never executes source expressions. For example, this invented
+rule matches either a positive booking with a given purpose or a name pattern.
+
+```json
+{
+  "rules": [{
+    "category": ["Example", "Refund"],
+    "any": [
+      [["purpose", "sample refund"], ["amount", ">0"]],
+      [["name", "Fictional*Workshop"]]
+    ]
+  }]
+}
+```
+
+Alternatives use OR. Each nonempty alternative is an AND of field and value
+pairs. Use `local_account` for the export account number and `remote_account`
+for the counterparty number. Both ignore spaces and compare the entire number.
+Use `name`, `purpose`, `booking_text` or `text` (all three together) for
+case-insensitive substring searches with normalized whitespace. An asterisk
+matches any sequence. Signed `amount` supports >0, <0, >=0 and <=0.
+
+The first matching account rule wins after manual and merchant choices,
+before conditional filters. Explicit transfer targets are allowed. Pending
+items, confirmed summaries, source conflicts, observations and matched
+payment funding are excluded. Existing source categories are retained by
+default. Set `recheck` to true only with owner instructions to reassess an
+entire imported category. Such rows keep the original value separately and
+may become uncategorized. The projection is viewer-only. It never rewrites
+the source, publisher decisions or other consumers. Inspect priorities,
+alternatives and assignment counts in **Regeln → Kontoregeln**.

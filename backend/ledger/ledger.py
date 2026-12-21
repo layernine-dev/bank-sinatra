@@ -348,8 +348,10 @@ class CategoryIndex:
 
 
 def load(folder: Path, year, choices, extra_categories=(), reader=read, statement_evidence=None,
-         selected_years=None, year_range=None, metadata=None, category_index=None):
+         selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=()):
     all_accounts = list(reader(folder / 'Konten.jsonl'))
+    if cards:
+        all_accounts.extend(cards['accounts'])
     if len({(a['name'], a['number']) for a in all_accounts}) != len(all_accounts):
         raise ValueError('Ambiguous account name and number in export')
     accounts = [a for a in all_accounts if 'Gelöscht' not in a['group']]
@@ -366,6 +368,11 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
     # must use the same history even when the save targets just one year.
     rows = [r for y in years
             for r in reader(folder / f'{y}.jsonl') if (r['account'], r['account_number']) in active]
+    if cards:
+        for row in cards['rows']:
+            row['amount'] = Decimal(row['amount'])
+            rows.append(row)
+        years = sorted(set(years) | {int(r['booking_date'][:4]) for r in cards['rows']}, reverse=True)
     cf.reset(rows)
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
     snapshot_path = os.environ.get('PAYPAL_WINDOW')
@@ -389,6 +396,8 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
     for row in rows:
         if not row.get('paypal_status'):
             apply(row, choices, keys[id(row)], renamed)
+    if owner_rules:
+        cf.owner_rules(owner_rules, rows, choices, keys, summaries)
     cf.apply(rows, accounts, choices, summaries=summaries)
     for row in rows:
         if row['booking_date'][:4] in selected:
@@ -423,8 +432,12 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
     # Roll back booked cash flows only for accounts with a booked closing balance.
     closing = {}
     for a in accounts:
-        if (a['type'] not in ('Girokonto', 'Sparkonto') or len(a['balances']) != 1
-                or a.get('available_at') or (a.get('direct') or {}).get('method') not in ('PSD2', 'FinTS')):
+        method = (a.get('direct') or {}).get('method')
+        card = a['type'] == 'Kreditkarte' and method == 'FinTS'
+        if not card and a['type'] not in ('Girokonto', 'Sparkonto'):
+            continue
+        if (len(a['balances']) != 1
+                or a.get('available_at') or method not in ('PSD2', 'FinTS')):
             continue
         b = a['balances'][0]
         closing[a['name'], a['number'], b['currency']] = Decimal(b['amount'])
@@ -447,7 +460,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
         for field in ('return_reason', 'source_conflict', 'value_date', 'counterparty_account', 'counterparty_bank', 'comment',
                       'booking_text', 'creditor_id', 'end_to_end_reference', 'mandate_reference',
                       'paypal_status', 'paypal_payment', 'observation_only', 'pair', 'pair_key', 'original_category',
-                      'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected'):
+                      'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected', 'owner_rule'):
             if field in row:
                 item[field] = row[field]
         item.update(provenance(row))
@@ -488,6 +501,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read, statemen
                     item.update(suggestion=prior[0], matches=len(prior))
         result.append(item)
     data = dict(years=years, accounts=[dict(**active[a['name'], a['number']], name=a['name'], group=(a['group'] or ['Konten'])[0], updated=a['refreshed_at'],
+                booked_balance=any((a['name'], a['number'], b['currency']) in closing for b in a['balances']),
                 balances=a['balances'], direct=a.get('direct'), available=a.get('available'), available_at=a.get('available_at')) for a in accounts], rows=sorted(result[::-1], key=lambda r: r['booking_date'], reverse=True), categories=sorted(categories))
     data['loaded_years'] = [y for y in years if f'{y:04d}' in selected]
     data['filters'] = cf.filters(choices)

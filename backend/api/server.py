@@ -36,6 +36,7 @@ folder = Path(os.environ['BANK_EXPORT'])
 state = Path(os.environ['STATE_DIRECTORY'])
 state.mkdir(mode=0o700, parents=True, exist_ok=True)
 choices = state / 'choices.json'
+preferences = state / 'preferences.json'
 documents = Path(os.environ['BANK_STATEMENTS']).with_name('document-evidence.json') if os.getenv('BANK_STATEMENTS') else None
 index = Index(state, folder)
 lock = threading.Lock()
@@ -183,10 +184,33 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         paths, rules, holdings = [], [], []
         if reference.is_file():
             paths, rules, holdings = supplemental(reference, file_stamp(reference))
+        settings = json.loads(preferences.read_bytes()) if preferences.exists() else {}
+        ordered = settings.get('rules', [])
+        profiles = settings.get('profiles', [])
+        if not all(valid(r['category']) for r in ordered):
+            raise ValueError('Invalid category')
+        paths = paths + [r['category'] for r in ordered]
+        cards = report('BANK_CARDS', None)
         data = load(folder, year, current, extra_categories=index.categories(db) + paths, reader=index.reader(db),
+                    cards=cards, owner_rules=ordered,
                     statement_evidence=proofs, selected_years=selected_years,
                     year_range=year_range, metadata=metadata,
                     category_index=snapshot_cache.categories if snapshot_cache else None)
+        if len({p['name'] for p in profiles}) != len(profiles):
+            raise ValueError('Duplicate profile name')
+        assigned = set()
+        groups = []
+        for profile in profiles:
+            members = set(profile['accounts'])
+            if members & assigned or not profile['name'].strip():
+                raise ValueError('Invalid account profile')
+            assigned.update(members)
+            groups.append(dict(name=profile['name'], accounts=sorted(members), badge=profile.get('badge', True)))
+        if groups:
+            groups[0]['accounts'].extend(a['account_key'] for a in data['accounts'] if a['account_key'] not in assigned)
+            data['profiles'] = groups
+        if ordered:
+            data['ownerRules'] = ordered
         data['audit'] = public_audit(audit)
         if os.getenv('BANK_AUDIT'):
             data['private_diagnostics'] = True
@@ -273,9 +297,9 @@ class Conflict(Exception):
 
 
 def input_stamps():
-    paths = [choices, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
+    paths = [choices, preferences, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
              *sorted((state / 'positions').glob('*.json'))]
-    paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW') if os.getenv(k))
+    paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW', 'BANK_CARDS') if os.getenv(k))
     optional = {Path(os.environ[k]) for k in ('BANK_STATEMENTS', 'BANK_AUDIT') if os.getenv(k)}
     optional.update(Path(p) for p in os.getenv('BANK_HOLDINGS', '').split(os.pathsep) if p)
     if documents:
@@ -452,7 +476,7 @@ class Snapshot:
 
     def recategorize(self, updated):
         changed = {k for k in updated.keys() | self.choices.keys() if updated.get(k) != self.choices.get(k)}
-        updates = self.categories.project(self.rows, updated, changed)
+        updates = None if self.data.get('ownerRules') else self.categories.project(self.rows, updated, changed)
         if not self.valid():
             raise Conflict
         save_choices(updated)

@@ -76,7 +76,7 @@ window.openRuleImport = function(){
       if(r.filter_conflict)g.issues.add('Widersprüchliche Bedingungsregeln')
       if(r.original_category?.length&&JSON.stringify(r.original_category)!==JSON.stringify(r.category))
         g.issues.add('Abweichung von der importierten Kategorie „'+path(r.original_category)+'“')
-      if(r.category.length&&!r.automatic&&!r.filter_id){
+      if(r.category.length&&!r.owner_rule&&!r.automatic&&!r.filter_id){
         const key=JSON.stringify(r.category)
         if(!g.categories.has(key))g.categories.set(key,{category:r.category,n:0})
         g.categories.get(key).n++

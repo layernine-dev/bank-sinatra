@@ -2,6 +2,8 @@
 from collections import Counter, defaultdict
 from datetime import date
 from decimal import Decimal
+from fnmatch import translate
+import re
 import hmac
 import json
 import operator
@@ -288,3 +290,55 @@ def update(change, current, view, save_choices, Conflict, *, cache=None):
         updated.pop(KEY)
     save_choices(updated)
     return {}
+
+
+def owner_rules(rules, rows, choices, keys, summaries):
+    """Apply reviewed, ordered alternatives. Never parse imported expressions."""
+
+    def compile_term(field, pattern):
+        if field == 'amount':
+            return {'>0': lambda v: v[field] > 0, '<0': lambda v: v[field] < 0,
+                    '<=0': lambda v: v[field] <= 0, '>=0': lambda v: v[field] >= 0}[pattern]
+        if field not in ('local_account', 'remote_account', 'text', 'name', 'purpose', 'booking_text'):
+            raise ValueError('Unknown rule field')
+        account = field.endswith('_account')
+        pattern = _text(pattern)
+        if not pattern:
+            raise ValueError('Empty rule term')
+        if account:
+            pattern = pattern.replace(' ', '')
+        if '*' not in pattern:
+            if account:
+                return lambda v: pattern == v[field]
+            return lambda v: pattern in v[field]
+        glob = pattern if account else '*' + pattern + '*'
+        match = re.compile(translate(glob.replace('[', '[[]').replace('?', '[?]'))).match
+        return lambda v: match(v[field])
+
+    compiled = []
+    for rule in rules:
+        groups = [[compile_term(*term) for term in group] for group in rule['any']]
+        if not groups or not all(groups):
+            raise ValueError('Empty rule group')
+        compiled.append((rule, groups))
+    review = {tuple(rule['category']) for rule in rules if rule.get('recheck')}
+    for row in rows:
+        if (not row['booked'] or id(row) in summaries or keys[id(row)] in choices
+                or row.get('source_conflict') or row.get('observation_only')
+                or row.get('paypal_status') == 'matched' and row['category'] == ['Umbuchungen']):
+            continue
+        if row['category']:
+            if tuple(row['category']) not in review or 'original_category' in row:
+                continue
+            row['original_category'], row['category'] = row['category'], []
+        values = {k: _text(row.get(k))
+                  for k in ('name', 'purpose', 'booking_text')}
+        values['text'] = ' '.join(values.values())
+        values.update(amount=Decimal(str(row['amount'])),
+                      local_account=''.join(str(row['account_number']).casefold().split()),
+                      remote_account=''.join((row.get('counterparty_account') or '').casefold().split()))
+        for i, (rule, groups) in enumerate(compiled):
+            if any(all(term(values) for term in group) for group in groups):
+                row['category'] = rule['category']
+                row['owner_rule'] = i + 1
+                break

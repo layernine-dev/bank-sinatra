@@ -88,7 +88,9 @@ of year. The response includes these members.
 | version, years | Integer 1 and available integer years in descending order |
 | scope, revision | Authenticated view identifiers as in the version endpoint |
 | filters | Ordered conditional category filters |
-| accounts | name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
+| profiles | Optional ordered groups with name, accounts (account keys) and badge default. All groups share one authenticated scope |
+| ownerRules | Optional ordered account rules. A row’s owner_rule is the one-based winning index |
+| accounts | Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
 | rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, document_evidence, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
 | categories | Ordered arrays of category path components. Empty row path means uncategorized |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
@@ -153,7 +155,7 @@ Ignore unknown fields. Incompatible changes require a new version prefix.
 When present, direct.capabilities lists observed adapter features such as
 balance, available, bookings, pending, payments, expected_balance, holdings and
 documents. A capability does not guarantee historical coverage. day_balance
-is a derived end-of-day amount for supported cash accounts, computed backwards
+is a derived end-of-day amount for supported cash accounts and FinTS cards, computed backwards
 from the reported balance using booked entries. It excludes pending transactions.
 
 ### Optional diagnostics

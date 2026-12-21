@@ -288,3 +288,12 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  .readRow div{grid-column:1/-1;grid-row:2;font-size:.92rem}
 }
 .renewInfo{cursor:help;color:var(--ink)}
+
+#profiles:not([hidden]){display:flex;flex:none;gap:.3rem;overflow:auto;padding-bottom:.45rem;max-width:100%}
+#profiles button{flex:1 0 auto;width:auto;justify-content:center;white-space:nowrap}
+#profiles b{border-radius:1rem;background:var(--green);color:var(--on-green);font-size:.8rem;padding:.08rem .4rem}
+.rowControls .copyRow{visibility:hidden;position:relative;background:none;border:0;padding:0;width:22px;height:26px;color:var(--muted)}
+.entry:is(:hover,.selected,:focus-within) .copyRow{visibility:visible}
+.copyRow::before,.copyRow::after{content:'';position:absolute;left:4px;top:5px;width:10px;height:12px;border:1.5px solid currentColor;border-radius:2px}
+.copyRow::after{left:8px;top:9px;background:var(--surface)}
+.copyRow:hover{color:var(--green)}

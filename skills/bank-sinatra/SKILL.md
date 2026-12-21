@@ -204,3 +204,35 @@ worker. Keep the existing request path unit and separate collector. The
 worker can publish one request or answer the current challenge. The viewer
 needs no access to the private provider state. Inspect the batch GET and
 reader preview without confirming or submitting codes.
+
+## Account profiles and ordered rules
+
+Manage account setup and membership privately. Use authenticated v1 data
+to verify current account keys, unique bindings and complete year coverage.
+Profiles group existing accounts inside one owner session. They do not
+restrict access. Without profiles the viewer shows a single account list.
+
+Read and merge the existing `preferences.json` in the viewer state directory.
+Each entry of the optional `profiles` array has a unique nonempty `name`,
+an `accounts` array of opaque account_key strings and an optional boolean
+`badge` defaulting to true. Put the default profile first. Unassigned and
+new accounts fall into it. Assign each key at most once. Never infer a
+binding from a partial number or a non-unique label. Badge overrides and
+the selected profile are browser preferences.
+
+For requested rules follow [RULES.md](../../docs/RULES.md#ordered-account-rules).
+Translate only reviewed alternatives, resolve account selectors explicitly
+and verify the sign, priority and category path. Never activate the whole
+import automatically. Save the merged UTF-8 JSON with an atomic replacement
+owned by the viewer, mode 0600. Keep it through upgrades. Verify membership,
+unread counts, assignment counts and exceptions over all years without
+changing read state or starting a collector.
+
+For an existing FinTS company feed, only if every company-only entry is a
+verified card, set private provider settings CARD_LABEL and CARD_EXPORT.
+The latter is an absolute destination in a protected directory whose
+inherited group grants viewer read access. Configure BANK_CARDS on the
+viewer to point at that file. Publish from existing local evidence under
+the writer lock with publish_cards using the company export directory and
+its accounts.json records. The next normal publication updates it. Check
+that shared accounts appear once and household exports stay unchanged.

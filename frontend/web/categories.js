@@ -313,7 +313,7 @@ window.bankCategories=(()=>{
   }
 
   function editor(c,previous=null){
-    if(!previous&&data.filters?.length>=100)return manageRules()
+    if(!previous&&data.filters?.length>=100)return manageRules('filters')
     const box=view(previous?'Regel bearbeiten':'Neue Regel')
     const labels=accounts(), target=targets(c)
     const match=select('Bedingungen kombinieren',[['all','Alle Bedingungen treffen zu'],['any','Mindestens eine Bedingung trifft zu']],previous?.match)
@@ -419,7 +419,7 @@ window.bankCategories=(()=>{
   function reviewFacts(r){
     return id([r.rule_id,r.account_key,r.account,r.group_path,r.name,r.booking_date,r.purpose,
       r.amount,r.currency,r.booked,r.can_rule,informational(r),r.paypal_status,r.category,
-      r.original_category||[],r.rule,!!r.manual,!!r.automatic,r.filter_id,r.filter_ids,!!r.filter_conflict,
+      r.original_category||[],r.owner_rule,r.rule,!!r.manual,!!r.automatic,r.filter_id,r.filter_ids,!!r.filter_conflict,
       !!r.filter_protected,!!r.source_conflict,r.pair,r.pair_key,r.suggestion?.[0]==='Umbuchungen'])
   }
   function merchantReviewCurrent(snapshot,body){
@@ -464,7 +464,7 @@ window.bankCategories=(()=>{
     function review(category){
       const body={key:r.key,year:Number(r.booking_date.slice(0,4)),previous:r.category,category,
         rule:true,previousRule:r.rule??null,expected_rule_id:r.rule_id??null}
-      const eligibleRows=rows.filter(x=>!x.manual&&(!x.category.length||x.automatic||x.filter_id))
+      const eligibleRows=rows.filter(x=>!x.manual&&(!x.category.length||x.automatic||x.filter_id||x.owner_rule&&!x.original_category?.length))
       const affected=eligibleRows.filter(x=>!category||id(x.category)!==id(category))
       const save=button(category?'Händlerregel speichern':'Händlerregel löschen',()=>{
         save.disabled=true
@@ -553,24 +553,43 @@ window.bankCategories=(()=>{
     draw()
   }
   const conflictCache=new WeakMap()
-  function manageRules(tab='filters'){
+  function manageRules(tab=data?.ownerRules?.length?'owner':'filters'){
     if(!data)return
     const box=view('Automatische Regeln')
     const snapshot=data
     if(!conflictCache.has(data.rows))conflictCache.set(data.rows,data.rows.filter(r=>r.filter_conflict&&!informational(r)))
     const conflicts=conflictCache.get(data.rows)
     const tabs=bar()
-    for(const [key,text] of [['filters','Bedingungsregeln'],['merchant','Händlerregeln'],['conflicts','Widersprüche · '+conflicts.length]]){
+    const pages=[['filters','Bedingungsregeln'],['merchant','Händlerregeln'],['conflicts','Widersprüche · '+conflicts.length]]
+    if(data.ownerRules?.length)pages.unshift(['owner','Kontoregeln · '+data.ownerRules.length])
+    for(const [key,text] of pages){
       const b=button(text,()=>{if(tab!==key)manageRules(key)},tab===key)
       b.setAttribute('aria-pressed',String(tab===key))
       tabs.append(b)
     }
     box.append(tabs)
     tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true})
+    if(tab==='owner'){
+      box.append(node('p','Die erste passende Regel gilt. Jede Zeile ist eine Alternative. Änderungen übernimmt der Agent.'),
+        node('small','Gezählt werden automatische Zuordnungen über alle Profile und Jahre. Bereits importierte Kategorien bleiben in der Regel erhalten.'))
+      const counts=new Map()
+      for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
+      const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
+        name:'Name',amount:'Betrag',booking_text:'Buchungstext'}
+      data.ownerRules.forEach((rule,i)=>{
+        const detail=node('details')
+        const count=counts.get(i+1)||0
+        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+count))
+        for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
+        if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
+        box.append(detail)
+      })
+      return
+    }
     if(tab==='merchant')return merchantList(box)
     if(tab==='conflicts'){
       box.append(node('p','Wenn Bedingungsregeln verschiedene Kategorien vorschlagen, bleibt die Buchung ohne Kategorie. Schränke eine der Regeln ein oder ordne die Buchung manuell zu.'),
-        button('Alle Bedingungsregeln',()=>manageRules()))
+        button('Alle Bedingungsregeln',()=>manageRules('filters')))
       if(!conflicts.length)box.append(node('p','Keine Widersprüche gefunden.'))
       const byId=new Map((data.filters||[]).map(rule=>[rule.id,rule]))
       const labels=accounts()

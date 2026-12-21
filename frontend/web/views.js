@@ -487,9 +487,9 @@ window.bankViews=(()=>{
       el('balance').textContent=''
       el('caption').textContent=unboundDepot?'Separater Import':'Depot ohne eindeutige Kontozuordnung'
     }else{
-      el('balance').textContent=totals(a?a.balances||[]:data.accounts.flatMap(a=>a.balances||[]))
+      el('balance').textContent=totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[]))
       el('caption').textContent=a?.updated?'Kontostand vom '+date(a.updated):a?'Kontostand':
-        (data.accounts.length===1?'1 Konto':data.accounts.length+' Konten')+' · Aktuelle Kontostände'
+        (profileAccounts().length===1?'1 Konto':profileAccounts().length+' Konten')+' · Aktuelle Kontostände'
     }
     el('search').placeholder=depot?'Name oder ISIN':'Suchen'
     el('search').setAttribute('aria-label',depot?'Depotbestand durchsuchen':'Umsätze durchsuchen')
@@ -542,6 +542,24 @@ window.bankViews=(()=>{
       }
       setting(group,label,field)
     }
+    setting(display,'Zeilen kopieren',select('Kopierformat',[
+      ['money','MoneyMoney · Tabulatoren'],['columns','Sichtbare Spalten · Tabulatoren'],
+      ['csv','CSV · Semikolon und Dezimalkomma'],['purpose','Nur Verwendungszweck'],
+      ['amount','Nur Betrag']],prefs.copy||'money',v=>{prefs.copy=v;save()}))
+    if(data?.profiles?.length){
+      const group=section(panel,'Profile · Ungelesene Buchungen anzeigen')
+      for(const p of data.profiles){
+        const field=node('input')
+        field.type='checkbox'
+        field.checked=prefs.badges?.[p.name]??p.badge
+        field.onchange=()=>{
+          prefs.badges={...prefs.badges,[p.name]:field.checked}
+          save()
+          profileBar()
+        }
+        setting(group,p.name,field)
+      }
+    }
     check(display,'Tagesüberschriften bei Sortierung nach Datum','days',()=>render(false))
     if(data)display.append(button('Spalten auswählen und anordnen',()=>el('columns').click()))
     const graphs=section(panel,'Diagramme')
@@ -566,7 +584,7 @@ window.bankViews=(()=>{
         if(data.rows.some(r=>r.account_key===a.account_key&&booked(r)&&valid(r.day_balance)))
           setting(options,'Kontoverlauf',select('Kontoverlauf für dieses Konto',[standard,...types],values.type||'',v=>change(a,'type',v)))
       }
-      const list=data.accounts.filter(a=>a.account_key)
+      const list=profileAccounts().filter(a=>a.account_key)
       if(list.length){
         const current=list.find(isCurrentAccount)||list[0]
         setting(accounts,'Konto',select('Konto',list.map(a=>[a.account_key,accountLabel(a)]),current.account_key,
@@ -606,10 +624,13 @@ window.bankViews=(()=>{
     const basics=section(panel,'Grundlagen')
     basics.append(node('p','Vorgemerkte Umsätze sind noch nicht gebucht. Umbuchungen verschieben Geld zwischen eigenen Konten.'),
       node('p','Bei Kartenabrechnungen zählt die Auswertung die einzelnen Zahlungen, nicht zusätzlich die Abrechnungssumme.'),
-      node('p','Manuell gewählte Kategorien haben Vorrang. Bei Buchungen ohne Kategorie prüft Bank Sinatra zuerst Händlerregeln und danach Bedingungsregeln.'))
+      node('p','Manuell gewählte Kategorien haben Vorrang. Bei Buchungen ohne Kategorie prüft Bank Sinatra zuerst Händlerregeln, dann Kontoregeln und zuletzt Bedingungsregeln.'))
+    basics.append(node('p','Ausgewählte und vorbeigescrollte Buchungen gelten als gelesen. Beim Verlassen eines Einzelkontos gilt das für das ganze Konto über alle Jahre.'),
+      node('p','Der Tagessaldo berücksichtigt alle gebuchten Umsätze, auch ausgeblendete. Fehlt ein verlässlicher Kontostand, bleibt der Saldo leer.'))
     const keyboard=section(panel,'Tastatur in der Umsatzliste')
     for(const [keys,action] of [
       ['Strg/⌘ + F oder /','Suchen'],['↑ / ↓','Buchung auswählen'],['Umschalt + ↑ / ↓','Auswahl erweitern'],
+      ['Strg/⌘ + C','Auswahl kopieren · Format in den Einstellungen'],
       ['Strg/⌘ + A','Alle Treffer in der Liste auswählen'],['Eingabe','Kategorie wählen'],
       ['M','Auswahl als gelesen oder ungelesen markieren'],['Esc','Auswahl aufheben oder Dialog schließen']
     ]){
@@ -636,5 +657,5 @@ window.bankViews=(()=>{
     graphState=breakdownRows=breakdownView=null
     depotChoices.clear()
   }
-  return {overview,settings,help,dispose:release}
+  return {overview,save,settings,help,dispose:release}
 })()

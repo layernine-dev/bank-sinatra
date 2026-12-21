@@ -1173,6 +1173,29 @@ def current() -> dict[str, str]:
             if (path.name == ACCOUNTS or YEAR_FILE.fullmatch(path.name)) and path.is_file() and not path.is_symlink()}
 
 
+def publish_cards(target, accounts):
+    """Project company-only cards into an optional standalone viewer feed."""
+    destination = getattr(site, 'CARD_EXPORT', None)
+    if not destination:
+        return
+    cards, rows = [], []
+    selected = set(CONFIG.get('company_only', []))
+    for stored in accounts:
+        number = stored['iban']
+        if number not in selected or number in FINTS:
+            continue
+        card = Account(f'{site.CARD_LABEL} · {number[-4:]}', date.min, 'Kreditkarte')
+        cards.append(json.loads(balance_line(number, card, None, stored), parse_float=str))
+        with (target / f'{number}.jsonl').open() as stream:
+            for line in stream:
+                rows.append(json.loads(converted(json.loads(line), number, card), parse_float=str))
+    if len(cards) != len(selected) or len({a['name'] for a in cards}) != len(cards):
+        raise ValueError('Missing or ambiguous card')
+    content = json.dumps(dict(accounts=cards, rows=rows)).encode()
+    if not destination.exists() or destination.read_bytes() != content:
+        write(destination, content, mode=0o640)
+
+
 def publish_company(ibans: tuple[str, ...], owner: pwd.struct_passwd) -> list[str]:
     """Publish only company bookings and balances. Keep login state and loans private."""
     target = Path(CONFIG['company_export'])
@@ -1194,6 +1217,7 @@ def publish_company(ibans: tuple[str, ...], owner: pwd.struct_passwd) -> list[st
         write(path, content, mode=0o640)
         os.lchown(path, owner.pw_uid, owner.pw_gid)
         changes.append(f'{target.name}/{name}')
+    publish_cards(target, accounts)
     return changes
 
 

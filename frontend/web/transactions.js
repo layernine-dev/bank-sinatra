@@ -39,6 +39,7 @@ function discardTransactions(){
   list.replaceChildren()
   tree.replaceChildren()
   quickFilter.replaceChildren()
+  closingBalances.clear()
   shown=[]
   offsets=[]
   windowStart=windowEnd=-1
@@ -82,7 +83,17 @@ function searchText(r){
   searchable.set(r,text)
   return text
 }
+const closingBalances=new Map()
 function indexTransactions(){
+  closingBalances.clear()
+  for(const r of data.rows){
+    if(r.day_balance==null||!r.booked||informational(r))continue
+    if(!closingBalances.has(r.account_key))closingBalances.set(r.account_key,new Map())
+    const days=closingBalances.get(r.account_key)
+    if(!days.has(r.booking_date))days.set(r.booking_date,new Map())
+    days.get(r.booking_date).set(r.currency,{amount:r.day_balance,currency:r.currency})
+  }
+  indexProfileBalances()
   orders.clear()
   searchResults.clear()
   byKey.clear()
@@ -100,6 +111,24 @@ function indexTransactions(){
     if(i<rows.length)(window.requestIdleCallback||setTimeout)(prepare)
   }
   ;(window.requestIdleCallback||setTimeout)(prepare)
+}
+// Roll back the complete profile once per day, independently of visible filters.
+// A mixed set with missing closing balances cannot yield a reliable total.
+function indexProfileBalances(){
+  const accounts=profileAccounts()
+  const days=new Map()
+  closingBalances.set('',days)
+  if(accounts.some(a=>!a.booked_balance))return
+  const balances=new Map(accounts.map(a=>[a.account_key,a.balances[0]]))
+  for(const r of data.rows){
+    if(!inProfile(r)||!r.booked||informational(r))continue
+    const balance=balances.get(r.account_key)
+    if(r.day_balance==null||r.currency!==balance?.currency)break
+    if(!days.has(r.booking_date))days.set(r.booking_date,new Map(balances))
+    const amount=String(r.amount)
+    balances.set(r.account_key,{currency:r.currency,amount:decimalSum([balance,
+      {amount:amount.startsWith('-')?amount.slice(1):'-'+amount.replace(/^\+/,'')}])})
+  }
 }
 function orderedRows(){
   if(!orders.has(sort)){
@@ -127,7 +156,7 @@ function filterCounts(){
 function filterRows(){
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
   // Both full snapshots and in-place read updates advance the revision.
-  const scope=JSON.stringify([data.revision,unboundDepot,accountKey,account,category,advanced.signature()])
+  const scope=JSON.stringify([data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature()])
   const query=q.join(' '),key=JSON.stringify([scope,filter,query])
   if(key===resultKey)return
   resultKey=key
@@ -149,6 +178,7 @@ function filterRows(){
   const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
   for(const r of standalone?[]:candidates||data.rows){
     if(!candidates){
+      if(!inProfile(r))continue
       if(accountKey?accountKey!==r.account_key:account&&account!==r.account)continue
       if(category.length&&!category.every((v,i)=>v===r.category[i]))continue
       if(!advanced.matches(r))continue
@@ -219,7 +249,7 @@ function render(reset=true){
   bankViews.overview()
   if(list.hidden)return hideTable()
   table(previous)
-  if(!saving||!previous?.keys.size||!selectable)return
+  if(reading||!saving||!previous?.keys.size||!selectable)return
   if(selected.size){
     if(cursor!==prior)reveal(cursor)
     return
@@ -284,6 +314,7 @@ function table(previous=captureSelection()){
   const top=Math.max(0,Math.min(target,offsets[shown.length]+el('head').offsetHeight-list.clientHeight))
   paint(top,true)
   list.scrollTop=top
+  lastTop=list.scrollTop
   mark()
 }
 function sortTransactions(column,order){
@@ -306,14 +337,9 @@ function buildHeader(){
   const head=node('tr')
   head.setAttribute('role','row')
   head.setAttribute('aria-rowindex',1)
-  const all=node('input')
-  all.type='checkbox'
-  all.id='all'
-  all.setAttribute('aria-label','Alle Buchungen ohne Kartenabrechnungen und PayPal-Hinweise auswählen')
-  all.onchange=()=>selectAll(all.checked)
   const first=node('th')
   first.setAttribute('role','columnheader')
-  first.append(all)
+  first.setAttribute('aria-label','Aktionen')
   head.append(first)
   let min=55
   const widths=columns.map(k=>{
@@ -365,21 +391,15 @@ function indexAt(y){
   return lo
 }
 function dayHeader(i){
-  const day=shown[i].booking_date,booked=[],pending=[]
-  for(let j=i;shown[j]?.booking_date===day;j++){
-    const r=shown[j]
-    if(informational(r))continue
-    if(r.booked)booked.push(r)
-    else pending.push(r)
-  }
+  const day=shown[i].booking_date
   const header=node('tr','','day'),cell=node('th'),line=node('div','','line')
   header.setAttribute('role','row')
   cell.setAttribute('role','rowheader')
   cell.colSpan=columns.length+1
   const stamp=weekday.format(new Date(day+'T12:00:00'))
   line.append(node('span',stamp))
-  if(booked.length)line.append(node('b',totals(booked)))
-  if(pending.length)line.append(node('b','Vorgemerkt '+totals(pending),'reserved'))
+  const balances=closingBalances.get(accountKey)?.get(day)
+  if(balances)line.append(node('b','Saldo '+totals([...balances.values()])))
   line.title=[...line.children].map(c=>c.textContent).join(' · ')
   cell.append(line)
   header.append(cell)
@@ -394,14 +414,17 @@ function mount(i){
   const r=shown[i],tr=node('tr','','entry')
   tr.id='entry-'+i
   tr.setAttribute('role','row')
-  const check=node('input')
-  check.type='checkbox'
-  check.disabled=informational(r)
-  check.tabIndex=-1
-  check.setAttribute('aria-label',r.observation_only?'PayPal-Hinweis (nicht auswählbar)':r.statement_summary?'Kartenabrechnung (nicht auswählbar)':'Buchung auswählen')
   const cell=node('td','','rowControls')
   cell.setAttribute('role','gridcell')
-  cell.append(check)
+  const copy=button('',e=>{
+    e.stopPropagation()
+    copyRows([r])
+  })
+  copy.className='copyRow'
+  copy.title='Buchung kopieren (Strg/⌘ + C)'
+  copy.setAttribute('aria-label',copy.title)
+  copy.tabIndex=-1
+  cell.append(copy)
   const read=button('',e=>{
     e.stopPropagation()
     setRead([r])
@@ -451,15 +474,15 @@ function mount(i){
   }
   tr.onclick=e=>{
     list.focus({preventScroll:true})
-    choose(i,e.shiftKey,e.ctrlKey||e.metaKey||e.target===check)
-    if(mobileRail.matches&&e.detail&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&e.target!==check&&!el('inspector').hidden)
+    choose(i,e.shiftKey,e.ctrlKey||e.metaKey)
+    if(mobileRail.matches&&e.detail&&!e.shiftKey&&!e.ctrlKey&&!e.metaKey&&!el('inspector').hidden)
       el('inspector').scrollIntoView({block:'nearest'})
   }
   const heading=startsDay(i)?dayHeader(i):null
   const position=2+i+(offsets[i+1]-(i+1)*rowHeight)/dayHeight
   tr.setAttribute('aria-rowindex',position)
   heading?.setAttribute('aria-rowindex',position-1)
-  return {tr,check,read,heading}
+  return {tr,read,heading}
 }
 const topGap=document.createElement('tr'),bottomGap=document.createElement('tr')
 for(const spacer of [topGap,bottomGap]){
@@ -505,7 +528,17 @@ function syncCursor(){
   if(item)list.setAttribute('aria-activedescendant',item.tr.id)
   else list.removeAttribute('aria-activedescendant')
 }
-list.addEventListener('scroll',()=>paint(),{passive:true})
+let lastTop=0
+list.addEventListener('scroll',()=>{
+  if(list.hidden||!offsets.length)return
+  const top=list.scrollTop
+  const height=list.clientHeight-el('head').offsetHeight
+  const edge=y=>indexAt(y+height+rowHeight-0.01)
+  if(top>lastTop)setRead(shown.slice(indexAt(lastTop),indexAt(top)),true)
+  else if(top<lastTop)setRead(shown.slice(edge(top),edge(lastTop)),true)
+  lastTop=top
+  paint()
+},{passive:true})
 new ResizeObserver(()=>{
   if(!offsets.length||list.hidden)return
   const style=getComputedStyle(list)
@@ -535,9 +568,11 @@ function choose(i,range=false,toggle=false){
   mark(small?[prior,i]:mounted.keys())
   inspect()
   reveal(cursor)
+  if(selected.has(i))setRead(range?[...selected].map(n=>shown[n]):[shown[i]],true)
 }
 function selectAll(on){
   selected.clear()
+  if(on)setRead(shown,true)
   if(on)shown.forEach((row,i)=>{if(!informational(row))selected.add(i)})
   cursor=anchor=selected.values().next().value??-1
   mark()
@@ -548,14 +583,9 @@ function markRow(i){
   if(!item)return
   item.tr.classList.toggle('selected',selected.has(i)||cursor===i&&informational(shown[i]))
   if(!informational(shown[i]))item.tr.setAttribute('aria-selected',String(selected.has(i)))
-  item.check.checked=selected.has(i)
 }
 function mark(indices=mounted.keys()){
   syncCursor()
-  const all=el('all')
-  all.disabled=!selectable
-  all.checked=!!selected.size&&selected.size===selectable
-  all.indeterminate=!!selected.size&&!all.checked
   for(const i of indices)markRow(i)
 }
 // Sequence rapid toggles against the last requested state, including writes
@@ -564,8 +594,12 @@ const plannedReads=new Map()
 function setRead(rows,read){
   const state=r=>plannedReads.get(r.key)?.read??r.read
   read??=rows.some(r=>!state(r))
-  const keys=rows.filter(r=>!informational(r)&&state(r)!==read).map(r=>r.key)
+  const keys=rows.filter(r=>r&&byKey.get(r.key)&&!informational(r)&&state(r)!==read).map(r=>r.key)
   if(!keys.length)return
+  if(keys.length>4000){
+    for(let i=0;i<keys.length;i+=4000)setRead(keys.slice(i,i+4000).map(k=>byKey.get(k)),read)
+    return
+  }
   const body={keys,read,previous:!read}
   for(const key of keys)plannedReads.set(key,body)
   refresh({endpoint:'read',body}).finally(()=>{
@@ -573,6 +607,7 @@ function setRead(rows,read){
   })
 }
 function updateReadState({keys,read}){
+  profileBar()
   if(list.hidden){
     if(mode==='breakdown')render(false)
     return
@@ -583,4 +618,35 @@ function updateReadState({keys,read}){
   counts.unread=counts.all-counts.read
   filterCounts()
   inspect()
+}
+
+async function copyRows(rows){
+  const money=new Intl.NumberFormat('en-US',{useGrouping:false,minimumFractionDigits:2,maximumFractionDigits:20})
+  const text=rows.map(r=>{
+    const amount=money.format(r.amount)
+    if(prefs.copy==='amount')return amount
+    if(prefs.copy==='purpose')return (r.purpose||'').replace(/[\r\n\t]+/g,' ')
+    const fields=prefs.copy==='columns'?columns.map(k=>k==='party'&&r.purpose?display(r,k)+' · '+display(r,'purpose'):display(r,k)):
+      [r.booking_date,r.name,r.purpose,r.counterparty_account,r.counterparty_bank,amount]
+    const clean=fields.map(v=>String(v??'').replace(/[\r\n\t]+/g,' '))
+    if(prefs.copy==='csv'){
+      clean[5]=amount.replace('.',',')
+      return clean.map(v=>'"'+v.replaceAll('"','""')+'"').join(';')
+    }
+    return clean.join('\t')
+  }).join('\n')
+  try{
+    if(navigator.clipboard)await navigator.clipboard.writeText(text)
+    else{
+      const field=node('textarea')
+      field.value=text
+      const previous=document.activeElement
+      document.body.append(field)
+      try{
+        field.select()
+        if(!document.execCommand('copy'))throw Error('Copy unavailable')
+      }finally{field.remove();previous?.focus({preventScroll:true})}
+    }
+    el('info').textContent=counted(rows.length,'Buchung','Buchungen')+' kopiert'
+  }catch{el('info').textContent='Kopieren fehlgeschlagen. Bitte prüfe die Zwischenablage-Berechtigung.'}
 }

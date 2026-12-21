@@ -141,6 +141,7 @@ account names, numbers and booking identifiers so decisions can match.
 | Location | What to preserve |
 | --- | --- |
 | Export | Authoritative transactions, pending items, balances and matching reference data |
+| `$state/preferences.json` | Optional [account profiles and ordered rules](skills/bank-sinatra/SKILL.md#account-profiles-and-ordered-rules) |
 | `$state/choices.json` | Manual assignments, pending settlement hints, merchant rules and conditional filters |
 | `$state/ledger.sqlite` | Transaction index, read status, historical and user-created category paths and observed valuation history |
 | `$state/positions/` | Optional [imported holdings](docs/PROVIDERS.md#holdings) |

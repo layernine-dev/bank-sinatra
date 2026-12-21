@@ -112,7 +112,7 @@ function popup(title){
   if(!el('popup').open)el('popup').showModal()
   return el('content')
 }
-let authVersion,pendingRead,saving=false,pageGeneration=0,locked=false
+let authVersion,pendingRead,saving=false,reading=false,pageGeneration=0,locked=false
 function periodLabel(){
   const [start,end]=advanced.bounds()
   return advanced.isCrossYear()?(start||end?[start?date(start+'T12:00:00'):'…',end?date(end+'T12:00:00'):'…'].join(' – '):'Alle Jahre'):String(year)
@@ -143,6 +143,7 @@ function lockPage(ownerChanged=false){
   el('popup').close()
   document.querySelector('.bf-dialog').close()
   clearTimeout(confirmWrite)
+  profile=members=undefined
   authVersion=data=undefined
   account=accountKey=''
   category=[]
@@ -297,8 +298,8 @@ async function loadSnapshot(signal,force){
   if(!data.years.includes(year))year=data.years[0]||year
   el('bankRefresh').hidden=!data.fints_refresh
   updateRefreshBadge()
-  el('holdings').hidden=!data.holdings?.length
-  if(!data.accounts.some(isCurrentAccount)&&!data.holdings?.some(d=>matchesDepot(d))){
+  resolveProfile()
+  if(!profileAccounts().some(isCurrentAccount)&&!data.holdings?.some(d=>matchesDepot(d))){
     account=accountKey=''
     unboundDepot=false
   }
@@ -374,6 +375,7 @@ async function synchronize(change,requested,background){
   const timer=setTimeout(()=>controller.abort(),30000)
   const info=el('info')
   saving=!!change
+  reading=change?.endpoint==='read'
   let saved=false,created=false
   if(change)info.textContent='Änderung wird gespeichert …'
   try{
@@ -433,7 +435,7 @@ async function synchronize(change,requested,background){
   }finally{
     clearTimeout(timer)
     if(pendingRead===controller){
-      saving=false
+      saving=reading=false
       pendingRead=null
       if((change||generation!==pageGeneration)&&document.body.hidden)checkVersion()
     }
@@ -459,6 +461,7 @@ window.addEventListener('pageshow',event=>{
 })
 setInterval(checkVersion,20000)
 function matchesDepot(d,name=account,key=accountKey,unbound=unboundDepot){
+  if(!inProfile(d))return false
   if(unbound||d.unbound)return unbound&&d.unbound===true&&d.account===name
   if(d.account_key)return d.account_key===key
   return !!name&&d.account===name&&(!key||data.accounts.filter(a=>a.name===name).length===1)
@@ -476,12 +479,67 @@ function accountLabel(a){
   const suffix=peers.length>1?' #'+(1+peers.findIndex(x=>x.account_key===a.account_key)):''
   return [name+suffix,group].filter(Boolean).join(' · ')
 }
+let profile, members
+function resolveProfile(){
+  profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
+  members=profile?new Set(profile.accounts):null
+  el('holdings').hidden=!data.holdings?.some(inProfile)
+}
+function inProfile(item){
+  return !members||(item.account_key?members.has(item.account_key):profile===data.profiles[0])
+}
+function profileAccounts(){
+  return data.accounts.filter(inProfile)
+}
+function leaveAccount(){
+  if(accountKey)setRead(data.rows.filter(r=>r.account_key===accountKey),true)
+}
+function activateProfile(next){
+  prefs.profile=next.name
+  bankViews.save()
+  resolveProfile()
+  indexProfileBalances()
+}
+function profileBar(){
+  const nav=el('profiles')
+  if(nav.childElementCount!==(data.profiles?.length||0))nav.replaceChildren()
+  nav.hidden=!data.profiles?.length
+  if(nav.hidden)return
+  const unread=new Map()
+  for(const r of data.rows)if(!r.read&&!informational(r))unread.set(r.account_key,(unread.get(r.account_key)||0)+1)
+  for(const [index,p] of data.profiles.entries()){
+    const b=nav.children[index]||button(p.name)
+    b.textContent=p.name
+    b.classList.toggle('active',p===profile)
+    b.onclick=()=>{
+      if(p===profile)return
+      leaveAccount()
+      activateProfile(p)
+      account=accountKey=''
+      unboundDepot=false
+      category=[]
+      mode='transactions'
+      sidebar()
+      render()
+    }
+    b.setAttribute('aria-pressed',String(p===profile))
+    const count=p.accounts.reduce((sum,key)=>sum+(unread.get(key)||0),0)
+    if(count&&(prefs.badges?.[p.name]??p.badge)){
+      const badge=node('b',String(count))
+      badge.title=count+' ungelesen'
+      b.append(badge)
+    }
+    if(!b.isConnected)nav.append(b)
+  }
+}
 function sidebar(){
+  profileBar()
   const nav=el('accounts')
   nav.replaceChildren()
   function add(name,balances=[],updated,key='',label=name){
     const depot=data.holdings?.some(d=>matchesDepot(d,name,key,false))
     const b=button('',()=>{
+      if(accountKey!==key)leaveAccount()
       unboundDepot=false
       account=name
       accountKey=key
@@ -502,7 +560,7 @@ function sidebar(){
   }
   add('')
   let group
-  for(const a of data.accounts){
+  for(const a of profileAccounts()){
     const fullPath=path(a.group_path||[a.group])
     if(group!==fullPath)nav.append(node('h2',group=fullPath))
     add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
@@ -558,7 +616,7 @@ function value(r,k){
     case 'source':return sourceLabel(r.source)
     case 'status':return r.observation_only?'PayPal-Hinweis':r.booked?'Gebucht':'Vorgemerkt'
     case 'assignment':return r.observation_only?'Nicht mitgezählt':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
-      r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
+      r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
       r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':'Ohne Kategorie'
     default:return r[k]||''
   }
@@ -640,6 +698,8 @@ function inspect(){
         yearOptions()
         mode='transactions'
         unboundDepot=false
+        if(other.account_key!==accountKey)leaveAccount()
+        if(!inProfile(other))activateProfile(data.profiles.find(p=>p.accounts.includes(other.account_key)))
         account=other.account
         accountKey=other.account_key||''
         category=[]
@@ -687,7 +747,7 @@ function inspect(){
   panel.scrollTop=0
 }
 function sources(panel){
-  const accounts=data.accounts.filter(a=>!account||isCurrentAccount(a))
+  const accounts=profileAccounts().filter(a=>!account||isCurrentAccount(a))
   if(!accounts.length){
     panel.append(node('small',account?'Dieses Depot ist keinem Konto eindeutig zugeordnet.':'Keine Konten vorhanden.'))
     return
@@ -713,7 +773,7 @@ el('holdings').onclick=()=>{
   panel.append(node('small','Letzter übermittelter Stand, unabhängig vom Buchungsjahr. Fehlende Daten bedeuten keinen Nullbestand.'))
   if(!data.holdings?.length)panel.append(node('p','Keine Depotdaten übermittelt.'))
   const validNumber=v=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))
-  for(const depot of data.holdings||[]){
+  for(const depot of data.holdings?.filter(inProfile)||[]){
     const group=node('details')
     group.open=true
     const owner=!depot.unbound&&depot.account_key&&data.accounts.find(a=>a.account_key===depot.account_key)
@@ -729,6 +789,7 @@ el('holdings').onclick=()=>{
         return
       }
       el('popup').close()
+      if(current.account_key!==accountKey)leaveAccount()
       unboundDepot=current.unbound===true
       account=current.account
       const matching=data.accounts.filter(a=>a.name===account)
@@ -897,7 +958,10 @@ document.onkeydown=e=>{
     return
   }
   if(!data||el('list').hidden||e.target.matches('select,input')&&!(e.target===el('search')&&e.key==='ArrowDown'))return
-  if(e.key==='ArrowDown'||e.key==='ArrowUp'){
+  if(mod&&e.key.toLowerCase()==='c'&&selected.size&&!window.getSelection()?.toString()){
+    e.preventDefault()
+    copyRows([...selected].sort((a,b)=>a-b).map(i=>shown[i]))
+  }else if(e.key==='ArrowDown'||e.key==='ArrowUp'){
     e.preventDefault()
     el('list').focus({preventScroll:true})
     choose(cursor<0?0:cursor+(e.key==='ArrowDown'?1:-1),e.shiftKey)
