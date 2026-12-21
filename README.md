@@ -194,7 +194,7 @@ for an HTTP-only instance. The standalone launcher
 ignores these environment variables.
 
 The standalone launcher supplies only its local configuration. For additional
-feeds use direct launch with `BANK_AUDIT`, `BANK_HOLDINGS`,
+feeds use direct launch with `BANK_AUDIT`, `BANK_CARDS`, `BANK_HOLDINGS`,
 `BANK_VALUATIONS` or `PAYPAL_WINDOW` as appropriate. `BANK_FONT` optionally
 selects a local TrueType font. [Collectors](docs/PROVIDERS.md) keep credentials,
 permissions and refresh windows separate from the viewer. A single
