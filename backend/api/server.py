@@ -890,13 +890,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(view[offset:offset + 65536])
 
     def login(self, failed=False):
-        error = '<p role="alert">Zugangsschlüssel ungültig. Bitte versuche es erneut.</p>' if failed else ''
+        error = '<p id="error" role="alert">Zugangsschlüssel ungültig. Bitte versuche es erneut.</p>' if failed else ''
+        state = ' aria-invalid="true" aria-describedby="error"' if failed else ''
         html = f"""<!doctype html><html lang="de"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <title>Bank Sinatra</title><link rel="stylesheet" href="/style.css">
             <body class="login"><form method="post" action="/session">
             <h1>Bank Sinatra</h1>{error}<label>Zugangsschlüssel
-            <input type="password" name="token" autocomplete="current-password" required></label>
+            <input type="password" name="token" autocomplete="current-password" required autofocus{state}></label>
             <button>Anmelden</button></form></body></html>"""
         self.send(html.encode(), 'text/html', status=403 if failed else 200)
 
