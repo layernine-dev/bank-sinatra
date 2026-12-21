@@ -30,6 +30,9 @@ ACCOUNT_NOTICE = 'FinTS account reads paused. Use the owner batch or run fints_s
 CARD_PAUSE = bank_transactions.MILES.parent / 'approval-required'
 CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --miles --tan.'
 
+# Rejected or locked credentials. Every further attempt can count towards a bank lockout.
+CREDENTIAL_CODES = frozenset(('3938', '9330', '9340', '9910', '9930', '9931', '9942'))
+APPROVAL_WINDOW = 180
 SCHEDULED_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
@@ -315,6 +318,8 @@ def require_batch():
 
 def wait_for_app(client, response, allow_tan=True):
     """Poll only a requested decoupled approval. Never print the challenge."""
+    from fints.camt_parser import camt053_to_dict
+    from fints.models import Transaction
     from fints_backup_pkg import core
 
     require_batch()
@@ -322,18 +327,23 @@ def wait_for_app(client, response, allow_tan=True):
     if not allow_tan or not response.decoupled or not method.automated_polling_allowed:
         raise RuntimeError('Manual approval required')
     site.batch_step('approval')
+    interval = method.wait_before_next_poll or 5
+    polls = method.decoupled_max_poll_number
+    if polls == 0:  # The bank sets no limit.
+        polls = max(1, APPROVAL_WINDOW // interval)
     time.sleep(method.wait_before_first_poll or 5)
-    for attempt in range(method.decoupled_max_poll_number or 1):
+    for attempt in range(polls or 1):
         if attempt:
-            time.sleep(method.wait_before_next_poll or 5)
+            time.sleep(interval)
         result = client.send_tan(response, '')
         if not isinstance(result, core.NeedTANResponse):
             site.batch_step('transactions')
             # Resuming HKCAZ bypasses get_transactions' booked-only conversion.
-            # fints-backup would flatten both the booked and pending XML lists.
+            # fints-backup would flatten both the booked and pending XML lists
+            # and silently drop XML without a leading declaration.
             if response.command_seg is not None and response.command_seg.header.type == 'HKCAZ':
                 booked, _pending = result
-                return booked
+                return [Transaction(row) for stream in booked if stream for row in camt053_to_dict(stream)]
             return result
         if not result.decoupled or result.tan_request.task_reference != response.tan_request.task_reference:
             raise RuntimeError('Unexpected approval continuation')
@@ -423,16 +433,19 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
             if time.time() - DIALOG_REFUSAL.stat().st_mtime < site.READ_GRACE_HOURS * 3600:
                 print('FinTS initialization refused (9075), retry at next scheduled slot', file=sys.__stderr__)
                 raise RuntimeError('Dialog initialization refused')
+        if refused := sorted(codes & CREDENTIAL_CODES):
+            print(f'FinTS login refused ({", ".join(refused)}). Check the saved login before the next owner start.',
+                  file=sys.__stderr__)
+            approval_required()
         # A general 9xxx failure can precede the specific SCA response.
         for code in stop_codes:
             if code in codes:
                 print(f'FinTS read stopped on response code {code}', file=sys.__stderr__)
                 approval_required()
-        for code in codes:
-            if code.startswith('9'):
-                if len(code) == 4 and code.isdecimal():
-                    print(f'FinTS read failed on response code {code}', file=sys.__stderr__)
-                raise RuntimeError('Bank declined FinTS read')
+        if failures := sorted(code for code in codes if code.startswith('9')):
+            known = ', '.join(code for code in failures if len(code) == 4 and code.isdecimal())
+            print(f'FinTS read failed on response code {known or "unknown"}', file=sys.__stderr__)
+            raise RuntimeError('Bank declined FinTS read')
         return response
 
     client.connection.send = read_only
@@ -572,7 +585,7 @@ def main() -> int:
                 if args.status or result != SCHEDULED_READ:
                     failed |= result != 0
                     continue
-            # A failed or interrupted real attempt must outrank an older, still fresh window.
+            # Remains until this attempt's publication is verified. Only a pause stops scheduled reads.
             pending = (CARD_PAUSE if card else ACCOUNT_PAUSE).with_name('read-incomplete')
             pending.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             pending.touch(mode=0o600)
