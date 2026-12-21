@@ -711,6 +711,7 @@ def refresh_status():
     if state.get('active') and time.monotonic() - state['started'] > 900:
         state['active'] = 'interrupted'
     state.pop('started', None)
+    state['batch_enabled'] = os.getenv('BANK_BATCH') == '1'
     schedule = refresh_dir / 'schedule'
     if schedule.exists():
         if time.time() - schedule.stat().st_mtime < 900:
@@ -720,18 +721,43 @@ def refresh_status():
     return state
 
 
+def batch_request(change):
+    if os.getenv('BANK_BATCH') != '1':
+        raise ValueError
+    with socket.socket(socket.AF_UNIX) as peer:
+        peer.settimeout(5)
+        peer.connect(str(refresh_dir / 'request'))
+        peer.sendall(b'batch')
+        if peer.recv(16) != b'ready':
+            raise Conflict
+        peer.sendall(json.dumps(change).encode() + b'\n')
+        line = peer.makefile('rb').readline(65536)
+        if not line:
+            raise OSError
+        result = json.loads(line)
+        if not result:
+            raise Conflict
+        return result
+
+
 def request_refresh(client, change):
     global refresh_ticket
-    if change == {'action': 'prepare'}:
+    if isinstance(change, dict) and change.get('action') == 'answer':
+        return batch_request(change)
+    if change in ({'action': 'prepare'}, {'action': 'prepare_batch'}):
+        preview = batch_request({'action': 'preview'}) if change['action'] == 'prepare_batch' else {}
         code = secrets.token_urlsafe(32)
-        refresh_ticket = (client, code, time.monotonic() + 60)
-        return {'nonce': code}
+        refresh_ticket = (client, code, time.monotonic() + 60, preview.get('version'))
+        return {'nonce': code, 'readers': preview.get('readers')}
     if not isinstance(change, dict) or change.get('action') != 'confirm':
         raise ValueError
     if (not refresh_ticket or refresh_ticket[0] != client or time.monotonic() >= refresh_ticket[2]
             or not hmac.compare_digest(refresh_ticket[1], change.get('nonce', ''))):
         raise Conflict
+    version = refresh_ticket[3]
     refresh_ticket = None
+    if version:
+        return batch_request(dict(action='submit', version=version))
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(5)
         peer.connect(str(refresh_dir / 'request'))
@@ -911,7 +937,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login()
             return self.send_error(403)
         if url.path == '/api/v1/fints' and refresh_dir:
-            return self.send(json.dumps(refresh_status()).encode())
+            result = refresh_status()
+            if url.query == 'batch=1' and result['batch_enabled']:
+                try:
+                    result['batch'] = batch_request({'action': 'status'})
+                except (Conflict, OSError):
+                    return self.send_error(503)
+            return self.send(json.dumps(result).encode())
         if url.path == '/api/v1/version':
             try:
                 with lock:

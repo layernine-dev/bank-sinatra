@@ -7,6 +7,7 @@ from pathlib import Path
 import socket
 import subprocess
 import time
+import sys
 
 # Socket access is restricted by the service manager. No client-supplied path,
 # argument or environment value is ever used to select a bank or a command.
@@ -28,7 +29,19 @@ def save(state):
 
 def run(peer):
     peer.settimeout(4)
-    if peer.recv(16) != b'start':
+    operation = peer.recv(16)
+    if operation == b'batch' and os.getenv('BANK_BATCH_LIB'):
+        sys.path.insert(0, os.environ['BANK_BATCH_LIB'])
+        from statement_batch import viewer_batch
+        peer.sendall(b'ready')
+        try:
+            change = json.loads(peer.makefile('rb').readline(1024))
+            result = viewer_batch(change) if isinstance(change, dict) else {}
+        except (OSError, ValueError, KeyError):
+            result = {}
+        peer.sendall(json.dumps(result).encode() + b'\n')
+        return
+    if operation != b'start':
         return
     with Path(os.environ['BANK_REFRESH_LOCK']).open('a') as lock:
         try:

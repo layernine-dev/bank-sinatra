@@ -50,6 +50,7 @@ WEEKLY = {}
 ACCOUNT_MAX_HOURS = 24
 CARD_MAX_HOURS = 24
 WEEKLY_READS = None
+BATCH_VIEWER = False
 CARD_LOGIN = False
 MILES_LOGIN = CONFIG / 'miles.json'
 MILES_COMMAND = ['python3', '-I', str(LIB / 'miles_card.py')]

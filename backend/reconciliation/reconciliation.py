@@ -745,7 +745,7 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
         check('source_conflict', 'warning',
               f"{quantity(conflicts, 'Buchung', 'Buchungen')} mit widersprüchlichen Angaben")
     stamp = direct.get('at')
-    if snapshot and 'cash_eur' in snapshot:
+    if snapshot and 'cash_eur' in snapshot and not os.getenv('BANK_SCHEDULE'):
         maximum = monthly * 24
     status = freshness(stamp, maximum, now) if method else 'unknown'
     channel = 'Online-Portal' if method == 'Portal' else method

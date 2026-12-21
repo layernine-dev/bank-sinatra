@@ -254,5 +254,20 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  #summary{max-height:23dvh}
  #inspector{max-height:25%}
 }
-.refreshRow{display:grid;gap:.2rem;padding:.7rem 0;border-top:1px solid var(--line);font-size:.9rem}
-.refreshRow small{display:block;color:var(--muted)}
+#popup:has(.refreshGrid){width:min(97vw,94rem);max-height:93dvh}
+#content:has(.refreshGrid) .settingActions{padding:0 0 .65rem}
+.refreshSummary{display:flex;align-items:center;justify-content:space-between;margin:.65rem 0}
+.refreshGrid{overflow:auto;max-height:65dvh;border:1px solid var(--line);border-radius:.6rem}
+.refreshGrid table{width:100%;border-spacing:0;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:.94rem}
+.refreshGrid :is(th,td){padding:.55rem .65rem;border-bottom:1px solid var(--line);background:var(--surface)}
+.refreshGrid th{font-size:inherit;color:var(--ink);font-weight:600;position:sticky;left:0;z-index:1}
+.refreshGrid thead th{top:0;left:auto;z-index:2;background:var(--page);color:var(--muted)}
+.refreshGrid thead th:first-child{left:0;z-index:3}
+.refreshGrid tbody tr:hover>*{background:var(--hover)}
+.refreshGrid tbody th{max-width:min(36vw,16rem);white-space:normal;overflow-wrap:anywhere}
+.refreshAuth{color:var(--green);font-weight:560}
+.refreshPill{display:inline-block;font-size:.92em;font-weight:600;border-radius:1rem;padding:.19rem .58rem;color:var(--muted);background:color-mix(in srgb,currentColor 11%,transparent)}
+.refreshPill.ok{color:light-dark(#116943,#7adcac)}
+.refreshPill.action{color:var(--green)}
+.refreshPill.late{color:light-dark(#915000,#ffca77)}
+.refreshPill.error{color:var(--debit)}

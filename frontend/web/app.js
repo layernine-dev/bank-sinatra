@@ -919,8 +919,8 @@ function refreshRows(result){
     const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
     const age=(Date.now()-Date.parse(a.direct.at))/3600000
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
-    const issue=p?.paused?'Pausiert · Anmeldung oder Freigabe prüfen':
-      p?.waiting?'Auszüge · Freigabe ausstehend':late?(p.auth.includes('2FA')?'Abruf freigeben':'Daten überfällig'):''
+    const issue=p?.paused?'Pausiert':
+      p?.weekly_due?'2FA fällig':p?.waiting?'Auszug offen':late?(p.auth.includes('2FA')?'2FA fällig':'Überfällig'):''
     return {a,p,issue}
   }).sort((x,y)=>Number(!!y.issue)-Number(!!x.issue))
 }
@@ -937,73 +937,130 @@ async function updateRefreshBadge(){
 setInterval(updateRefreshBadge,120000)
 el('bankRefresh').onclick=()=>{
   const panel=popup('Bankabruf')
-  const status=node('div')
-  const note=node('p','Hier startest du nur die FinTS-Konten und die Karte. Für weitere Freigaben und Auszüge erhältst du einen separaten Link.')
-  const message=node('p')
-  const start=button('FinTS-Abruf vorbereiten',prepare)
+  const status=node('div'),message=node('div'),challenge=node('div')
+  status.setAttribute('aria-live','polite')
+  const start=button('Gemeinsamen Abruf vorbereiten',()=>prepare(true),true)
+  const legacy=button('Nur FinTS',()=>prepare(false))
   const cancel=button('Abbrechen',()=>el('popup').close())
   const confirm=button('Abruf jetzt starten',null,true)
   cancel.hidden=confirm.hidden=true
   confirm.onkeydown=e=>{
     if(e.repeat&&(e.key==='Enter'||e.key===' '))e.preventDefault()
   }
-  const labels={accounts:'Konten',miles:'Karte'}
-  const states={running:'Freigabe in der Bank-App prüfen',waiting:'Wartet',failed:'Fehlgeschlagen',ok:'Erfolgreich'}
-  const stamp=t=>new Date(t).toLocaleString('de-DE')
-  const times=node('div')
-  function showPlan(result){
-    times.replaceChildren()
-    if(result.schedule_stale)times.append(node('p','Der Abrufplan ist veraltet.'))
-    for(const {a,p,issue} of refreshRows(result)){
-      const row=node('div','','refreshRow')
-      row.append(node('b',accountLabel(a)))
-      if(issue)row.append(node('strong',issue,'negative'))
-      if(p){
-        row.append(node('span',p.rhythm+' · '+p.auth))
-        if(p.documents)row.append(node('span','Auszüge · '+p.documents))
-      }
-      row.append(node('small','Datenstand · '+(a.direct.at?stamp(a.direct.at):'unbekannt')))
-      if(p?.hours&&p.auth.includes('2FA')&&a.direct.at&&!issue)
-        row.append(node('small','Fällig ab '+stamp(Date.parse(a.direct.at)+p.hours*3600000)))
-      if(p?.next_at&&!p.paused)row.append(node('small','Nächster Lauf ab '+stamp(p.next_at)))
-      times.append(row)
-    }
-  }
+  const stamp=t=>new Date(t).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
+  const times=node('div','','refreshGrid')
+  const summary=node('b')
+  const filter=button('Nur offene',()=>{onlyOpen=!onlyOpen;showPlan(latest)})
   const actions=node('div','','settingActions')
-  actions.append(start,cancel,confirm)
-  panel.append(note,status,message,actions,times)
-  const live=()=>!locked&&!!el('popup')?.open&&panel.contains(start)
-  let timer,working=false
+  actions.append(start,legacy,cancel,confirm)
+  const heading=node('div','','refreshSummary')
+  heading.append(summary,filter)
+  panel.append(actions,message,status,challenge,heading,times)
+  const live=()=>!locked&&el('popup').open&&panel.contains(start)
+  let timer,working=false,onlyOpen=false,latest,challengeId,submitted=false,finStarted=false
+  function showPlan(result){
+    latest=result
+    const rows=refreshRows(result)
+    const open=rows.filter(r=>r.issue).length
+    summary.textContent=result.schedule_stale?'Abrufplan veraltet':rows.length+' Konten · '+open+' offen'
+    filter.textContent=onlyOpen?'Alle anzeigen':'Nur offene'
+    filter.disabled=!open&&!onlyOpen
+    const table=node('table')
+    const head=table.createTHead().insertRow()
+    for(const text of ['Konto','Status','Datenstand','Rhythmus','Nächster Abruf','Kontodaten','Auszüge']){
+      const th=node('th',text);th.scope='col';head.append(th)
+    }
+    const body=table.createTBody()
+    for(const {a,p,issue} of rows){
+      if(onlyOpen&&!issue)continue
+      const row=body.insertRow()
+      const name=node('th',accountLabel(a));name.scope='row';row.append(name)
+      const tone=!p?'unknown':p.paused?'error':issue?(p.waiting||p.weekly_due?'action':'late'):'ok'
+      row.insertCell().append(node('span',issue||(p?'Aktuell':'Unbekannt'),'refreshPill '+tone))
+      row.insertCell().textContent=a.direct.at?stamp(a.direct.at):'–'
+      row.insertCell().textContent=p?.rhythm||'–'
+      const next=p?.next_at||p?.due_at
+      row.insertCell().textContent=p?.paused?'Pausiert':p?.weekly_due?'Jetzt':next?stamp(next):'–'
+      for(const value of [p?.auth,p?.documents]){
+        const cell=row.insertCell()
+        cell.textContent=value||'–'
+        if(/2FA|TAN|BestSign|App/.test(value))cell.className='refreshAuth'
+      }
+    }
+    times.replaceChildren(table)
+  }
+  function showChallenge(batch){
+    if(batch?.challenge===challengeId)return
+    challengeId=batch?.challenge
+    challenge.replaceChildren()
+    if(!challengeId)return
+    const code=node('input')
+    code.type='password';code.inputMode='numeric';code.autocomplete='one-time-code'
+    code.maxLength=6;code.placeholder='SMS-Code';code.setAttribute('aria-label','SMS-Code')
+    const send=button('Code bestätigen',async()=>{
+      if(!/^\d{6}$/.test(code.value)){code.focus();return}
+      send.disabled=true
+      try{
+        await post({action:'answer',challenge:batch.challenge,code:code.value})
+        code.value=''
+        if(live()&&challengeId===batch.challenge)challenge.textContent='Code übermittelt'
+      }catch{send.disabled=false;message.textContent='Code konnte nicht übermittelt werden.'}
+    },true)
+    challenge.append(code,send)
+    code.focus()
+  }
   async function poll(){
     if(!live())return
     clearTimeout(timer)
     try{
-      // request() locks the viewer on 401/403 like every other API call.
-      const result=await (await request('fints')).json()
+      const result=await (await request('fints?batch=1')).json()
       if(!live())return
-      status.replaceChildren()
       showPlan(result)
-      if(result.active==='interrupted')status.append(node('p','Letzter Abruf unterbrochen. Bitte prüfe den Datenstand.'))
-      else for(const [key,name] of Object.entries(labels)){
-        if(result[key])status.append(node('p',name+' · '+(states[result[key]]||'Unbekannt')+(result[key+'_at']?' · '+stamp(result[key+'_at']):'')))
+      const batch=result.batch
+      const running=['queued','running'].includes(batch?.status)
+      const busy=result.active&&result.active!=='interrupted'
+      start.hidden=working||!result.batch_enabled
+      legacy.hidden=working
+      legacy.textContent=result.batch_enabled?'Nur FinTS':'FinTS-Abruf vorbereiten'
+      start.disabled=legacy.disabled=running||!!busy||working
+      status.replaceChildren()
+      if(running){
+        const current=batch.active==='delivery'?'Auszüge speichern':batch.active||'Start wird vorbereitet'
+        status.append(node('b',current),node('p',batch.prompt||'Offen · '+(batch.pending||[]).join(', ')))
+      }else if(busy){
+        status.textContent=(result.active==='miles'?'Karte':'Konten')+' · Freigabe in der Bank-App prüfen'
+      }else if(batch?.status==='failed'||batch?.status==='ready'){
+        status.textContent='Noch offen · '+(batch.pending?.join(', ')||'Speichern')
+      }else if(finStarted){
+        status.textContent=['accounts','miles'].map((key,i)=>(i?'Karte':'Konten')+' · '+
+          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / ')
+      }else if(submitted){
+        status.textContent=batch?.status==='done'?'Gemeinsamer Abruf abgeschlossen.':'Abrufstatus bitte prüfen.'
+      }else if(result.active==='interrupted'){
+        status.textContent='Letzter FinTS-Abruf unterbrochen.'
       }
-      const running=result.active&&result.active!=='interrupted'
-      start.disabled=!!running||working
-      if(running)timer=setTimeout(poll,3000)
-    }catch{status.textContent='Der Abrufstatus konnte nicht geladen werden.';start.disabled=true}
+      showChallenge(batch)
+      timer=setTimeout(poll,running||busy?3000:60000)
+    }catch{
+      status.textContent='Abrufstatus nicht erreichbar.'
+      start.disabled=legacy.disabled=true
+      timer=setTimeout(poll,10000)
+    }
   }
   async function post(body){
     return (await request('fints',undefined,body)).json()
   }
-  async function prepare(){
-    start.disabled=true
+  async function prepare(group){
     working=true
+    start.disabled=legacy.disabled=true
     message.textContent=''
     try{
-      const {nonce}=await post({action:'prepare'})
+      const {nonce,readers}=await post({action:group?'prepare_batch':'prepare'})
       if(!live())return
-      message.textContent='Bitte bestätige den Start innerhalb von 60 Sekunden.'
-      start.hidden=true
+      if(group&&!readers)throw Error('Missing reader list')
+      message.textContent=(group?(readers.join(' · ')||'Auszüge speichern'):'FinTS-Konten und Karte')+
+        ' — Bitte innerhalb von 60 Sekunden bestätigen. Halte deine Bank-Apps bereit.'
+      start.hidden=legacy.hidden=true
       cancel.hidden=confirm.hidden=false
       cancel.focus()
       confirm.disabled=true
@@ -1014,16 +1071,17 @@ el('bankRefresh').onclick=()=>{
         cancel.hidden=confirm.hidden=true
         try{
           await post({action:'confirm',nonce})
-          message.textContent='Abruf gestartet. Neue Umsätze erscheinen automatisch.'
-        }catch{message.textContent='Der Start konnte nicht bestätigt werden. Bitte prüfe den aktuellen Status.'}
+          submitted=group
+          finStarted=!group
+          message.textContent=''
+        }catch{message.textContent='Start nicht bestätigt. Bitte prüfe den Abrufstatus.'}
         working=false
-        start.hidden=false
         confirm.onclick=null
         poll()
       }
-    }catch{working=false;message.textContent='Der Abruf konnte nicht vorbereitet werden. Bitte versuche es erneut.';poll()}
+    }catch{working=false;message.textContent='Abruf konnte nicht vorbereitet werden. Bitte versuche es erneut.';poll()}
   }
-  start.disabled=true
+  start.disabled=legacy.disabled=true
   poll()
 }
 el('year').onchange=()=>{

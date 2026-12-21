@@ -191,3 +191,11 @@ confirmed start runs both in order, even if the first fails. Leave
 
 Inspect unit configuration and permissions without connecting to the socket
 or starting a reader. Only the owner may initiate collection.
+
+For the integrated batch, configure the private weekly reader map and callback,
+set `BATCH_VIEWER = True` on the collector, `BANK_BATCH=1` on the viewer and
+`BANK_BATCH_LIB` to the trusted installed provider directory on the socket
+worker. Keep the existing request path unit and separate collector. The
+worker can publish one request or answer the current challenge. The viewer
+needs no access to the private provider state. Inspect the batch GET and
+reader preview without confirming or submitting codes.

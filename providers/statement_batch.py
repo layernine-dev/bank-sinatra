@@ -32,7 +32,7 @@ def save(state):
     os.replace(f.name, STATE)
 
 
-def remind(state, prepare=False):
+def remind(state, prepare=False, *, preview=False):
     month = date.today().strftime('%Y-%m')
     recurring = site.WEEKLY_READS and not prepare
     due = site.WEEKLY_READS() if recurring else set()
@@ -49,7 +49,9 @@ def remind(state, prepare=False):
         resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
         pending = [bank for bank in COMMANDS if bank not in counts or (bank == 'Amex' and resume_amex)]
         if recurring:
-            monthly = date.today().day >= 8
+            if preview:
+                due.update(site.WEEKLY)
+            monthly = date.today().day >= 8 and (not site.BATCH_VIEWER or bool(due))
             pending = [bank for bank in COMMANDS if bank in due or
                        (monthly and bank in pending and bank not in site.WEEKLY
                         and bank not in site.FINTS_READERS)]
@@ -80,11 +82,15 @@ def remind(state, prepare=False):
         state = dict(metadata, month=month, pending=pending, counts={**counts, **dict.fromkeys(pending)},
                      outcomes={bank: result for bank, result in outcomes.items() if bank not in pending},
                      token=secrets.token_urlsafe(), nonce=secrets.token_urlsafe(), status='ready')
+        if preview:
+            return state
         save(state)
         if prepare:
             print(f'Prepared a new link (pending reads: {len(pending)}). '
                   'Previous statement links are invalid. Run remind to send the new link.', file=sys.stderr)
             return
+    elif preview:
+        return state
     elif prepare:
         print('Preparation skipped: existing statement batch is not complete', file=sys.stderr)
         return
@@ -101,7 +107,8 @@ def remind(state, prepare=False):
         save(state)
     if state.get('sent') == date.today().isoformat() and not state.get('sent_for_previous_link'):
         return
-    url = site.public_url() + '/statements/' + state['token']
+    url = ('Bank Sinatra öffnen → Bankabruf' if site.BATCH_VIEWER else
+           site.public_url() + '/statements/' + state['token'])
     banks = ', '.join(state['pending'])
     if banks:
         additional = state['status'] == 'ready' and state.get('counts', {}).keys() - set(state['pending'])
@@ -266,6 +273,69 @@ def collect(state):
     save(state)
     if errors:
         raise SystemExit('\n'.join(errors))
+
+
+def viewer_batch(change):
+    """Only expose the reader list, progress and current challenge to the viewer."""
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    action = change.get('action')
+    if action == 'status' or action == 'answer':
+        result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes')}
+        if REQUEST.exists():
+            result['status'] = 'queued'
+        prompt = STATE.with_name('challenge')
+        reply = site.STORE / 'challenge.reply'
+        if state.get('status') == 'running' and state.get('active') in ('Advanzia', 'Raisin'):
+            try:
+                entry = json.loads(prompt.read_text())
+            except FileNotFoundError:
+                entry = None
+            if (entry and entry['provider'] == state['active'].lower()
+                    and entry['expires'] > time.time() and not reply.exists()):
+                result['prompt'] = entry['message']
+                if entry['provider'] == 'raisin':
+                    result['challenge'] = entry['nonce']
+        if action == 'status':
+            return result
+        code = change.get('code')
+        if (not result.get('challenge') or change.get('challenge') != result['challenge']
+                or not isinstance(code, str) or not code.isascii() or not code.isdigit() or len(code) != 6):
+            return {}
+        publish_once(reply, dict(code=code, nonce=result['challenge']))
+        return {'accepted': True}
+
+    if action not in ('preview', 'submit'):
+        return {}
+    with (STATE.parent / 'lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if REQUEST.exists():
+            return {}
+        state = json.loads(STATE.read_text()) if STATE.exists() else {}
+        candidate = remind(state, preview=True)
+        if not candidate:
+            return {}
+        # Bind confirmation to both the original state and the exact proposed scope.
+        readers = candidate['pending']
+        version = hashlib.sha256(json.dumps([state.get('nonce'), candidate['month'], readers]).encode()).hexdigest()
+        if action == 'preview':
+            return dict(version=version, readers=readers)
+        if version != change.get('version'):
+            return {}
+        candidate.update(status='ready', nonce=secrets.token_urlsafe())
+        candidate.pop('active', None)
+        save(candidate)
+    # The path unit needs the lock immediately when the request becomes visible.
+    publish_once(REQUEST, candidate['nonce'])
+    return {'accepted': True}
+
+
+def publish_once(path, payload):
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+        json.dump(payload, f)
+    try:
+        os.link(f.name, path)
+    finally:
+        os.unlink(f.name)
 
 
 def main():

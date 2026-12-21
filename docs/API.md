@@ -330,3 +330,13 @@ status instead of retrying automatically. Each bank may request approval.
 The optional socket worker requires a trusted local service manager, a
 protected runtime directory and an exclusive lock shared by all schedulers.
 Leave BANK_REFRESH_DIR unset on installations without this integration.
+
+With `batch_enabled`, GET `/api/v1/fints?batch=1` includes the shared
+collector status, pending readers and any current prompt. POST
+`{"action":"prepare_batch"}` returns the proposed reader list and a short-lived
+nonce. Show the list before sending the existing confirm action. A changed
+scope invalidates confirmation. For an active SMS challenge, POST the action
+`answer` with its `challenge` identifier and the six-digit `code` string.
+Never persist challenge responses in browser storage or logs. A confirmation
+queues collection. Poll for completion and never retry a confirmation on
+transport failure. The original prepare action retains its FinTS-only scope.
