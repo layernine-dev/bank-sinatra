@@ -136,7 +136,7 @@ def download(name, click, *, validate=None):
 
 
 def save_positions(filename, snapshot):
-    dest = site.CHECKS.with_name(filename)
+    dest = site.INVENTORY.with_name(filename)
     data = json.dumps([snapshot]).encode()
     if site.GROUP:
         sys.path.insert(0, str(Path(bank.__file__).resolve().parent))

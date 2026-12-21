@@ -50,7 +50,7 @@ def validate(home, config):
             p.is_file() for p in folder.glob('[0-9][0-9][0-9][0-9].jsonl')):
         raise ValueError('Expected Konten.jsonl and at least one YYYY.jsonl')
     for name in ('server.py', 'storage.py', 'ledger.py', 'reference.py', 'positions.py',
-                 'category_filters.py', 'statement_evidence.py', 'docs/CATEGORY_FILTERS.md', 'web_assets.py',
+                 'category_filters.py', 'docs/CATEGORY_FILTERS.md', 'web_assets.py',
                  'daisy.css', 'bank-cache.js', 'transactions.js', 'views.js', 'views.css',
                  'categories.js', 'categories.css',
                  'index.html', 'app.js', 'filters.js', 'rule_import.js', 'theme.js',

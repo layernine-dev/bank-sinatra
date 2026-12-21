@@ -16,7 +16,6 @@ SITE_BINDINGS.update(BANKS={}, PAGES={}, COMMANDS={}, PUBLIC_URL='', NOTIFY=[], 
                      PUBLISH=[], SYNC=[], AMEX_COMMAND=[], GROUP=None, EXTRA_ARCHIVES=[],
                      MILES_ENABLED=False, STATEMENT_MIN_PDFS={})
 SITE_BINDINGS['FINTS_READERS'] = {}
-SITE_BINDINGS['CARD_STATEMENT_FILES'] = {}
 
 
 def review(name, content):

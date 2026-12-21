@@ -194,7 +194,7 @@ for an HTTP-only instance. The standalone launcher
 ignores these environment variables.
 
 The standalone launcher supplies only its local configuration. For additional
-feeds use direct launch with `BANK_STATEMENTS`, `BANK_AUDIT`, `BANK_HOLDINGS`,
+feeds use direct launch with `BANK_AUDIT`, `BANK_HOLDINGS`,
 `BANK_VALUATIONS` or `PAYPAL_WINDOW` as appropriate. `BANK_FONT` optionally
 selects a local TrueType font. [Collectors](docs/PROVIDERS.md) keep credentials,
 permissions and refresh windows separate from the viewer. A single
@@ -203,20 +203,14 @@ export for downstream consumers. Budget reads published files. The viewer
 alone does not publish edits. Provider access, external software, subscription
 terms and account approvals are the operator's responsibility.
 
-The [setup skill](skills/bank-sinatra/SKILL.md#statement-directories-and-offline-checks)
-describes protected directories and offline statement comparison. The optional
+The [setup skill](skills/bank-sinatra/SKILL.md#statement-directories)
+describes protected directories and archive indexing. The optional
 [FinTS socket](skills/bank-sinatra/SKILL.md#optional-owner-started-fints-socket)
 requires both readers. A confirmed start requests account and Miles & More
 data in sequence and may require separate approvals.
 
-During a source migration keep the old source active. Compare all years,
-booked and pending multiplicities, balances per currency, categories and
-overrides, position quantities and quote dates, document hashes and monthly
-consumer totals. Check actual provider refresh times independently of file age.
-Verify scheduled and owner-assisted runs through a statement cycle and confirm
-the next scheduled run preserves decisions. A missing reference, stale feed
-or unexplained difference leaves migration open. Never retire a source
-automatically. The optional [setup skill](skills/bank-sinatra/SKILL.md)
+Use the [offline audit](docs/CUTOVER.md) to compare saved provider data,
+published bookings, account balances and Budget totals. The [setup skill](skills/bank-sinatra/SKILL.md)
 guides an agent through installation and verification.
 
 ## Contributing and license

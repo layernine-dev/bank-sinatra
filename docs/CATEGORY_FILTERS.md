@@ -27,7 +27,7 @@ inclusive bounds. There is no expression or regular expression language.
 
 ## Precedence and protection
 
-Install `category_filters.py` and `statement_evidence.py` alongside the ledger
+Install `category_filters.py` alongside the ledger
 on both the server and publisher. Run `reset(rows)` after merging saved rows
 and before settlement and PayPal.
 Then resolve PayPal, manual decisions and existing merchant rules as usual.
@@ -46,8 +46,7 @@ For the ledger, always pass `summaries` as a set of confirmed row object IDs
   to keep incremental updates from selecting them. Publish the summary flag
   on API rows corresponding to the confirmed IDs.
 - Both paths protect possible card closing credits and omit them as transfer
-  evidence. Every confirmed summary must pass `is_summary`, so the publisher
-  needs no separate proof index. Unconfirmed candidates are ordinary protected
+  evidence. Every confirmed summary must pass `is_summary`. Unconfirmed candidates are ordinary protected
   bookings in the preview.
 - Protect transfers including pending rows pointing to an active account and
   possible opposite legs within three days at the inverse amount in the same currency.

@@ -37,7 +37,6 @@ state = Path(os.environ['STATE_DIRECTORY'])
 state.mkdir(mode=0o700, parents=True, exist_ok=True)
 choices = state / 'choices.json'
 preferences = state / 'preferences.json'
-documents = Path(os.environ['BANK_STATEMENTS']).with_name('document-evidence.json') if os.getenv('BANK_STATEMENTS') else None
 index = Index(state, folder)
 lock = threading.Lock()
 port = int(os.getenv('PORT', '8083'))
@@ -68,26 +67,6 @@ def report(name, default):
     return json.loads(Path(path).read_text()) if path and Path(path).is_file() else default
 
 
-def statement_report():
-    try:
-        contents = report('BANK_STATEMENTS', {})
-        if not isinstance(contents, dict):
-            raise ValueError
-        for group in contents.values():
-            if not isinstance(group, list):
-                raise ValueError
-            for item in group:
-                if not isinstance(item, dict) or not isinstance(item.get('missing', []), list):
-                    raise ValueError
-                for missing in item.get('missing', []):
-                    if not isinstance(missing, dict) or not isinstance(missing.get('day'), str):
-                        raise ValueError
-                    date.fromisoformat(missing['day'])
-        return contents
-    except (OSError, ValueError):
-        print('Optional statement report unavailable', file=sys.stderr)
-        return None
-
 
 def audit_report():
     path = os.getenv('BANK_AUDIT')
@@ -98,11 +77,6 @@ def audit_report():
             if (not isinstance(audit, dict) or not isinstance(audit.get('checks'), list)
                     or not all(isinstance(check, dict) for check in audit['checks'])):
                 raise ValueError
-            proofs = audit.get('statement_evidence', {})
-            if not isinstance(proofs, dict) or any(
-                    not isinstance(proof, dict) or not isinstance(proof.get('legs'), list)
-                    or not all(isinstance(leg, str) for leg in proof['legs']) for proof in proofs.values()):
-                raise ValueError
             return audit
         except (OSError, ValueError):
             print('Optional audit unavailable', file=sys.stderr)
@@ -112,36 +86,8 @@ def audit_report():
 
 
 def public_audit(audit):
-    # The proof index links rows across years and stays in the protected report.
     return {key: audit[key] for key in ('generated_at', 'modified', 'checks', 'coverage', 'paypal', 'cutover')
             if key in audit}
-
-
-def attach_documents(rows):
-    if not documents:
-        return
-    try:
-        evidence = json.loads(documents.read_bytes())
-    except (ValueError, OSError):
-        return
-    if not isinstance(evidence, dict) or evidence.get('version') != 1 or not isinstance(evidence.get('rows'), dict):
-        return
-
-    def bucket(row):
-        return row['account_key'], row['booking_date'], Decimal(row['amount']), row['currency']
-    counts = Counter(bucket(r) for r in rows if r['booked'])
-    for row in rows:
-        proof = evidence['rows'].get(row['key'])
-        if not isinstance(proof, dict) or not row['booked'] or row.get('source_conflict') or counts[bucket(row)] != 1:
-            continue
-        fields = [row.get(k) for k in ('name', 'purpose', 'end_to_end_reference')]
-        if hashlib.sha256(json.dumps(fields).encode()).hexdigest() != proof.get('fingerprint'):
-            continue
-        try:
-            day = date.fromisoformat(proof['date']).isoformat()
-        except (KeyError, TypeError, ValueError):
-            continue
-        row['document_evidence'] = {'date': day}
 
 
 def direct_holdings():
@@ -171,13 +117,6 @@ def direct_holdings():
 def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=None):
     metadata = snapshot_cache.categories.raw if snapshot_cache else None
     audit = audit_report()
-    proofs = audit.get('statement_evidence', {})
-    if audit.get('unavailable') and cached is not None:
-        # Retain only the last trusted proof index. confirmed() still has to
-        # verify every leg against the current export before excluding a row.
-        proofs = cached.proofs
-    if snapshot_cache:
-        snapshot_cache.proofs = proofs
     with index.open() as db:
         index.refresh(db)
         reference = Path(os.getenv('BANK_REFERENCE', state / 'reference.json'))
@@ -193,7 +132,7 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         cards = report('BANK_CARDS', None)
         data = load(folder, year, current, extra_categories=index.categories(db) + paths, reader=index.reader(db),
                     cards=cards, owner_rules=ordered,
-                    statement_evidence=proofs, selected_years=selected_years,
+                    selected_years=selected_years,
                     year_range=year_range, metadata=metadata,
                     category_index=snapshot_cache.categories if snapshot_cache else None)
         if len({p['name'] for p in profiles}) != len(profiles):
@@ -282,7 +221,6 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         positions.attach_history(db, bound, history)
         if metadata is not None:
             rows = data['rows']
-            attach_documents(rows)
             # Repeated keys get no hint of their own, but every repeated row
             # that is not a pure observation still competes for a match.
             competitors = [r for _, r in snapshot_cache.categories.duplicates if not r.get('observation_only')]
@@ -308,10 +246,8 @@ def input_stamps():
     paths = [choices, preferences, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
              *sorted((state / 'positions').glob('*.json'))]
     paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW', 'BANK_CARDS') if os.getenv(k))
-    optional = {Path(os.environ[k]) for k in ('BANK_STATEMENTS', 'BANK_AUDIT') if os.getenv(k)}
+    optional = {Path(os.environ[k]) for k in ('BANK_AUDIT',) if os.getenv(k)}
     optional.update(Path(p) for p in os.getenv('BANK_HOLDINGS', '').split(os.pathsep) if p)
-    if documents:
-        optional.add(documents)
     stamps = {}
     for path in [*paths, *optional]:
         try:
@@ -426,13 +362,7 @@ class Snapshot:
         self.choices = decisions()
         self.categories = CategoryIndex()
         self.filter_values = []
-        self.reports = statement_report()
         self.data = view(1, self.choices.copy(), year_range=(1, 9999), snapshot_cache=self)
-        if self.reports is None:
-            self.reports = {}
-            if self.data.get('private_diagnostics'):
-                self.data['audit']['checks'].append(dict(status='warning', code='statements_unavailable',
-                    area='PDF-Prüfungen', detail='Die PDF-Prüfergebnisse sind nicht verfügbar.'))
         self.rows = {}
         self.counts = Counter()
         self.by_year = defaultdict(list)
@@ -536,8 +466,7 @@ class Snapshot:
         data = self.data.copy()
         del data['rows']
         del data['loaded_years']
-        data.update(version=1, fints_refresh=bool(refresh_dir))
-        data['statements'] = [r for y in sorted(self.reports) if start <= y <= end for r in self.reports[y]]
+        data.update(version=1, fints_refresh=bool(refresh_dir), statements=[])
         if 'paypal' in data:
             payments = [p for p in data['paypal']['payments'] if start <= p['day'][:4] <= end]
             data['paypal'] = dict(data['paypal'], payments=payments)

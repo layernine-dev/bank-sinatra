@@ -51,10 +51,7 @@ Account selectors are unset in the distribution.
   collectors such as Raisin or incremental readers such as `vr_statements.py`
   that can legitimately finish without files. These commands must exit nonzero
   on incomplete reads. A successful exit below the minimum leaves the bank
-  pending for an explicit retry. `CARD_STATEMENT_FILES` maps each card's exact
-  export account name to a filename regular expression with `{date}` or
-  `{month}` placeholders. It defaults to empty, so no archived PDF is compared.
-  A file must match exactly one card; set it only in the private site module.
+  pending for an explicit retry.
   The portal collectors need Ardia and their own browser profile, private
   `CARDS` JSON and a writable download directory. Use
   `python3 statement_batch.py prepare` to stage the current month or add newly configured

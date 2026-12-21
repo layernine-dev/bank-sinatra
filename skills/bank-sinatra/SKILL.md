@@ -78,11 +78,11 @@ challenge during setup, browsing, reconciliation or an unattended job.
 Require an explicit owner start for interactive collection. Never automate a
 payment or retry a rejected approval.
 
-Compare sources and downstream consumers using the README migration checklist.
+Compare sources and downstream consumers using the offline audit.
 Report stale sources, missing evidence and blocked permissions separately.
 Keep the previous source active until the owner accepts the migration.
 
-### Statement directories and offline checks
+### Statement directories
 
 Before the first batch, resolve the paths in the trusted provider settings.
 Create missing directories with umask 077. Preserve existing files and verify
@@ -101,51 +101,16 @@ the effective access of each service account.
   the collector and publisher already have the required access. Group
   traversal alone cannot provide it. Never open up the AIS directory.
 - The archive owner needs a private writable `INBOX` (0700), read access
-  to `ARCHIVE` and a protected writable parent directory for `CHECKS`.
+  to `ARCHIVE` and a protected writable parent directory for `INVENTORY`.
   Allow the viewer to read only the required report files.
 
-For offline statement comparison, use the archive owner's account and
+To index the archive, use the archive owner's account and
 `python3 -I "$BANK_LIB/statements.py"`. Export `BANK_LIB` as the absolute
 trusted installation directory with the matching modules and site settings.
 It and its parents must be real directories owned by root or the running
 user without group or other write access. Protect modules, link targets
 and bytecode caches as well. Keep code outside writable data directories.
-Isolated execution defaults to `/usr/local/lib`. Set
-`BANK_EXPORT` to the absolute published export path visible to this account.
-Both card checks and document evidence otherwise read `ARCHIVE / 'Umsätze'`.
-Verify that the archive owner can read `Konten.jsonl` and the year files.
-If `Konten.jsonl` is missing, the run stops before publishing any reports.
-Keep the writer configuration and bank credentials private to the collector.
-
-For card comparisons, reserve a distinct filename for each selected account
-in the private `banking_site.py`. Use these patterns only if the corresponding
-collector has exclusive use of those names across the archive.
-
-```python
-CARD_STATEMENT_FILES = {
-    AMEX: r'{date} American Express\.pdf',
-    ADVANZIA: r'{date} Advanzia Bank DEU-{month}_NORMAL\.pdf',
-}
-```
-
-Each key is an exact, unique export account name. The regular expression
-matches the entire filename. `{date}` and `{month}` expand to the initial
-ISO date and its year and month. Stay within the respective
-`* American Express.pdf` and `* Advanzia Bank DEU-*_NORMAL.pdf` file sets.
-For older filenames, an optional named group `legacy` may capture a stable
-identifier. Different values for the same card anywhere in the archive
-leave those legacy files unresolved. If another card could use the same
-names, omit the pattern until you can distinguish them. Missing or ambiguous
-bindings produce `unbound` reports without comparing bookings.
-
-Readable, bound statements use the closing year. An Advanzia statement
-for December spending that closes in January appears in the new year.
-When the closing date is unknown, unbound or unreadable files stay in
-their archive year. This can add an older year for the preceding December.
-Distinct files with the same card and closing date produce a `conflict`
-error. Keep exports for all booking years on each statement. If a required
-year file is missing or unreadable, the whole statement is marked
-`incomplete_export` and its bookings are left unchecked.
+Isolated execution defaults to `/usr/local/lib`.
 
 ### Refresh planning
 

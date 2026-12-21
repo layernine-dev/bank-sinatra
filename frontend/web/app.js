@@ -722,7 +722,6 @@ function inspect(){
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
     fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
-    if(r.document_evidence?.date)fields.append(node('p','Durch Kontoauszug vom '+date(r.document_evidence.date+'T12:00:00')+' bestätigt'))
     if(also.length)fields.append(node('p','Weitere Quellen · '+also.map(sourceLabel).join(', ')))
     if(r.enriched_by?.length)fields.append(node('p','Ergänzt durch '+r.enriched_by.map(sourceLabel).join(', ')))
     for(const k of ['value_date','booking_text','counterparty_account','counterparty_bank','mandate_reference','creditor_id','end_to_end_reference','return_reason','comment']){
@@ -826,10 +825,10 @@ function reports(){
   const cutover=data.audit?.cutover
   const reasons=Array.isArray(cutover?.reasons)?cutover.reasons:[]
   const age=Date.now()-Date.parse(timestamp)
-  panel.append(node('h2','Optionaler Vergleich'),node('p',cutover?.ready===false?
-    'Prüfungen sind noch offen. Behalte das bisherige Programm vorerst bei.':
+  panel.append(node('h2','Bankabruf und Budget'),node('p',cutover?.ready===false?
+    'Prüfungen sind noch offen.':
     cutover?.ready===true&&age>=0&&age<86400000&&!reasons.length?
-    'Alle Prüfungen bestanden. Du kannst jetzt über den Wechsel entscheiden.':'Der Stand des Vergleichs ist noch offen.'),
+    'Alle Prüfungen bestanden.':'Der Stand des Vergleichs ist noch offen.'),
     node('small','Letzte Prüfung · '+stand))
   if(reasons.length){
     const list=node('ul')
@@ -843,7 +842,7 @@ function reports(){
     }
     if(list.childElementCount)panel.append(list)
   }
-  panel.append(node('h2','Prüfergebnisse'),node('small','Die Prüfung umfasst alle Konten und Jahre.'))
+  panel.append(node('h2','Prüfergebnisse'),node('small','Geprüft werden aktuelle Bankdaten und Budgetwerte.'))
   if(!checks.length)panel.append(node('p','Keine Prüfergebnisse vorhanden.'))
   for(const [status,label] of [['warning','Prüfen'],['unknown','Offen'],['ok','OK'],['not_applicable','Nicht relevant']]){
     const entries=checks.filter(check=>(check.scope==='not_applicable'?'not_applicable':check.status)===status)
@@ -860,40 +859,6 @@ function reports(){
   }
   sources(panel)
   if(unboundDepot)return
-  const current=data.accounts.find(isCurrentAccount)
-  panel.append(node('h2','PDF-Prüfungen · '+(current?accountLabel(current):account||'Alle Konten')))
-  const groups=new Map()
-  let ambiguous=0
-  for(const report of data.statements||[]){
-    const candidates=report.unbound?[]:data.accounts.filter(a=>report.account_key?a.account_key===report.account_key:a.name===report.account)
-    const owner=candidates.length===1?candidates[0]:null
-    if(account&&(!owner||owner!==current)){
-      if(!owner&&report.account===account)ambiguous++
-      continue
-    }
-    const key=owner||JSON.stringify([report.account,report.account_key])
-    if(!groups.has(key))groups.set(key,[])
-    groups.get(key).push(report)
-  }
-  if(ambiguous)panel.append(node('small','Nicht eindeutig zugeordnete PDFs findest du unter „Alle Konten“.'))
-  if(!groups.size&&!ambiguous)panel.append(node('small','Keine PDF-Prüfungen für diese Auswahl.'))
-  for(const [key,reports] of groups){
-    const card=typeof key==='string'?reports[0].account+' · Konto nicht eindeutig zugeordnet':accountLabel(key)
-    const details=node('details')
-    const count=reports.reduce((n,r)=>n+(r.count||0),0)
-    const gaps=reports.reduce((n,r)=>n+(r.missing?.length||0),0)
-    const errors=reports.filter(r=>r.error).length
-    details.append(node('summary',card+' · '+counted(reports.length,'PDF','PDFs')+' · '+(count-gaps)+' von '+counted(count,'Buchung','Buchungen')+' zugeordnet'+(errors?' · '+errors+' ungeprüft':'')))
-    for(const report of reports.reverse()){
-      const stamp=Number.isFinite(Date.parse(report.date))?date(report.date):'Datum unbekannt'
-      const line=node('p',stamp+' · '+(report.conflict?'Mehrere abweichende Auszüge für dasselbe Datum':
-        report.incomplete_export?'Buchungsjahr im Export unvollständig':
-        report.error?'PDF konnte nicht geprüft werden':counted(report.count||0,'Buchung','Buchungen')))
-      for(const m of report.missing||[])line.append(node('small','Fehlt in den Umsätzen · '+date(m.day)+' · '+m.merchant+' · '+euros(m.amount,'EUR')))
-      details.append(line)
-    }
-    panel.append(details)
-  }
   if(data.paypal?.payments?.length){
     const payments=data.paypal.payments
     const details=node('details','')

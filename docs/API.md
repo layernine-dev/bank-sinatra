@@ -67,7 +67,7 @@ The response lists available years within this range in `loaded_years`.
 To reload changed parts, request the full range from 0001 to 9999 with
 `revision` from the version response and a comma-separated `row_years`
 selection, for example `row_years=2025,2026`. The response contains the
-complete all-year header, including all statements and PayPal payments.
+complete all-year header, including all PayPal payments.
 Only rows and loaded_years are restricted to the requested existing years.
 An empty `row_years=` returns the header with both arrays empty. Omitting
 row_years returns the usual full selection. A stale revision returns 409.
@@ -91,13 +91,12 @@ of year. The response includes these members.
 | profiles | Optional ordered groups with name, accounts (account keys in display order) and badge default. All groups share one authenticated scope |
 | ownerRules | Optional ordered account rules. A row’s owner_rule is the one-based winning index |
 | accounts | Optional display_name and display_group override presentation only. Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
-| rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, document_evidence, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
+| rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
 | categories | Ordered arrays of category path components. Empty row path means uncategorized |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
 | holdings | Per-source account, as_of, source, positions and history. Each position has name, quantity, price, currency and optional isin, quote_date, value and value_currency |
 | audit | Latest reconciliation report. Without a report, only an empty checks array is returned |
 | private_diagnostics | Optional boolean indicating an explicitly configured report |
-| statements | Account, date and either error or count and missing entries (day, amount, merchant). Bound results and errors may include account_key. An ambiguous binding has error=true, unbound=true and no account_key. With error=true, conflict=true marks distinct statements for the same closing date and incomplete_export=true a booking year the export does not fully cover; neither is compared |
 | paypal | Optional observation window with as_of, payments and balances. Never add to row totals |
 
 Join rows to accounts by `account_key`, an opaque SHA-256 digest encoded as
@@ -131,11 +130,6 @@ the selected booking multiplicity and uses reciprocal identity, reference or
 description matches within an account, date, status, currency and amount.
 Never sum sources independently.
 
-An optional document-evidence.json beside BANK_STATEMENTS can corroborate
-a unique booked transaction without changing its sources. Only the date
-is exposed as document_evidence.date after rechecking the identity, text
-fingerprint, account, day, currency, amount and absence of conflicts.
-
 A true `statement_summary` marks an original MoneyMoney closing credit whose
 individual payments are already in the ledger. Show the source row separately.
 It is read-only. A category or rule request targeting it returns 409 and
@@ -164,15 +158,6 @@ Only an explicitly configured BANK_AUDIT enables private_diagnostics.
 Otherwise audit contains only an empty checks array. An inaccessible or invalid
 configured report returns a warning with code audit_unavailable. A valid report
 may include generated_at, modified, checks, coverage, paypal and cutover.
-The protected statement proof index stays on the server. Confirmed summaries
-require their linked bookings to remain present and unique.
-During a report outage the running server can revalidate the last trusted
-proofs against the current export. After a restart without valid evidence,
-unverified closing credits are included. Check the report before using totals.
-For missing Amex and Advanzia entries, statements[].missing[].merchant uses
-the placeholder “–” to avoid exposing unstructured statement text.
-Use the statement closing year for dated reports. A full-range request
-retains all reports even if row_years omits the corresponding booking years.
 
 ### Portfolio valuations
 

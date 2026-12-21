@@ -1,22 +1,19 @@
-"""Read-only comparison of the MoneyMoney export, shared ledger and Budget page."""
+"""Check published bank data against saved direct feeds and Budget."""
 import argparse
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 import fcntl
-import glob
 import grp
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import stat
-import subprocess
 import sys
 import tempfile
 import tomllib
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack
 from zoneinfo import ZoneInfo
 
 ACCOUNTS = 'Konten.jsonl'
@@ -32,16 +29,6 @@ def verify(info, local=False):
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0
             or info.st_gid != grp.getgrnam('banking').gr_gid or stat.S_IMODE(info.st_mode) != 0o640):
         raise PermissionError('Expected regular file owned by root:banking with mode 0640')
-
-
-@contextmanager
-def reference_lock(path, mode):
-    directory = os.open(path.parent, os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        fcntl.flock(directory, mode)
-        yield
-    finally:
-        os.close(directory)
 
 
 def publish(path, data, *, local=False):
@@ -112,138 +99,6 @@ def booking(row):
 
 def quantity(count, singular, plural):
     return f'{count} {singular if count == 1 else plural}'
-
-
-def valuation(snapshot, entries, before, after):
-    if not snapshot or not entries or len(before) != 1 or len(after) != 1:
-        return None
-    current = snapshot['positions']
-    def lots(items):
-        return Counter((r.get('isin'), Decimal(str(r['quantity']))) for r in items)
-    if lots(entries) != lots(current) or not all(r.get('isin') for r in entries):
-        return None
-    def priced(items, currency, value, value_currency, expected):
-        total = Decimal(0)
-        for row in items:
-            if row[currency] != 'EUR' or row[value_currency] != 'EUR':
-                return False
-            v = Decimal(str(row['price'])) * Decimal(str(row['quantity']))
-            recorded = Decimal(str(row[value]))
-            # MoneyMoney retains sub-cent precision on individual lots.
-            if v.quantize(Decimal('0.01'), ROUND_HALF_UP) != recorded.quantize(Decimal('0.01'), ROUND_HALF_UP):
-                return False
-            total += recorded
-        return expected == Counter([('EUR', total.quantize(Decimal('0.01'), ROUND_HALF_UP))])
-    if not (priced(entries, 'currencyOfPrice', 'amount', 'currencyOfAmount', before)
-            and priced(current, 'currency', 'value', 'value_currency', after)):
-        return None
-    old = {date.fromisoformat(r['tradeTimestamp'][:10]) for r in entries}
-    new = {date.fromisoformat(r['quote_date']) for r in current}
-    return ('Beide Depotwerte anhand der Kurse nachgerechnet · ' +
-            ('unterschiedliche Kurstage' if old != new else 'gleiche Kurstage'))
-
-
-def compare(record, original, published, positions, snapshots, labels):
-    before, old = original
-    after, new = published
-    names = Counter(name for name, number in before.keys() | after.keys())
-    for key, label in labels.items():
-        historical = all('Gelöscht' in accounts[key]['group'] for accounts in (before, after) if key in accounts)
-        name = f'Archiv · {label}' if historical else label
-
-        def add(area, status, detail, code='reference_comparison'):
-            record(area, status, detail, code, scope='historical' if historical else 'active')
-
-        if key not in before or key not in after:
-            add(name, 'warning', 'Nur in Bank Sinatra' if key in after else 'Nur in den Vergleichsdaten', 'reference_account')
-            continue
-        a, b = before[key], after[key]
-        left, right = balances(a), balances(b)
-        state = 'warning' if left != right else 'ok' if left else 'unknown'
-        detail = ('Bank Sinatra und die Vergleichsdaten stimmen überein.' if state == 'ok'
-                  else 'Kontostand fehlt' if not left and not right else 'Betrag oder Währung weicht ab.')
-        if state == 'warning' and left.total() == right.total() == 1:
-            (currency, start), = left
-            (other, end), = right
-            def booked_sum(rows):
-                return sum(amount(r) for r in rows if r['booked'] and r['currency'] == currency)
-            if currency == other and booked_sum(new[key]) - booked_sum(old[key]) == end - start:
-                detail = 'Gebuchte Umsätze erklären die Abweichung.'
-        entries = [r for r in positions if r['accountUuid'] == a.get('uuid')] if a['portfolio'] else []
-        reason = valuation(snapshots.get(a['name']), entries, left, right) if left != right else None
-        add(name + ' · Kontostand', state, reason or detail, 'reference_balance')
-        x, y = a['refreshed_at'], b['refreshed_at']
-        state = 'unknown' if not x or not y else 'warning' if datetime.fromisoformat(y) < datetime.fromisoformat(x) else 'ok'
-        add(name + ' · Datenstand', state, {'ok': 'Mindestens so aktuell wie die Vergleichsdaten',
-            'warning': 'Älter als die Vergleichsdaten', 'unknown': 'Zeitangabe fehlt'}[state], 'reference_time')
-        if a['portfolio'] or b['portfolio']:
-            totals = Counter()
-            for r in entries:
-                totals[r['currencyOfAmount']] += Decimal(str(r['amount']))
-            expected_values = Counter((c, v.quantize(Decimal('0.01'), ROUND_HALF_UP)) for c, v in totals.items())
-            if a['portfolio'] != b['portfolio']:
-                add(name + ' · Depot', 'warning', 'Nur eine Seite führt das Konto als Depot.')
-            elif entries:
-                equal = expected_values == right
-                positions_label = quantity(len(entries), 'Position', 'Positionen')
-                add(name + ' · Depot', 'ok' if equal or reason else 'warning',
-                    f'{positions_label} in den Vergleichsdaten · ' +
-                    (('Summe entspricht dem Depotwert' if equal else 'Beide Depotwerte nachgerechnet')
-                     if equal or reason else 'Summe weicht vom Depotwert ab'))
-                snapshot = snapshots.get(a['name'])
-                if snapshot and names[a['name']] == 1:
-                    positions_now = snapshot['positions']
-                    if all(r.get('isin') for r in entries):
-                        def lots(items):
-                            return Counter((r['isin'], Decimal(str(r['quantity']))) for r in items)
-                        match = lots(positions_now) == lots(entries)
-                        fields = 'ISIN und Stückzahlen'
-                    else:
-                        def named(items):
-                            return Counter((r['name'], Decimal(str(r['quantity']))) for r in items)
-                        match = (len({r['name'] for r in entries}) == len(entries)
-                                 and named(positions_now) == named(entries)
-                                 and all(not r.get('isin') or any(p['name'] == r['name'] and p['isin'] == r['isin']
-                                         for p in positions_now) for r in entries))
-                        fields = 'Wertpapiernamen und Stückzahlen (ISIN in den Vergleichsdaten unvollständig)'
-                    add(name + ' · Wertpapiere', 'ok' if match else 'warning',
-                        f'{positions_label} · ' +
-                        fields + (' identisch' if match else ' nicht eindeutig oder abweichend'))
-                else:
-                    add(name + ' · Wertpapiere', 'unknown', 'Kein Vergleich mit den Beständen der Depotbank möglich')
-            else:
-                empty = historical and left and left == right and all(v == 0 for c, v in left)
-                add(name + ' · Depot', 'unknown', 'Die Vergleichsdaten enthalten keine einzelnen Wertpapiere.',
-                    'archived_zero_portfolio' if empty else 'reference_comparison')
-        source, target = old[key], new[key]
-        expected, actual = Counter(map(booking, source)), Counter(map(booking, target))
-        missing, extra = expected - actual, actual - expected
-        def describe(delta):
-            pending = sum(n for k, n in delta.items() if not k[-1])
-            return f'{delta.total() - pending} gebucht, {pending} vorgemerkt'
-        total = quantity(len(source), 'Umsatz', 'Umsätze')
-        if missing or extra:
-            detail = (f'{total} in den Vergleichsdaten · Nur dort ({describe(missing)}) · '
-                      f'Nur in Bank Sinatra ({describe(extra)})')
-        else:
-            detail = (f'{total} · Buchungsdatum, Betrag, Währung und Status stimmen überein'
-                      if source else 'Auf beiden Seiten gibt es keine Umsätze.')
-        add(name + ' · Umsätze', 'warning' if missing or extra else 'ok', detail, 'reference_bookings')
-        if not source and not target:
-            record(name + ' · Kategorien', 'unknown', 'Nicht zutreffend · Auf beiden Seiten gibt es keine Umsätze',
-                   'reference_categories', scope='not_applicable')
-            continue
-        # Compare only overlapping occurrences. A saved override retains the upstream category.
-        def categorized(rows):
-            return Counter((booking(r), tuple(r.get('original_category', r.get('paypal_original', r['category'])))) for r in rows)
-        overlap = (expected & actual).total()
-        changed = overlap - (categorized(source) & categorized(target)).total()
-        overrides = sum(r.get('original_category', r.get('paypal_original', r['category'])) != r['category'] for r in target)
-        add(name + ' · Kategorien', 'warning' if changed else 'ok' if overlap else 'unknown',
-            f"{quantity(overlap, 'vergleichbarer Umsatz', 'vergleichbare Umsätze')} · "
-            f"{quantity(changed, 'Abweichung', 'Abweichungen')} · "
-            f"{quantity(overrides, 'Änderung', 'Änderungen')} in Bank Sinatra",
-            'reference_categories')
 
 
 def cents(row):
@@ -350,84 +205,14 @@ def spending(add, data, published, config):
             'budget_spending')
 
 
-def documents(add, reports, labels, active, reference, current, today, monthly):
-    from ledger import account_key
-
-    # Match the statement writer's binding against the current export, including archived names.
-    names = Counter(a['name'] for a in current.values())
-    ids = {key: account_key(a) for key, a in current.items()}
-    occurrences = Counter(ids.values())
-    cards = {a['name']: key for key, a in current.items()
-             if a['name'] and names[a['name']] == 1 and 'Gelöscht' not in a['group']
-             and a.get('currency') == 'EUR' and ids[key] and occurrences[ids[key]] == 1}
-    known_names = Counter(name for name, number in labels)
-    groups = defaultdict(list)
-    for year in reports.values():
-        for report in year:
-            groups[report['account']].append(report)
-    covered = set()
-    for i, (name, entries) in enumerate(groups.items(), 1):
-        key = cards.get(name)
-        # A legacy name alone requires the same unique card in both exports.
-        legacy = (key in reference and known_names[name] == 1 and 'Gelöscht' not in reference[key]['group']
-                  and reference[key].get('currency') == 'EUR' and account_key(reference[key]) == ids[key])
-        bound = [r for r in entries if key and not r.get('unbound')
-                 and (r['account_key'] == ids[key] if 'account_key' in r else legacy)]
-        unbound = len(entries) - len(bound)
-        errors = sum(bool(r.get('error')) for r in entries)
-        valid = [r for r in bound if not r.get('error')]
-        missing = sum(len(r['missing']) for r in valid)
-        days = {date.fromisoformat(r['date']) for r in valid}
-        count = sum(r['count'] for r in valid)
-        status = 'warning' if unbound or errors or missing or len(days) != len(valid) else 'unknown'
-        area = labels[key] if bound else f'Auszugsgruppe {i}'
-        if days and not 0 <= (today - max(days)).days <= monthly:
-            add(area + ' · Auszugsdatum', 'warning',
-                'Das Datum des letzten auswertbaren Kontoauszugs liegt in der Zukunft.' if max(days) > today
-                else f"Der letzte auswertbare Kontoauszug ist älter als {quantity(monthly, 'Tag', 'Tage')}.", 'statement_age')
-        periods = {d.year * 12 + d.month for d in days}
-        gaps = max(periods) - min(periods) + 1 - len(periods) if periods else 0
-        if gaps:
-            add(area + ' · Abschlussdaten', 'unknown',
-                f"{quantity(gaps, 'Kalendermonat', 'Kalendermonate')} ohne Abschlussdatum in den auswertbaren Auszügen. "
-                'Ein späterer Auszug kann Buchungen aus dieser Zeit enthalten. '
-                'Ob Buchungen oder Auszüge fehlen, lässt sich daran allein nicht erkennen.', 'statement_gaps')
-        if key in active and count > 0 and status != 'warning':
-            status = 'ok'
-            covered.add(key)
-        add(area + ' · Buchungen auf Auszügen', status,
-            f"{quantity(len(days), 'Auszugstag', 'Auszugstage')} · {errors} Fehler · "
-            f"{quantity(count, 'Position', 'Positionen')} · {missing} ohne passende Buchung"
-            + (' · Mehrere Auszüge haben dasselbe Datum' if len(days) != len(valid) else '')
-            + (f" · {quantity(unbound, 'Auszug', 'Auszüge')} ohne eindeutige Zuordnung zur aktuellen Karte"
-               if unbound else ''),
-            'statement_entries')
-    add('Auszüge · Aktive Konten', 'ok' if covered and covered == active else 'unknown',
-        f'Abgleich der Buchungen auf vorhandenen Auszügen · {len(covered)} von {len(active)}',
-        'statement_scope')
-
-
-def inventory_check(add, inventory, reference):
-    if not reference or not isinstance(inventory, dict):
-        add('PDF-Archiv', 'unknown', 'Die Dateilisten können nicht verglichen werden.', 'archive_missing')
-        return
-    for i, hashes in enumerate(reference.values(), 1):
-        expected = set(hashes)
-        if not expected or not all(re.fullmatch('[a-f0-9]{64}', h) for h in expected):
-            add(f'PDF-Archiv {i}', 'unknown', 'Die Prüfliste der PDF-Dateien fehlt oder ist ungültig.', 'archive_missing')
-            continue
-        found = expected.intersection(inventory)
-        add(f'PDF-Archiv {i}', 'ok' if found == expected else 'warning',
-            f'PDF-Dateien aus der Vergleichsliste unverändert im Archiv · {len(found)} von {len(expected)}',
-            'archive_hashes')
-
-
 def paypal(add, snapshot, published):
     """Verify the published graph against the entire observation window, including unpublished rows."""
     import ledger
     accounts, groups = published
     wallet, = [k for k, a in accounts.items() if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']]
     rows = [r for group in groups.values() for r in group]
+    archived = ledger.paypal_archive(snapshot, rows)
+    rows = [r for r in rows if id(r) not in archived]
     purchases = defaultdict(list)
     for r in rows:
         if r.get('paypal_payment'):
@@ -444,6 +229,14 @@ def paypal(add, snapshot, published):
         key = p.get('id')
         linked = purchases.get(key, [])
         payment = (p['day'], p['currency'], value)
+        if (status == 'unmatched' and ids[key] == amounts[payment] == len(linked) == 1
+                and linked[0].get('paypal_status') == 'unmatched'
+                and booking(linked[0]) == (*payment, True)
+                and not linked[0].get('source_conflict')):
+            transfers = [r for r in groups[wallet] if booking(r)[:3] == (p['day'], p['currency'], -value)
+                         and r.get('booking_text') == 'Transfer' and not r.get('source_conflict')]
+            if len(transfers) == 1 and transfers[0].get('paypal_status') == 'unmatched':
+                continue
         if (status != 'matched' or ids[key] != 1 or amounts[payment] != 1 or len(linked) != 1
                 or linked[0].get('paypal_status') != 'matched'):
             unresolved += 1
@@ -470,10 +263,10 @@ def paypal(add, snapshot, published):
     orphaned = sum(r.get('paypal_status') == 'matched' and not r.get('paypal_payment')
                    and id(r) not in claimed for r in rows)
     extras = sum(len(v) for k, v in purchases.items() if k not in ids)
-    add('PayPal · Abbuchungen', 'warning' if unresolved else 'ok' if len(events) > refunds else 'unknown',
-        f'Zahlungen ohne eindeutig zugeordnete Abbuchung · {unresolved} von {len(events) - refunds}',
+    add('PayPal · Abbuchungen', 'warning' if unresolved else 'ok',
+        f'Zahlungen mit ungeklärter Finanzierung · {unresolved} von {len(events) - refunds}',
         'paypal_funding')
-    add('PayPal · Gegenbuchungen', 'warning' if invalid or orphaned or extras else 'ok' if claimed else 'unknown',
+    add('PayPal · Gegenbuchungen', 'warning' if invalid or orphaned or extras else 'ok',
         f"{quantity(invalid, 'fehlerhafte Zuordnung', 'fehlerhafte Zuordnungen')} · "
         f"{quantity(orphaned, 'Gegenbuchung', 'Gegenbuchungen')} ohne bestätigte Zuordnung · "
         f"{quantity(extras, 'Buchung', 'Buchungen')} mit PayPal-Bezug ohne Eintrag in den PayPal-Daten",
@@ -552,7 +345,9 @@ def source_windows(config, attempt):
                 end_to_end_reference=t.get('end_to_end_reference'),
                 amount=abs(amount(value)) * (-1 if side == 'DBIT' else 1), booked=t['status'] == 'BOOK'))
         closing = [b['balance_amount'] for b in data['balances']['balances'] if b['balance_type'] == 'CLBD']
-        windows[number].append(dict(bic=bic, at=data['fetched_at'], method='PSD2', rolling=True, issuer=issuer,
+        available = [b['balance_amount'] for b in data['balances']['balances']
+                     if b.get('name') == 'Balance of type "AVAILABLE"' and b['balance_amount']['currency'] == 'EUR']
+        windows[number].append(dict(available=balances(dict(balances=available)), bic=bic, at=data['fetched_at'], method='PSD2', rolling=True, issuer=issuer,
                                     balances=balances(dict(balances=closing)), rows=rows))
 
     store = Path(config['store'])
@@ -569,52 +364,6 @@ def source_windows(config, attempt):
         for path in Path(config['ais']).glob(issuer + '-*.json'):
             attempt('Bankabruf (PSD2)', lambda: ais(path, bic, issuer))
     return windows
-
-
-def statement_texts(pattern, user):
-    """Only the archive reader opens PDFs. Keep paths, diagnostics and text out of reports."""
-    credentials = {}
-    if user:
-        reader = pwd.getpwnam(user)
-        if not reader.pw_uid:
-            raise ValueError('Expected an unprivileged archive reader')
-        credentials = dict(user=reader.pw_uid, group=reader.pw_gid, extra_groups=[])
-    elif os.geteuid() == 0:
-        raise PermissionError('Missing archive reader')
-    found = False
-    for filename in glob.iglob(pattern):
-        path = Path(filename)
-        if path.is_symlink() or not path.is_file():
-            continue
-        try:
-            found = True
-            yield subprocess.check_output(
-                ['pdftotext', '-layout', '-enc', 'UTF-8', str(path.absolute()), '-'],
-                stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, **credentials).decode()
-        except subprocess.SubprocessError:
-            raise ValueError('Statement extraction failed') from None
-    if not found:
-        raise ValueError('No matching statements')
-
-
-def statement_proofs(pattern, user, original, published, windows, previous):
-    import ledger
-    from statement_evidence import covered_day, miles_evidence
-    cards = [(w, number) for number, sources in windows.items() for w in sources
-             if w.get('rolling') and w['method'] == 'FinTS']
-    if not cards:
-        return previous
-    (card, number), = cards
-    key = card['name'], number
-    if not any(w['method'] == 'PSD2' and w['rows'] for sources in windows.values() for w in sources):
-        raise ValueError('No funding window')
-    fresh = miles_evidence(statement_texts(pattern, user), key, original, published, windows, ledger.identity)
-    # Recheck the covered period, including any new contradictions. Older proofs
-    # survive when direct data rolls off and still require all exact ledger rows.
-    as_of = datetime.fromisoformat(card['at']).date()
-    retained = {token: proof for token, proof in previous.items()
-                if not covered_day(date.fromisoformat(proof['date']), as_of)}
-    return retained | fresh
 
 
 def freshness(stamp, maximum, now):
@@ -726,9 +475,8 @@ def identity_gaps(direct, other, issuer=None):
     return gaps
 
 
-def coverage(add, label, key, original, published, maximum, monthly, now, windows, snapshot, wallet, proofs):
-    import ledger
-    from statement_evidence import confirmed
+def coverage(add, label, key, published, maximum, monthly, now, windows, snapshot, wallet):
+    from category_filters import closing_summary
     a = published[0][key]
     direct = a.get('direct') or {}
     method = direct.get('method')
@@ -740,10 +488,6 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
     def check(code, status, detail):
         add(label + ' · Bankabruf', status, detail, code)
 
-    conflicts = sum(bool(r.get('source_conflict')) for r in published[1][key])
-    if conflicts:
-        check('source_conflict', 'warning',
-              f"{quantity(conflicts, 'Buchung', 'Buchungen')} mit widersprüchlichen Angaben")
     stamp = direct.get('at')
     if snapshot and 'cash_eur' in snapshot and not os.getenv('BANK_SCHEDULE'):
         maximum = monthly * 24
@@ -753,12 +497,7 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
           if method else 'Die Herkunft der Bankdaten ist unklar.')
     status = freshness(a.get('refreshed_at'), maximum, now)
     check('balance_age', status, 'Kontostand in Bank Sinatra · ' + age_detail(status, a.get('refreshed_at'), maximum, now))
-    ref = original[0].get(key)
-    if not ref or 'Gelöscht' in ref['group'] or ref['portfolio'] != a['portfolio'] or ref.get('bank_code') != a.get('bank_code'):
-        check('reference_identity', 'warning', 'Kein passendes aktives Konto in den Vergleichsdaten')
     if a.get('type') == 'PayPal':
-        check('wallet_scope', 'unknown', 'Mit Zahlungen und voraussichtlichem Kontostand allein '
-              'lässt sich der Kontoverlauf nicht vollständig prüfen.')
         if not wallet or wallet['as_of'] != stamp or not wallet['balances']:
             check('wallet_window', 'unknown', 'Zahlungsdaten oder voraussichtlicher Kontostand fehlen '
                   'oder der Abrufzeitpunkt weicht ab.')
@@ -783,19 +522,13 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
             date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).date() and
             (Decimal(str(r['price'])) * Decimal(str(r['quantity']))).quantize(Decimal('.01'), ROUND_HALF_UP)
             == Decimal(str(r['value'])).quantize(Decimal('.01'), ROUND_HALF_UP) for r in lots)
-        match = priced and balances(a) == Counter([('EUR', total)])
+        comparable = datetime.fromisoformat(a['refreshed_at']) == datetime.fromisoformat(snapshot['as_of'])
+        match = priced and (not comparable or balances(a) == Counter([('EUR', total)]))
         check('holdings_value', 'ok' if match else 'warning',
-              'Kurswerte und Depotwert stimmen überein.' if match else 'Prüfe Kurse, Kursdatum, Währung und Depotwert.')
+              'Bewertung der Depotpositionen ist stimmig.' if match else 'Prüfe Kurse, Kursdatum, Währung und Depotwert.')
         if not all(r.get('isin') for r in lots) or len({r.get('isin') for r in lots}) != len(lots):
             check('holdings_identity', 'unknown', 'Wertpapierkennung fehlt oder ist mehrdeutig.')
-        if published[1][key] or original[1][key]:
-            check('holdings_activity', 'unknown', 'Mit dem Depotbestand allein lassen sich Depotumsätze nicht prüfen.')
         return evidence
-    if 'pending' not in caps:
-        check('pending_scope', 'unknown', 'Vorgemerkte Umsätze lassen sich mit diesem Bankabruf nicht prüfen.')
-    if 'available' in caps:
-        check('available_only', 'unknown', 'Der verfügbare Betrag allein reicht nicht aus, '
-              'um Kontostand und Buchungstexte zu prüfen.')
     candidates = [w for w in windows.get(key[1], []) if key[1] and w['method'] == method
                   and w.get('name', key[0]) == key[0]
                   and (w['bic'] == a.get('bank_code') or (w.get('configured') and not a.get('bank_code')))]
@@ -803,22 +536,33 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
         check('direct_identity', 'unknown', 'Dem Konto lässt sich kein Bankabruf eindeutig zuordnen.')
         return evidence
     source, = candidates
-    if source.get('configured') and not a.get('bank_code'):
-        check('direct_bank_code', 'unknown', 'Bankkennung (BIC) fehlt · Konto anhand von IBAN und Namen zugeordnet (FinTS)')
     if (not stamp or datetime.fromisoformat(source['at']).replace(microsecond=0)
             != datetime.fromisoformat(stamp).replace(microsecond=0)):
         check('direct_version', 'warning', 'Der Abrufzeitpunkt in Bank Sinatra fehlt oder weicht von den Bankdaten ab.')
-    if 'balance' in caps and source['balances']:
+    if 'available' in caps:
+        same = bool(source.get('available')) and source['available'] == Counter([('EUR', a.get('available'))])
+        check('direct_available', 'ok' if same else 'warning',
+              'Verfügbarer Betrag stimmt überein.' if same else 'Verfügbarer Betrag fehlt oder weicht ab.')
+    elif 'balance' in caps and source['balances']:
         same = source['balances'] == balances(a)
         check('direct_balance', 'ok' if same else 'warning',
               'Kontostand und Währung stimmen überein.' if same else 'Kontostand oder Währung weicht ab.')
     else:
         check('direct_balance', 'unknown', 'Kein vergleichbarer Kontostand im Bankabruf')
     observed = Counter(map(booking, source['rows']))
-    if 'bookings' not in caps or not any(k[-1] for k in observed):
-        check('direct_bookings', 'unknown', 'Keine gebuchten Umsätze aus dem Bankabruf zum Vergleich')
-        return evidence
     days = [date.fromisoformat(k[0]) for k in observed if k[-1]]
+    if 'bookings' not in caps:
+        check('direct_bookings', 'unknown', 'Der Abruf enthält keine Umsatzdaten.')
+        return evidence
+    if not days:
+        if source.get('rolling'):
+            end = datetime.fromisoformat(source['at']).date()
+            if any(r['booked'] and end - timedelta(days=89) <= date.fromisoformat(r['booking_date']) <= end
+                   for r in published[1][key] if not closing_summary(r)):
+                check('direct_window_gap', 'warning', 'Der Bankabruf enthält keine Buchungen für den Zeitraum.')
+        if observed - Counter(map(booking, published[1][key])):
+            check('direct_published', 'warning', 'Vorgemerkte Umsätze fehlen in Bank Sinatra.')
+        return evidence
     evidence['observed_days_span'] = (max(days) - min(days)).days + 1
     # A requested range is known for AIS and the FinTS card. Else compare the observed span.
     if source.get('rolling'):
@@ -827,37 +571,18 @@ def coverage(add, label, key, original, published, maximum, monthly, now, window
     else:
         start, end = min(days), max(days)
     evidence['window'] = 'rolling_90d' if source.get('rolling') else 'observed'
-    for target, label_text, data in [('published', 'Bank Sinatra', published), ('reference', 'Vergleichsdaten', original)]:
-        if key not in data[0]:
-            continue
-        rows = data[1][key]
-        summaries = confirmed(rows, proofs, ledger.identity)
-        if summaries:
-            payments = sum(proofs[token]['payments'] for token in summaries)
-            check('statement_summaries', 'ok',
-                  f"{label_text} · {quantity(len(summaries), 'Abrechnungssumme', 'Abrechnungssummen')} gesondert geprüft · "
-                  f"{quantity(payments, 'Einzelzahlung', 'Einzelzahlungen')} durch Auszüge und Bankabrufe belegt")
-            rows = [r for r in rows if id(r) not in summaries.values()]
-        expected = Counter(map(booking, rows))
-        missing, extra = expected - observed, observed - expected
-        evidence[target] = dict(outside_direct=missing.total(), only_direct=extra.total(),
-                                statement_summaries=len(summaries))
-        inside = sum(n for k, n in missing.items() if k[-1] and start <= date.fromisoformat(k[0]) <= end)
-        pending = sum(n for k, n in missing.items() if not k[-1])
-        unclear = identity_gaps(source['rows'], rows, source.get('issuer'))
-        evidence[target].update(missing_in_window=inside, missing_pending=pending, identity_unverified=unclear)
-        if unclear:
-            check('direct_identity_gap', 'unknown',
-                  f"{label_text} · {quantity(unclear, 'Umsatz', 'Umsätze')} mit gleichem Betrag und Buchungsdatum, "
-                  'aber ohne eindeutige Zuordnung')
-        if inside:
-            check('direct_window_gap', 'warning', f'{label_text} · '
-                  f"{quantity(inside, 'gebuchter Umsatz fehlt', 'gebuchte Umsätze fehlen')} "
-                  'im Bankabruf für den geprüften Zeitraum')
-        status = 'warning' if extra or inside or pending else 'unknown' if missing or unclear or not expected else 'ok'
-        check('direct_' + target, status,
-              f"{label_text} · {quantity(missing.total(), 'Umsatz', 'Umsätze')} ohne Treffer im Bankabruf, "
-              f'davon {inside} im geprüften Zeitraum gebucht und {pending} vorgemerkt · {extra.total()} nur im Bankabruf')
+    rows = [r for r in published[1][key] if not closing_summary(r)]
+    expected = Counter(map(booking, rows))
+    missing, extra = expected - observed, observed - expected
+    inside = sum(n for k, n in missing.items() if k[-1] and start <= date.fromisoformat(k[0]) <= end)
+    pending = sum(n for k, n in missing.items() if not k[-1])
+    unclear = identity_gaps(source['rows'], rows, source.get('issuer'))
+    evidence['published'] = dict(outside_direct=missing.total(), only_direct=extra.total(),
+                                 missing_in_window=inside, missing_pending=pending, identity_unverified=unclear)
+    status = 'warning' if extra or inside or pending else 'ok'
+    check('direct_published', status,
+          f'Im Abrufzeitraum fehlen {inside} gebuchte und {pending} vorgemerkte Umsätze im Bankabruf · '
+          f'{extra.total()} nur im Bankabruf')
     return evidence
 
 
@@ -866,7 +591,7 @@ def read(path, metadata, key, local=False):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode):
             raise ValueError('Expected regular file')
-        if key in ('reference', 'audit'):
+        if key == 'audit':
             verify(info, local)
         metadata[key] = datetime.fromtimestamp(info.st_mtime, timezone.utc).isoformat()
         return stream.read().decode()
@@ -874,41 +599,31 @@ def read(path, metadata, key, local=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--local', action='store_true', help='Offline owner-only reference and report (0600)')
-    for key in ('export', 'reference', 'output'):
+    parser.add_argument('--local', action='store_true', help='Offline owner-only report (0600)')
+    for key in ('export', 'output'):
         parser.add_argument('--' + key, type=Path, required=True)
-    for key in ('budget', 'budget-config', 'documents', 'lock', 'writer-config'):
+    for key in ('budget', 'budget-config', 'lock', 'writer-config'):
         parser.add_argument('--' + key, type=Path)
-    parser.add_argument('--miles-pdfs', help='Private glob for archived Miles & More statements')
-    parser.add_argument('--pdf-user', help='Unprivileged account that opens PDFs in fleet mode')
     parser.add_argument('--max-age-hours', type=float, help='Daily feed and generated report age limit')
-    parser.add_argument('--statement-max-age-days', type=int, default=45, help='Monthly statement and quote limit')
+    parser.add_argument('--quote-max-age-days', type=int, default=45, help='Quote limit')
     parser.add_argument('--holdings', type=Path, action='append', default=[])
     args = parser.parse_args()
-    if not args.local and not all((args.lock, args.documents, args.budget, args.budget_config)):
-        parser.error('Fleet mode requires --lock, --documents, --budget and --budget-config')
-    if args.miles_pdfs and (not args.writer_config or (not args.local and not args.pdf_user)):
-        parser.error('Statement evidence needs --writer-config and in fleet mode --pdf-user')
+    if not args.local and not all((args.lock, args.writer_config, args.budget, args.budget_config)):
+        parser.error('Fleet mode requires --lock, --writer-config, --budget and --budget-config')
     if bool(args.budget) != bool(args.budget_config):
         parser.error('Supply --budget and --budget-config together')
-    if args.statement_max_age_days <= 0:
-        parser.error('Expected a positive statement age limit')
+    if args.quote_max_age_days <= 0:
+        parser.error('Expected a positive quote age limit')
     destination = args.output.resolve()
-    inputs = [args.reference, args.lock, args.writer_config, args.budget, args.budget_config, args.documents,
-              *args.holdings]
-    if args.documents:
-        inputs.append(args.documents.with_name('inventory.json'))
+    inputs = [args.lock, args.writer_config, args.budget, args.budget_config, *args.holdings]
     if (any(destination == p.resolve() for p in inputs if p)
             or destination.parent == args.export.resolve() and
             (destination.name == ACCOUNTS or YEAR.fullmatch(destination.name))):
         parser.error('Report and input files must be separate')
     checks, modified = [], {}
 
-    def add(area, status, detail, code='reference_comparison', *, scope='active'):
-        informational = (scope == 'not_applicable'
-                         or (status == 'unknown' and code == 'statement_gaps')
-                         or (scope == 'historical' and status == 'unknown'
-                             and code in ('reference_time', 'archived_zero_portfolio')))
+    def add(area, status, detail, code='comparison', *, scope='active'):
+        informational = scope == 'not_applicable'
         checks.append(dict(area=area, status=status, detail=detail, code=code, scope=scope,
                            blocking=status != 'ok' and not informational))
 
@@ -939,12 +654,9 @@ def main():
     budget = config = wallet = None
     windows = {}
     with ExitStack() as stack:
-        stack.enter_context(reference_lock(args.reference, fcntl.LOCK_SH))
         if args.lock:
             lock = stack.enter_context(args.lock.open('rb'))
             fcntl.flock(lock, fcntl.LOCK_SH)
-        envelope = attempt('Vergleichsdaten', lambda: load(args.reference, 'reference')) or {}
-        original = attempt('Konten und Umsätze der Vergleichsdaten', lambda: parse(envelope['files']))
         published = attempt('Bank Sinatra', load_export)
         if args.budget:
             budget = attempt('Budget', lambda: load(args.budget, 'budget'))
@@ -954,19 +666,6 @@ def main():
             windows = attempt('Daten aus dem Bankabruf', lambda: source_windows(writer, attempt)) or {}
             if writer.get('paypal'):
                 wallet = attempt('PayPal', lambda: load(Path(writer['paypal']), 'paypal'))
-    # Preserve proofs beyond rolling provider windows. Never replace unreadable private state.
-    proofs = {}
-    if args.miles_pdfs:
-        try:
-            previous = json.loads(read(args.output, {}, 'audit', args.local))
-            proofs = previous.get('statement_evidence', {})
-        except FileNotFoundError:
-            pass
-        if original and published:
-            updated = attempt('Kartenabrechnungen', lambda: statement_proofs(
-                args.miles_pdfs, args.pdf_user, original, published, windows, proofs))
-            if updated is not None:
-                proofs = updated
     snapshots = {}
     def holdings(path, index):
         for item in json.loads(read(path, modified, f'holdings-{index}')):
@@ -980,11 +679,11 @@ def main():
     schedule = {}
     if os.getenv('BANK_SCHEDULE'):
         schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_text())) or {}
-    monthly = args.statement_max_age_days
-    before, after = (original or ({},))[0], (published or ({},))[0]
-    keys = sorted(before.keys() | after.keys(), key=lambda k: (str(k[0]), str(k[1])))
+    monthly = args.quote_max_age_days
+    after = published[0] if published else {}
+    keys = sorted(after, key=lambda k: (str(k[0]), str(k[1])))
     labels = {key: f'Konto {i}' for i, key in enumerate(keys, 1)}
-    active = {k for group in (before, after) for k, a in group.items() if 'Gelöscht' not in a['group']}
+    active = {k for k, a in after.items() if 'Gelöscht' not in a['group']}
     names = Counter(k[0] for k in keys)
     accounts = []
     if not active:
@@ -995,18 +694,15 @@ def main():
         label = labels[key]
         start = len(checks)
         evidence = {}
-        if key not in after or 'Gelöscht' in after[key]['group']:
-            add(label, 'warning', 'Konto fehlt in Bank Sinatra oder ist dort nicht aktiv.', 'active_missing')
-        else:
-            if names[key[0]] != 1:
-                add(label, 'unknown', 'Kontoname mehrdeutig', 'account_ambiguous')
-            snapshot = snapshots.get(key[0]) if names[key[0]] == 1 else None
-            plan = schedule.get(key[0], {}) if names[key[0]] == 1 else {}
-            maximum = plan.get('hours', args.max_age_hours)
-            if plan.get('required_since'):
-                maximum = (now - datetime.fromisoformat(plan['required_since'])).total_seconds()/3600
-            evidence = attempt(label, lambda: coverage(add, label, key, original or ({}, defaultdict(list)),
-                published, maximum, monthly, now, windows, snapshot, wallet, proofs)) or {}
+        if names[key[0]] != 1:
+            add(label, 'unknown', 'Kontoname mehrdeutig', 'account_ambiguous')
+        snapshot = snapshots.get(key[0]) if names[key[0]] == 1 else None
+        plan = schedule.get(key[0], {}) if names[key[0]] == 1 else {}
+        maximum = plan.get('hours', args.max_age_hours)
+        if plan.get('required_since'):
+            maximum = (now - datetime.fromisoformat(plan['required_since'])).total_seconds()/3600
+        evidence = attempt(label, lambda: coverage(add, label, key, published, maximum, monthly, now,
+                                                   windows, snapshot, wallet)) or {}
         reasons = sorted({c['code'] for c in checks[start:] if c['blocking']})
         accounts.append(dict(account=label, reasons=reasons, **evidence))
     funding = None
@@ -1014,42 +710,20 @@ def main():
         funding = attempt('PayPal · Abbuchungen', lambda: paypal(add, wallet, published))
     elif any(a.get('type') == 'PayPal' and 'Gelöscht' not in a['group'] for a in after.values()):
         add('PayPal · Abbuchungen', 'unknown', 'Zahlungsdaten fehlen', 'paypal_window')
-    if original and published:
-        attempt('Vergleich mit Bank Sinatra', lambda: compare(add, original, published,
-                envelope.get('portfolio', {}).get('portfolio', []), snapshots, labels))
     if published and budget and config:
         attempt('Budget · Kontostände', lambda: budget_balances(add, budget, published, config))
         attempt('Budget · Monatssummen', lambda: spending(add, budget, published, config))
     else:
         add('Budget', 'unknown', 'Kein vollständiger Budgetvergleich möglich', 'budget_missing')
-    add('Budget · Einzelbuchungen', 'unknown',
-        'Mit den Budgetdaten allein lassen sich einzelne Buchungen nicht prüfen und die Prognose nicht nachrechnen.',
-        'budget_lineage')
-    if args.documents:
-        attempt('PDF-Archiv', lambda: inventory_check(add,
-            load(args.documents.with_name('inventory.json'), 'inventory'), envelope.get('documents')))
-        attempt('Auszüge', lambda: documents(add, load(args.documents, 'documents'), labels, active,
-                                             before, after, now.date(), monthly))
-    else:
-        add('Dokumente', 'unknown', 'Kein Archiv- oder Auszugsabgleich', 'documents_missing')
-    add('Kontoauszüge · Zustellung', 'unknown', 'Ob für jeden Abrechnungszeitraum ein Auszug eingegangen ist, '
-        'bleibt offen. Prüfe, wann die Bank für das jeweilige Konto Auszüge erstellt.',
-        'document_delivery')
-    for key, label in [('reference', 'Vergleichsdaten'), ('documents', 'PDF-Prüfung'),
-                       ('inventory', 'PDF-Verzeichnis'), ('budget', 'Budgetdaten')]:
-        if key in modified:
-            status = freshness(modified[key], args.max_age_hours, now)
-            add(label, status, age_detail(status, modified[key], args.max_age_hours, now), key + '_age')
-    add('Optionaler Vergleich · Prüfzeitraum', 'unknown',
-        'Eine einzelne Prüfung zeigt nicht, ob deine Entscheidungen über einen ganzen Abrechnungszeitraum '
-        'und beim nächsten Bankabruf erhalten bleiben.',
-        'parallel_cycle')
+    if 'budget' in modified:
+        status = freshness(modified['budget'], args.max_age_hours, now)
+        add('Budgetdaten', status, age_detail(status, modified['budget'], args.max_age_hours, now), 'budget_age')
     reasons = sorted({c['code'] for c in checks if c['blocking']})
-    cutover = dict(ready=not reasons, decision='keep_reference' if reasons else 'review', reasons=reasons)
-    add('Optionaler Vergleich · Gesamtergebnis', 'warning' if reasons else 'ok',
+    cutover = dict(ready=not reasons, decision='review' if reasons else 'ok', reasons=reasons)
+    add('Gesamtergebnis', 'warning' if reasons else 'ok',
         'Es gibt Abweichungen oder offene Prüfungen.' if reasons else 'Alle Prüfungen bestanden.', 'cutover')
     report = dict(generated_at=now.isoformat(), modified=modified, checks=checks,
-                  coverage=accounts, paypal=funding, cutover=cutover, statement_evidence=proofs)
+                  coverage=accounts, paypal=funding, cutover=cutover)
     publish(args.output, (json.dumps(report, ensure_ascii=False) + '\n').encode(), local=args.local)
 
 

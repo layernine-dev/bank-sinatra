@@ -9,7 +9,6 @@ backend/ledger/reference.py
 backend/ledger/storage.py
 backend/reconciliation/historical_evidence.py
 backend/reconciliation/reconciliation.py
-backend/reconciliation/statement_evidence.py
 backend/reconciliation/statements.py
 docs/API.md
 docs/CATEGORY_FILTERS.md
