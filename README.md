@@ -23,7 +23,8 @@ cd "$release"
 The source tree separates the German web client in `frontend/web`, the v1
 API, ledger and reconciliation in `backend`, optional collectors in
 `providers` and offline conversion in `importers`. The build copies only
-files listed in `distribution.txt` and places runtime modules together.
+files listed in `distribution.txt` and places runtime modules together. The
+file `REVISION` in each release names the source commit.
 For a collector installation, start with the [provider guide](docs/PROVIDERS.md)
 and [writer configuration](docs/WRITER.md). The source checkout includes a
 synthetic `examples/writer.example`. Keep actual settings outside Git.

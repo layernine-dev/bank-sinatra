@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parent
@@ -26,6 +27,20 @@ def unlisted(files):
     available = {path.name for folder in ('backend', 'frontend', 'importers', 'providers')
                  for path in (ROOT / folder).rglob('*') if path.name != 'banking_site.py'}
     return sorted((needed & available) - {str(name) for name in files})
+
+
+def revision(files):
+    """The source commit of a release, marked if a selected file differs from it."""
+    def git(*args):
+        return subprocess.run(['git', '-C', ROOT, *args], check=True, capture_output=True, text=True).stdout.strip()
+    try:
+        # An unpacked archive may lie inside an unrelated repository.
+        if Path(git('rev-parse', '--show-toplevel')).resolve() != ROOT:
+            return 'unknown'
+        changed = git('status', '--porcelain', '--', 'build.py', 'distribution.txt', *files.values())
+        return git('rev-parse', 'HEAD') + (' with local changes' if changed else '')
+    except (OSError, subprocess.CalledProcessError):
+        return 'unknown'
 
 
 def assemble(destination):
@@ -53,6 +68,7 @@ def assemble(destination):
             shutil.copyfile(source, target)
             # Never carry group or other write access over from the checkout.
             target.chmod(0o755 if source.stat().st_mode & 0o100 else 0o644)
+        (staging / 'REVISION').write_text(revision(files) + '\n')
         staging.rename(destination)
     except BaseException:
         shutil.rmtree(staging)
