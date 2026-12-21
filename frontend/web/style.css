@@ -287,3 +287,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  .readRow{grid-template-columns:1fr auto;gap:.3rem}
  .readRow div{grid-column:1/-1;grid-row:2;font-size:.92rem}
 }
+.renewInfo{position:relative;cursor:help;color:var(--muted)}
+.renewInfo>span{display:none;position:absolute;z-index:5;right:0;top:100%;padding:.7rem;width:min(17rem,65vw);white-space:normal;color:var(--ink);background:var(--surface);border:1px solid var(--line);border-radius:.5rem;box-shadow:0 4px 12px #0002}
+.renewInfo:is(:hover,:focus)>span{display:block}
+.refreshGrid tr:nth-last-child(-n+2) .renewInfo>span{top:auto;bottom:100%}

@@ -919,7 +919,7 @@ function refreshRows(result){
     const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
     const age=(Date.now()-Date.parse(a.direct.at))/3600000
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
-    const issue=late?'Überfällig':p?.weekly_due?'Freigabe fällig':''
+    const issue=late?'Überfällig':p?.owner_required?'Freigabe nötig':p?.weekly_due?'Freigabe fällig':''
     const doc=p?.statement
     const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received?1:0
     return {a,p,issue,doc,rank}
@@ -931,8 +931,10 @@ async function updateRefreshBadge(){
   try{
     const result=await (await request('fints')).json()
     if(locked)return
-    const n=refreshRows(result).filter(r=>r.issue).length
-    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':n?'Bankabruf · '+n+' Konten offen':'Bankabruf …'
+    const rows=refreshRows(result)
+    const n=rows.filter(r=>r.issue).length
+    const docs=rows.filter(r=>r.doc&&!r.doc.received).length
+    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':'Bankabruf'+(n?' · '+n+' Konten offen':'')+(docs?' · '+docs+' Auszüge offen':'')
   }catch{b.textContent='Bankabruf · Status fehlt'}
 }
 setInterval(updateRefreshBadge,120000)
@@ -948,6 +950,16 @@ el('bankRefresh').onclick=()=>{
   banner.append(status,challenge)
   message.setAttribute('role','alert')
   const stamp=t=>new Date(t).toLocaleString('de-DE',{day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit'})
+  function relative(t){
+    const delta=(Date.parse(t)-Date.now())/1000
+    if(!Number.isFinite(delta))return node('span','–')
+    const [unit,scale]=Math.abs(delta)<3600?['minute',60]:Math.abs(delta)<86400?['hour',3600]:['day',86400]
+    const value=Math.round(delta/scale)
+    const time=node('time',value?new Intl.RelativeTimeFormat('de').format(value,unit):'Jetzt')
+    time.dateTime=t
+    time.title=stamp(t)
+    return time
+  }
   const times=node('div','','refreshGrid')
   const summary=node('b')
   const filter=button('Nur offene',()=>{onlyOpen=!onlyOpen;showPlan(latest)})
@@ -955,7 +967,8 @@ el('bankRefresh').onclick=()=>{
   actions.append(start,message)
   const heading=node('div','','refreshSummary')
   heading.append(summary,filter)
-  plan.append(node('summary','Zeitplan und Auszüge aller Konten'),heading,times)
+  const planTitle=node('summary')
+  plan.append(planTitle,heading,times)
   panel.append(banner,actions,queue,history,plan)
   const live=()=>!locked&&el('popup').open&&panel.contains(start)
   let timer,working=false,onlyOpen=false,latest,challengeId,finStarted=false,revision=0
@@ -965,6 +978,7 @@ el('bankRefresh').onclick=()=>{
     const balances=rows.filter(r=>r.issue).length
     const documents=rows.filter(r=>r.doc&&!r.doc.received).length
     const open=balances+documents
+    planTitle.textContent='Zeitplan aller Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
     summary.textContent=result.schedule_stale?'Abrufplan veraltet':rows.length+' Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
     filter.textContent=onlyOpen?'Alle anzeigen':'Nur offene'
     filter.disabled=!open&&!onlyOpen
@@ -980,15 +994,25 @@ el('bankRefresh').onclick=()=>{
       const name=node('th',accountLabel(a));name.scope='row';row.append(name)
       const tone=!p?'unknown':rank===4?'error':issue?'action':'ok'
       row.insertCell().append(node('span',issue||(p?'Aktuell':'Unbekannt'),'refreshPill '+tone))
-      row.insertCell().textContent=a.direct.at?stamp(a.direct.at):'–'
+      row.insertCell().append(relative(a.direct.at))
       const next=p?.next_at||p?.due_at
       const slot=row.insertCell()
-      slot.append(node('span',p?.paused||p?.owner_required?'Mit Freigabe':p?.weekly_due?'Jetzt':next?stamp(next):'–'))
+      slot.append(p?.paused||p?.owner_required?'Mit Freigabe':p?.weekly_due?'Jetzt':relative(next))
       if(p?.rhythm)slot.append(node('small',p.rhythm))
-      row.insertCell().textContent=p?.auth||'–'
+      const auth=row.insertCell()
+      auth.textContent=p?.auth||'–'
+      if(p?.renew_at){
+        const info=node('span',' ⓘ','renewInfo')
+        info.tabIndex=0
+        const until=new Date(p.renew_at)
+        const tip='Enable Banking · Zugriff bis '+until.toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.'
+        info.setAttribute('aria-label',tip)
+        info.append(node('span',tip))
+        auth.append(info)
+      }
       const receipt=row.insertCell()
       if(doc){
-        const label=doc.received?'Eingegangen':doc.overdue?'Überfällig':'Offen'
+        const label=doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
         receipt.append(node('span',label,'refreshPill '+(doc.received?'ok':doc.overdue?'late':'unknown')),
           node('small',doc.period))
       }else receipt.textContent='–'
@@ -1016,7 +1040,26 @@ el('bankRefresh').onclick=()=>{
     challenge.append(code,send)
     code.focus()
   }
-  const steps={approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
+  const failureText={
+    openPortal:'Das Bankportal konnte nicht geöffnet werden.',
+    phone:'Weder Telefonfeld noch bestehende Anmeldung erkannt.',
+    pin:'Nach der Telefonnummer erschien kein PIN-Feld.',
+    statementMenu:'Im Profil wurde die Auszugsübersicht nicht gefunden.',
+    wealth:'Die Vermögensübersicht konnte nicht erstellt oder geladen werden.',
+    cash:'Der Kontoauszug konnte nicht erstellt oder geladen werden.',
+    validate:'Depotpositionen und Kontoauszug konnten nicht abgeglichen werden.',
+    raisinForm:'Das Anmeldeformular wurde nicht erkannt.',
+    raisinLogin:'Nach dem Absenden erschienen weder SMS-Feld noch Kontoübersicht.',
+    loginUnchanged:'Nach dem Absenden blieb das Anmeldeformular geöffnet.',
+    rejected:'Das Portal meldet einen Fehler bei der Anmeldung.',
+    captcha:'Das Portal verlangt eine zusätzliche Sicherheitsprüfung.',
+    redirect:'Die Anmeldung führte auf eine unbekannte Seite. Keine weitere Eingabe.',
+    sms:'Der SMS-Code fehlte, war abgelaufen oder konnte nicht eingetragen werden.',
+    afterSms:'Nach dem SMS-Code wurde keine Kontoübersicht erkannt.',
+    approval:'Die App-Freigabe konnte nicht bestätigt werden.'}
+  const steps={phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
+    raisinForm:'Anmeldeseite öffnen',raisinLogin:'Warte auf SMS-Feld oder Kontoübersicht',afterSms:'SMS-Code prüfen',
+    approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
     wealth:'Vermögensübersicht erstellen',cash:'Kontoauszug erstellen',validate:'Depot prüfen',
     publish:'Buchungen speichern',logout:'Abmeldung',read:'Abruf'}
@@ -1067,7 +1110,12 @@ el('bankRefresh').onclick=()=>{
       const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
       const row=node('div','','readRow'+(current?' current':''))
       const info=node('div',what)
-      if(failed&&steps[batch.failures?.[bank]])info.append(node('small','Fehler bei „'+steps[batch.failures[bank]]+'“'))
+      if(failed){
+        const step=batch.failures?.[bank]
+        const oldLogin=bank==='Raisin'&&step==='login'?'raisinLogin':bank==='Trade Republic'&&step==='read'?'phone':step
+        const reason=failureText[oldLogin]||(steps[step]?'Fehler bei „'+steps[step]+'“':'Abruf nicht abgeschlossen.')
+        info.append(node('small',reason))
+      }
       row.append(node('b',name),info,node('span',label,'refreshPill '+tone))
       queue.append(row)
     }

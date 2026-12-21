@@ -44,16 +44,47 @@ def mtan():
 
 def raisin():
     origin = 'https://www.raisin.com'
+    site.batch_step('openPortal')
     open_page(origin + '/de-de/login/')
-    wait("document.querySelector('#username')")
-    site.batch_step('login')
-    submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
+    site.batch_step('raisinForm')
+    otp = ('input#otp-code, #otp-code input, input[autocomplete=one-time-code], '
+           'input[name=otp], input[name=otpCode], input[name=mtan], input[name=tan], '
+           'input[id*=otp i], input[name*=verificationCode i]')
+    # Only export fixed state names. Never return page text, input contents or URLs.
+    inspect = f"""()=>{{
+      if(location.origin!=={json.dumps(origin)})return 'redirect'
+      const visible=s=>[...document.querySelectorAll(s)].some(e=>e.offsetWidth&&e.offsetHeight)
+      if(visible('#trigger-customerPrivateMenu'))return 'dashboard'
+      if(visible('{otp}'))return 'sms'
+      if(visible('[role=alert],.invalid-feedback,[aria-invalid=true]'))return 'rejected'
+      if(visible('iframe[src*=captcha]'))return 'captcha'
+      if(visible('#username')&&visible('#password'))return 'form'
+      return 'unknown'
+    }}"""
     try:
-        otp = ('input#otp-code, #otp-code input, input[autocomplete=one-time-code], '
-               'input[name=otp], input[name=otpCode], input[name=mtan], input[name=tan]')
-        dashboard = "document.querySelector('#trigger-customerPrivateMenu')||location.pathname.startsWith('/de-de/dashboard')"
-        wait(f"location.origin==='{origin}'&&(document.querySelector('{otp}')||{dashboard})", 90)
-        if run(f"return await page.evaluate(()=>location.origin==='{origin}'&&!!document.querySelector('{otp}'))"):
+        wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
+        if run(f"return await page.evaluate({inspect})") == 'form':
+            site.batch_step('raisinLogin')
+            submit(origin, """await page.fill('#username',$user);await page.fill('#password',$password)
+              await page.evaluate(()=>{
+                const field=document.querySelector('#password')
+                const form=field.form
+                const button=form?.querySelector('button[type=submit],input[type=submit]')
+                if(button&&!button.disabled)button.click()
+                else if(form)form.requestSubmit()
+                else throw Error('Login form unavailable')
+              })""")
+            try:
+                wait(f"['dashboard','sms','rejected'].includes(({inspect})())", 90)
+            except RuntimeError:
+                state = run(f"return await page.evaluate({inspect})")
+                site.batch_step({'form':'loginUnchanged','captcha':'captcha','redirect':'redirect'}.get(state,'raisinLogin'))
+                raise
+        state = run(f"return await page.evaluate({inspect})")
+        if state == 'rejected':
+            site.batch_step('rejected')
+            raise RuntimeError('Portal reported a login error')
+        if state == 'sms':
             site.batch_step('sms')
             code = mtan()
             PROMPT.unlink(missing_ok=True)
@@ -68,7 +99,7 @@ def raisin():
                     }}""")
             else:
                 raise RuntimeError('Ambiguous SMS fields')
-            site.batch_step('login')
+            site.batch_step('afterSms')
         wait(f"location.origin==='{origin}'&&document.querySelector('#trigger-customerPrivateMenu')", 60)
         site.batch_step('transactions')
         run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu').click());await sleep(600)
@@ -85,4 +116,5 @@ def raisin():
         run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu')?.click());await sleep(600)
           await page.evaluate(()=>[...document.querySelectorAll('a,button')].find(e=>e.textContent.trim()==='Abmelden')?.click())
           return true""")
-        wait("location.pathname==='/de-de/login/'")
+        if run("return await page.evaluate(()=>!!document.querySelector('#trigger-customerPrivateMenu'))"):
+            wait("location.pathname.startsWith('/de-de/login')")

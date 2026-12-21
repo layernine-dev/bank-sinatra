@@ -32,7 +32,7 @@ CARD_NOTICE = 'Miles reads paused. Use the owner batch or run fints_sync.py --mi
 PLAIN_READ = 20  # Internal preflight exit status. Only a verified skip returns zero.
 
 
-DATA_AUTH = 'Anmeldung / Umsätze · TAN möglich'
+DATA_AUTH = 'Automatisch · ggf. App'
 DOCUMENT_AUTH = None
 
 
@@ -562,6 +562,10 @@ def main() -> int:
             if job is accounts:
                 company = COMPANY_SHARED + COMPANY_ONLY
         except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as error:
+            if (not card and not (args.tan or args.owner_started or args.status)
+                    and ACCOUNT_PAUSE.exists() and preflight(False, scheduled=False) == 0):
+                print('Account approval required, previous publication still current', flush=True)
+                continue
             failed = True
             reason = str(error) if str(error) in (CARD_NOTICE, ACCOUNT_NOTICE) else type(error).__name__
             print(f'{job.__name__}: {reason}', file=sys.stderr)

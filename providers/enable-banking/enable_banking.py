@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 import provider_settings as site
 from provider_settings import AIS_CONFIG as CONFIG, STORE, BANKS, PAGES
 
-DATA_AUTH = 'Automatisch · 2FA bei Erneuerung'
+DATA_AUTH = 'Automatisch'
 DKB_DOCUMENT_AUTH = '2FA · App'
 
 

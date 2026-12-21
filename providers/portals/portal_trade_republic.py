@@ -86,18 +86,36 @@ def tr_click(label):
 
 def tr():
     origin = 'https://app.traderepublic.com'
+    site.batch_step('openPortal')
     tab = open_page(origin + '/login')
     creds = json.loads(site.TR_LOGIN.read_text())
     if not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
-    for selector, value in [('input[name=username]', creds['phone'][3:]), ('input[type=password],input[autocomplete=current-password]', creds['pin'])]:
-        wait(f"document.querySelector('{selector}')")
-        run(f"""if(await page.evaluate(()=>location.origin)!=={json.dumps(origin)})throw Error('origin')
+    # A previous interrupted logout can leave a signed-in tab or a PIN-only login.
+    phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
+    pin = 'input[type=password],input[autocomplete=current-password]'
+    profile = '.appProfileButton'
+    for stage, selector, value in [('phone', phone, creds['phone'][3:]), ('pin', pin, creds['pin'])]:
+        site.batch_step(stage)
+        allowed = [profile] + ([phone] if stage == 'phone' else []) + [pin]
+        visible = f"""()=>location.origin==={json.dumps(origin)}&&{json.dumps(allowed)}.find(
+          s=>[...document.querySelectorAll(s)].some(e=>e.offsetWidth&&e.offsetHeight&&!e.disabled))"""
+        wait(f"({visible})()", 45)
+        current = run(f"return await page.evaluate({visible})")
+        if current == profile:
+            break
+        if stage == 'phone' and current == pin:
+            continue
+        if current != selector:
+            raise RuntimeError('Unexpected login transition')
+        run(f"""if(await page.evaluate({visible})!=={json.dumps(selector)})throw Error('Login changed')
             await page.fill({json.dumps(selector)},{json.dumps(value)})
             await page.press('Enter')
             return true""")
-    site.batch_step('approval')
-    wait("document.querySelector('.appProfileButton')", 180)
+    else:
+        site.batch_step('approval')
+        wait("document.querySelector('.appProfileButton')", 180)
+    site.batch_step('statementMenu')
     try:
         day = date.today()
         run("await page.click('.appProfileButton');return true")

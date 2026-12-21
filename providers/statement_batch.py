@@ -96,6 +96,12 @@ def remind(state, prepare=False, *, preview=False):
                   'Previous statement links are invalid. Run remind to send the new link.', file=sys.stderr)
             return
     elif preview:
+        # A newly paused automatic reader must remain reachable during a portal retry.
+        # Only the preview may extend scope, and submit recomputes the same version.
+        extra = [bank for bank in COMMANDS if bank in site.FINTS_READERS and bank in due
+                 and bank not in site.WEEKLY and bank not in state['pending']]
+        if extra:
+            return dict(state, pending=extra + state['pending'])
         return state
     elif prepare:
         print('Preparation skipped: existing statement batch is not complete', file=sys.stderr)
