@@ -76,7 +76,9 @@ def sutor(*, documents=True):
         period, published = re.findall(r'\d{2}\.\d{2}\.\d{4}', info)
         day = datetime.strptime(published, '%d.%m.%Y').date()
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        if targets is not None and targets.get(site.SUTOR) != day.isoformat()[:7]:
+        closed = datetime.strptime(period, '%d.%m.%Y').date()
+        quarter = f'{closed.year}-Q{(closed.month - 1) // 3 + 1}'
+        if targets is not None and targets.get(site.SUTOR) not in (quarter, day.isoformat()[:7]):
             return
         download(f'{day} Sutor Depotauszug per {period}.pdf',
                  "await page.evaluate(()=>[...document.links].find(e=>e.innerText.includes('Depotauszug per')).click())")

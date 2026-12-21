@@ -18,8 +18,8 @@ sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().pare
 import bank_transactions
 import provider_settings as site
 from provider_settings import LOGIN, TOOL, MILES_ENABLED, MILES_COMMAND, MILES_LOGIN
-# Bookings can still change or appear for a past day; every run fetches these days again.
-LOOKBACK_DAYS = 14
+# Only accounts without a completed cursor need the initial overlap.
+INITIAL_OVERLAP_DAYS = 14
 COMPANY_ONLY = tuple(bank_transactions.CONFIG.get('company_only', []))
 COMPANY_SHARED = tuple(iban for iban, account in bank_transactions.FINTS.items() if account.company)
 TIMEOUT = 15 * 60
@@ -396,6 +396,11 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 approval_required()
         response = send(message)
         codes = {item.code for segment in response.find_segments(('HIRMG', 'HIRMS')) for item in segment.responses}
+        if batch and commands[0] in reads | {'HKIDN'}:
+            if codes & {'0030', '3955'}:
+                print(f'FinTS {commands[0]}: approval requested', file=sys.__stderr__)
+            elif '3076' in codes:
+                print(f'FinTS {commands[0]}: approval waived', file=sys.__stderr__)
         # A general 9xxx failure can precede the specific SCA response.
         for code in stop_codes:
             if code in codes:
@@ -489,9 +494,10 @@ def accounts(tan: bool, batch: bool) -> None:
         'FINTS_ACCOUNTS': ','.join((*bank_transactions.FINTS, *COMPANY_ONLY)), 'FINTS_BALANCES': 'true',
         'FINTS_BACKUP_DIR': str(store), 'FINTS_STATE_FILE': str(store / '.fints-client-state'),
         # The store starts two weeks before the first account's switch, so the switch day is covered.
-        'FINTS_INITIAL_START_DATE': (first - timedelta(days=LOOKBACK_DAYS)).isoformat(),
+        'FINTS_INITIAL_START_DATE': (first - timedelta(days=INITIAL_OVERLAP_DAYS)).isoformat(),
         'FINTS_SYNC_FROM_LAST_FETCH': 'true',
-        'FINTS_SYNC_LOOKBACK_DAYS': str(LOOKBACK_DAYS),
+        # FinTS accepts calendar dates. Include the cursor day for later same-day bookings.
+        'FINTS_SYNC_LOOKBACK_DAYS': '0',
     }
     if tan:
         command = [TOOL, 'sync']
