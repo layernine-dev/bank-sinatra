@@ -457,6 +457,8 @@ function mount(i){
       })
       tag.className='ribbon'+(r.category.length?'':' empty')
       tag.dataset.tone=tone(r.category)
+      // Enter opens it from the grid. A tab stop per row would never end.
+      tag.tabIndex=-1
       tag.title=r.category.length?text:'Kategorie zuordnen'
       td.replaceChildren(tag)
     }
@@ -504,7 +506,7 @@ function paint(top=list.scrollTop,force=false){
   if(!force&&start===windowStart&&end===windowEnd)return
   windowStart=start
   windowEnd=end
-  const body=el('rows')
+  const body=el('rows'),focused=body.contains(document.activeElement)
   if(force){
     mounted.clear()
     body.replaceChildren(topGap,bottomGap)
@@ -529,6 +531,7 @@ function paint(top=list.scrollTop,force=false){
   }
   topGap.style.height=offsets[start]+'px'
   bottomGap.style.height=(offsets[shown.length]-offsets[end])+'px'
+  if(focused&&!body.contains(document.activeElement))list.focus({preventScroll:true})
   syncCursor()
 }
 function syncCursor(){
