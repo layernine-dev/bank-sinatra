@@ -715,8 +715,11 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
                     category = selected
                     choices[identity(purchase)] = category
                     aliases[identity(purchase)] = pending_key
-            category = category or (purchase['category'] if purchase['category'] not in
-                                    ([], ['Automatisch', 'PayPal']) else funding['category'])
+            if not category and purchase['category'] not in ([], ['Automatisch', 'PayPal']):
+                category = purchase['category']
+            # A transfer category describes the funding leg, not what was bought.
+            if not category and funding['category'][:1] != ['Umbuchungen']:
+                category = funding['category']
             for row, opposite in ((funding, transfer or purchase), (transfer, funding)):
                 if row:
                     row.update(paypal_original=row['category'], category=['Umbuchungen'],
