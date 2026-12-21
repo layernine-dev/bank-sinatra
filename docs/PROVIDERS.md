@@ -21,7 +21,10 @@ Account selectors are unset in the distribution.
   only the latter window may be shared with the ledger. Run `python3 enable_banking.py serve`
   behind a private TLS proxy to loopback port 18444. Links and callbacks carry secrets
   in their path or query. Keep the proxy from logging request lines for this site.
-  Use `authorize BANK` only with the owner present. Treat the result as a secret. Schedule `fetch` for existing sessions.
+  Use `authorize BANK` only with the owner present. Treat the result as a secret.
+  Schedule `fetch` for existing sessions. A bank that cannot be read fails the run
+  only when its last snapshot is older than `ACCOUNT_MAX_HOURS` plus
+  `READ_GRACE_HOURS`. Until then the journal names the error.
   For optional renewal reminders set `PUBLIC_URL`, `NOTIFY` (argument list reading a
   message from stdin) and the reminder process's private `STATE_DIRECTORY`.
 * FinTS uses fints-backup. Set `TOOL` to its CLI, `LOGIN` to the FinTS environment
@@ -41,19 +44,33 @@ Account selectors are unset in the distribution.
   opt-in `CARD_LOGIN`, the registered profile can sign in again on expiry.
   Only enable this for logins that do not initiate an approval.
   The collector closes its own tab and leaves the profile session intact.
+  The portal labels recent bookings relative to the current day. A read that
+  would start in the last two minutes of a day waits until after midnight.
   Register `amazon.py` without arguments in `COMMANDS` for statements. Only the
   batch sets `BANK_OWNER_STARTED=1` after consuming a fresh owner request.
-  Never set that flag in the service environment. An interrupted or unexpected
-  portal flow leaves the pause marker for the next successful owner batch.
+  Never set that flag in the service environment. A sign-in that the portal does
+  not confirm leaves `amazon-paused` beside `STATE`. Scheduled reads then
+  stop until an owner-started read signs in.
 * For statement collection set `COMMANDS` to a map of bank names to argument lists.
   Each command must write dated PDF files to the working directory `PRIVATE`.
   Set `STATEMENT_MIN_PDFS` by command label in the private site module. The
   default is one. It does not apply with a private `STATEMENT_PLAN`, where a
-  missing document stays eligible for the next batch. Set two for Trade Republic. Set zero only for data-only
+  missing document stays eligible for the next batch. Set two for Trade Republic.
+  Set zero only for data-only
   collectors such as Raisin or incremental readers such as `vr_statements.py`
   that can legitimately finish without files. These commands must exit nonzero
   on incomplete reads. A successful exit below the minimum leaves the bank
   pending for an explicit retry.
+  After eight minutes the batch sends a reader SIGTERM and allows one more
+  minute to sign out before it ends the process. Give the service that runs
+  `collect` enough time for all readers.
+* The next owner batch also offers readers whose scheduled runs are paused, even
+  if no statement is missing. It recognizes `amazon.py`, `portals.py sutor`,
+  `portals.py schwaebisch`, Amex and `FINTS_READERS` in `COMMANDS`. List a
+  reader behind a private wrapper script in `WEEKLY` instead. With `BATCH_VIEWER`
+  the viewer offers them without a reminder. Otherwise `remind` sends one.
+  A pause younger than 15 minutes is ignored, because a running read can set its
+  marker for a moment.
   The portal collectors need Ardia and their own browser profile, private
   `CARDS` JSON and a writable download directory. Use
   `python3 statement_batch.py prepare` to stage the current month or add newly configured
@@ -83,6 +100,11 @@ For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
 For scheduled data only, use `portals.py sutor --transactions` or
 `portals.py schwaebisch --transactions`. Neither opens the mailbox. The
 optional private `hall_paid()` predicate can skip an already booked month.
+Both sign in on every run. `sutor-unconfirmed` and `schwaebisch-unconfirmed`
+beside `STATE` count sign-ins that the portal did not confirm. The first one
+is retried on schedule. After the second one scheduled reads pause, because
+repeated logins can lock the account. The next confirmed sign-in removes the
+file, usually in an owner batch. Never remove it manually.
 
 Install `amex.py` and `amex_reader.py` together. Set `AMEX_COMMAND` to run
 `amex.py` without arguments in the confirmed batch. Give the wrapper access to
@@ -99,9 +121,11 @@ stdin payload. Never invoke or schedule the internal reader directly.
   beside `STATE`. A login pause removes it. Never set it manually. Use batch
   preparation to add the ready reader to a completed month.
 * Schedule only `amex.py --transactions` for unattended Amex reads. It can
-  restore cookies. With `CARD_LOGIN` enabled it can also sign in again. It
-  stops at device approval. A failed automatic login pauses retries until a
-  confirmed read succeeds.
+  restore cookies. With `CARD_LOGIN` enabled and `amex-ready` present it can
+  also sign in again. Without `amex-ready` the device is not registered, so it
+  only uses an existing session. It stops at device approval. Submitted
+  credentials that Amex does not confirm leave `amex-paused` beside `STATE`.
+  Scheduled reads then stop until an owner-started read succeeds.
 * The profile stays signed in. Successful reads also save Amex cookies in
   `~/.local/share/banking-amex/session.json` (0600) under the **reader's** home.
   An interactive run can restore these cookies before login. Protect the profile,
@@ -134,6 +158,10 @@ until a new account publication is verified.
 An earlier exemption cannot predict the next decision. Neither `--no-tan`
 nor a dry run prevents the first request.
 
+* Any other failed scheduled read is retried at the next slot. The run reports
+  failure only when the published direct data is older than `ACCOUNT_MAX_HOURS`
+  or `CARD_MAX_HOURS` plus `READ_GRACE_HOURS`. Until then the journal names
+  the deferred read. Owner starts and `--status` always report failures.
 * A rejected or locked login (3938, 9330, 9340, 9910, 9930, 9931 or 9942)
   pauses automatic reads after one attempt, because banks block access after
   a few wrong PINs. Correct the saved login before the next owner start.
@@ -158,7 +186,9 @@ nor a dry run prevents the first request.
   a newer import supplies the balance. Neither an import nor a file modification
   can extend the direct read deadline. A skip alone never
   calls the writer. Unknown policy, missing evidence, future timestamps
-  and stale data fail the check. Route failures with the service journal to
+  and stale data fail the check. After a failed read, which leaves
+  `read-incomplete`, the check fails only once the published data is too old.
+  Route failures with the service journal to
   operations. For stale data, offer the existing confirmed FinTS start.
 * A real attempt sets `read-incomplete` beside its state until both collection
   and publication are verified against that attempt's start time. A
