@@ -340,3 +340,14 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  .entry:is(:hover,.selected) .read::before{border-color:currentColor!important}
  .read.unread::before{background:currentColor!important}
 }
+/* Touch: larger targets, and 16px fields so that iOS does not zoom in on focus. */
+@media(pointer:coarse){
+ .search,#keys,#settings{height:36px}
+ #settings{width:36px}
+ #search,#content :is(input,select):not([type=checkbox]){font-size:16px}
+ .modes .bs-btn{height:32px}
+ .toolbar :is(button,select),.graph-bar :is(button,select),.tools button{min-height:36px}
+ #tree>summary{padding-block:.6rem}
+ nav button:not(.bs-btn),#categories .catBar button+button,#inspector button,#content button,dialog>.line button{min-height:40px}
+ input[type=checkbox]{width:20px;height:20px}
+}
