@@ -50,7 +50,8 @@ def run(peer):
             peer.sendall(b'busy')
             return
         last = json.loads(status.read_text()) if status.exists() else {}
-        if time.monotonic() - last.get('started', -120) < 60:
+        # The clock restarts at boot. A later start time is from an earlier boot.
+        if 0 <= time.monotonic() - last.get('started', -120) < 60:
             peer.sendall(b'busy')
             return
         # A stale connection cannot authorize a delayed job.
