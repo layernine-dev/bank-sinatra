@@ -1060,6 +1060,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, ArithmeticError) as error:
             if notes is None:
                 raise
+            # The path of a FinTS file contains the account number.
+            error = error.strerror if isinstance(error, OSError) else error
             if binding in previous:
                 notes.append(f'FinTS skipped, keeping published account: {error}')
                 balances[binding] = previous[binding]
