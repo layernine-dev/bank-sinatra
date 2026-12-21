@@ -126,7 +126,6 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 .toolbar button,.toolbar select{font-size:.9rem;white-space:nowrap;min-width:0;min-height:28px;padding-block:.15rem}
 #quickFilter{display:none}
 #year{flex-shrink:0;max-width:40%}
-#summary,.toolbar{order:-1}
 section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 #clear{color:var(--green);overflow:hidden;text-overflow:ellipsis}
 #resetFilters,#columns{background:none;color:var(--muted);border:0;flex-shrink:0}
