@@ -275,7 +275,11 @@ function render(reset=true){
   el('available').textContent=a?.available!=null?'Verfügbar'+(a.available_at?' (Stand '+date(a.available_at)+')':'')+' · '+euros(a.available,a.available_currency||'EUR'):''
   el('resetFilters').disabled=!isFiltered()
   const previous=reset||list.hidden?null:captureSelection()
-  if(mode==='trend'&&data.holdings?.some(d=>matchesDepot(d))){
+  // Only a portfolio has a history view. All others show their chart above the list.
+  const depot=data.holdings?.some(d=>matchesDepot(d))
+  el('trend').hidden=!depot
+  if(mode==='trend'&&!depot)mode='transactions'
+  if(mode==='trend'){
     bankViews.overview()
     showEmpty()
     return hideTable()

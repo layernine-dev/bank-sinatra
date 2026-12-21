@@ -509,7 +509,7 @@ window.bankViews=(()=>{
     panel.hidden=!depot&&!breakdown
     el('list').hidden=!panel.hidden
     document.querySelector('.toolbar').hidden=!!depot
-    el('summary').classList.toggle('expanded',mode==='trend')
+    el('summary').classList.toggle('expanded',!!depot)
     const standalone=!a&&!!(account||accountKey)
     if(depot||standalone)depotChoices.set(key,choice)
     if(standalone){
@@ -669,13 +669,15 @@ window.bankViews=(()=>{
       row.append(node('kbd',keys),node('span',action))
       keyboard.append(row)
     }
-    const graph=section(panel,'Verlauf')
+    const graph=section(panel,'Diagramm')
     graph.append(node('p','Das Diagramm zeigt nur Tage mit Daten, jeweils im gleichen Abstand. Punkte zeigen den Kontostand oder Depotwert. Balken zeigen Einnahmen abzüglich Ausgaben je Tag. Eine Pfeilspitze heißt: Der Betrag ist größer, als das Diagramm zeigt. Den genauen Wert siehst du, wenn du den Tag auswählst.'),
-      node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto. Im Depot filtert die Suche nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
-      node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'),
+      node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto.'),
       node('p','Zum Blättern ziehst du das Diagramm mit der Maus oder wischst seitwärts. Du kannst auch Mausrad, Trackpad oder die Pfeile im Diagramm nutzen. Bewege den Mauszeiger über einen Wert oder tippe ihn an, um Details zu sehen.'),
       node('p','Mit Tab gelangst du ins Diagramm. ← und ↑ wechseln zum vorigen Tag, → und ↓ zum nächsten. Bild ↑ blättert zurück, Bild ↓ vor. Pos1 und Ende springen zum ersten und letzten Wert.'),
       node('p','Mit „Diagramm“ blendest du es für das gewählte Konto ein oder aus. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung.'))
+    const depots=section(panel,'Depots')
+    depots.append(node('p','Bei Depots gibt es zusätzlich die Ansicht „Verlauf“ mit Bestand und erfassten Werten. Die Suche filtert dort nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
+      node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'))
     const filters=section(panel,'Auswertung')
     filters.append(node('p','Suche und Filter grenzen die Auswertung ein. Vorgemerkte Umsätze, Umbuchungen und Abrechnungssummen bleiben außen vor. Beträge werden je Währung getrennt addiert.'),
       node('p','PayPal-Hinweise ohne eigene Buchung zählen weder im Diagramm noch in den Summen mit.'))
