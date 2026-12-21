@@ -508,6 +508,27 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     return data
 
 
+def paypal_archive(snapshot, rows):
+    """Keep retired payment graphs intact, including debits booked after the window boundary."""
+    active = {p['id'] for p in snapshot['payments'] if p.get('id')}
+    start = snapshot.get('window_start')
+    archived, debits = set(), set()
+    for row in rows:
+        event = row.get('paypal_payment') or row.get('paypal_event')
+        if not event and str(row['id']).startswith(('paypal:', 'paypal-funding:')):
+            event = row['id'].partition(':')[2]
+        if not event or event in active or (start and row['booking_date'] >= start):
+            continue
+        archived.add(id(row))
+        if row.get('paypal_payment') and row.get('pair_key'):
+            debits.add(row['pair_key'])
+    # Older publications linked the legs only by their paired keys.
+    for row in rows:
+        if row.get('paypal_status') and (row.get('pair_key') in debits or identity(row) in debits):
+            archived.add(id(row))
+    return archived
+
+
 def paypal_candidates(snapshot, rows, wallet):
     """Only booked, mutually unique, same-currency funding is eligible."""
     funding = [r for r in rows if r['booked'] and (r['account'], r['account_number']) != wallet
@@ -567,19 +588,22 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         balances = [dict(b, amount=Decimal(b['amount'])) for b in snapshot['balances']]
         balances.sort(key=lambda b: b['currency'] != wallet.get('currency'))
         wallet.update(balances=balances, refreshed_at=snapshot['as_of'])
-    if not snapshot['payments']:
+    if not snapshot['payments'] and not snapshot.get('window_start'):
         return
-    rows[:] = [r for r in rows if (r['account'], r['account_number']) != binding
+    archived = paypal_archive(snapshot, rows)
+    rows[:] = [r for r in rows if id(r) in archived or (r['account'], r['account_number']) != binding
                or not str(r['id']).startswith(('paypal:', 'paypal-funding:'))]
     by_value = defaultdict(list)
     for row in rows:
+        if id(row) in archived:
+            continue
         if row.pop('paypal_status', None):
-            for field in ('pair', 'pair_key', 'paypal_payment', 'paypal_verified'):
+            for field in ('pair', 'pair_key', 'paypal_payment', 'paypal_verified', 'paypal_event'):
                 row.pop(field, None)
             row['category'] = row.pop('paypal_original')
         if (row['account'], row['account_number']) == binding and row['booked']:
             by_value[row['booking_date'], row['currency'], Decimal(row['amount'])].append(row)
-    events = list(paypal_candidates(snapshot, rows, binding))
+    events = list(paypal_candidates(snapshot, (r for r in rows if id(r) not in archived), binding))
     counts = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events)
     ids = Counter(p.get('id') for p, *_ in events)
     for p, amount, funding, status in events:
@@ -640,7 +664,7 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         if (status == 'unmatched' and transfer and identity(transfer) not in choices
                 and transfer['category'] in ([], ['Automatisch', 'PayPal'], ['Umbuchungen'])):
             transfer.update(paypal_original=transfer['category'], category=['Umbuchungen'],
-                            paypal_status=status)
+                            paypal_status=status, paypal_event=p['id'])
         purchase.update(paypal_original=purchase['category'], paypal_payment=p['id'], paypal_status=status)
         merchant = ' '.join((p.get('merchant') or '').casefold().split())
         if purchases and merchant and merchant == ' '.join((purchase['name'] or '').casefold().split()):
@@ -662,7 +686,8 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             for row, opposite in ((funding, transfer or purchase), (transfer, funding)):
                 if row:
                     row.update(paypal_original=row['category'], category=['Umbuchungen'],
-                               paypal_status='matched', pair=opposite['account'], pair_key=identity(opposite))
+                               paypal_status='matched', paypal_event=p['id'],
+                               pair=opposite['account'], pair_key=identity(opposite))
             purchase.update(pair=funding['account'], pair_key=identity(funding))
         if category:
             purchase['category'] = category

@@ -373,7 +373,7 @@ class Callback(BaseHTTPRequestHandler):
         self.wfile.write(text.encode())
 
 
-def paypal_window():
+def paypal_window(window_start):
     """Publish only purchase details to the owner-facing ledger. Never expose the AIS session."""
     payments = []
     balances = []
@@ -395,26 +395,26 @@ def paypal_window():
     target = site.PAYPAL_WINDOW
     # A missing entry inside the current window may have been corrected by the bank.
     if latest and target.exists():
-        cutoff = (datetime.fromisoformat(latest).date() - timedelta(days=89)).isoformat()
         ids = {row['id'] for row in payments}
         for old in json.loads(target.read_text())['payments']:
-            if old.get('id') and old['id'] not in ids and old['day'] < cutoff:
+            if old.get('id') and old['id'] not in ids and old['day'] < window_start:
                 payments.append(old)
                 ids.add(old['id'])
     with tempfile.NamedTemporaryFile('w', dir=target.parent, delete=False) as f:
-        json.dump(dict(as_of=latest, payments=payments, balances=balances), f)
+        json.dump(dict(as_of=latest, window_start=window_start, payments=payments, balances=balances), f)
         os.fchmod(f.fileno(), 0o640)
     os.replace(f.name, target)
 
 
 def fetch(bank):
     session = json.loads((STORE / (bank + '.session')).read_text())
+    today = datetime.now(timezone.utc).date()
+    start = (today - timedelta(days=89)).isoformat()
     for account in session['accounts']:
         uid = account['uid']
         prefix = f'accounts/{uid}/'
         balances = api(prefix + 'balances')
-        today = datetime.now(timezone.utc).date()
-        params = dict(date_from=(today-timedelta(days=89)).isoformat(), date_to=today.isoformat())
+        params = dict(date_from=start, date_to=today.isoformat())
         rows = []
         while True:
             page = api(prefix + 'transactions?' + urlencode(params))
@@ -426,7 +426,7 @@ def fetch(bank):
              transactions=rows, fetched_at=datetime.now(timezone.utc).isoformat()))
         print(bank, len(rows), 'transactions')
     if bank == 'PayPal':
-        paypal_window()
+        paypal_window(start)
 
 
 def main():
