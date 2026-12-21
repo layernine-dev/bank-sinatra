@@ -1,6 +1,6 @@
 # Import saved MoneyMoney history
 
-Use Python 3.9 or later with the standard library. Run from the assembled release directory
+Use Python 3.11 or later with the standard library. Run from the assembled release directory
 with two trusted MoneyMoney exports from the same database and refresh. Keep
 both inputs and the new output directory outside the checkout.
 
@@ -15,15 +15,18 @@ does not open MoneyMoney, access the network or read its database.
 
 Supply all accounts and the full booking range. Empty inputs, duplicate account
 UUIDs and unmatched transactions fail before writing. A partial date range
-cannot be detected. The destination must be new and its private parent must
-exist. The importer creates the directory with mode 0700 and each file with
-mode 0600. Wait for successful completion before reading the output.
+cannot be detected. Repeated transaction IDs are kept and reported as a
+warning. The destination must be new and its private parent must
+exist. The importer writes into a hidden directory beside the destination
+(mode 0700, files 0600) and renames it once every file is complete. After an
+interrupted run, remove a leftover `.NAME-*` directory. It contains bank data.
 
 - `Konten.jsonl` contains accounts in source order with group paths, balances,
   portfolio status, refresh time and UUID. Groups have no separate rows.
 - `YYYY.jsonl` contains booked and pending rows by booking year, ordered by
   booking date, account name, account number and numeric transaction ID.
-  Amounts are JSON numbers. Use decimal parsing for financial calculations.
+  Amounts are JSON numbers with two decimals, or with all digits when finer.
+  Use decimal parsing for financial calculations.
 - `category` is an outermost-first array. Backslashes separate levels.
   Forward slashes inside names survive. Missing categories become `[]`.
   The booking files contain only assigned paths. Rules, unused categories,
