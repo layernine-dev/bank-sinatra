@@ -670,9 +670,15 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             if ((not pending_key and funding_key in choices) or effective_rule(funding, choices, previous_names(accounts)) in choices
                     or (transfer and identity(transfer) in choices)):
                 status = 'review'
-        if identity(purchase) in choices and purchases:
-            # Do not replace an earlier explicit MoneyMoney decision with a provider alias.
-            continue
+        if purchases:
+            unlinked = identity(purchase)
+            if aliases.get(unlinked) == identity(dict(purchase, paypal_payment=p['id'])):
+                # An import returned the purchase without its link. The decision already belongs to this payment.
+                choices.pop(unlinked)
+                aliases.pop(unlinked)
+            elif unlinked in choices:
+                # Do not replace an earlier explicit MoneyMoney decision with a provider alias.
+                continue
         for row in (purchase, transfer, funding if status == 'matched' else None):
             if row:
                 source_category(row)
