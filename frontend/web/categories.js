@@ -562,6 +562,7 @@ window.bankCategories=(()=>{
   const conflictCache=new WeakMap()
   function manageRules(tab=data?.ownerRules?.length?'owner':'filters'){
     if(!data)return
+    if(tab==='owner'&&!data.ownerRules?.length)tab='filters'
     const box=view('Automatische Regeln')
     const snapshot=data
     if(!conflictCache.has(data.rows))conflictCache.set(data.rows,data.rows.filter(r=>r.filter_conflict&&!informational(r)))
