@@ -220,9 +220,10 @@ def apply(row, choices, key=None, renamed=None):
 
 
 def read(path):
-    with path.open() as stream:
+    with path.open(encoding='utf-8') as stream:
         for line in stream:
-            yield json.loads(line, parse_float=Decimal)
+            if line.strip():
+                yield json.loads(line, parse_float=Decimal)
 
 
 def provenance(row):
@@ -388,7 +389,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     snapshot_path = os.environ.get('PAYPAL_WINDOW')
     snapshot = None
     if snapshot_path and Path(snapshot_path).is_file():
-        snapshot = json.loads(Path(snapshot_path).read_text())
+        snapshot = json.loads(Path(snapshot_path).read_bytes())
         project_paypal(snapshot, accounts, rows, choices, preview=True, aliases=aliases)
         years = sorted(set(years) | {date.fromisoformat(p['day']).year for p in snapshot['payments']}, reverse=True)
     if year_range is not None:

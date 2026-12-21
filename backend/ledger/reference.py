@@ -38,7 +38,7 @@ def portfolios(data, accounts):
         groups[key].append(dict(name=row['name'], isin=row.get('isin'),
             quantity=str(row['quantity']), price=str(row['price']), currency=row['currencyOfPrice'],
             value=str(row['amount']), value_currency=row['currencyOfAmount'],
-            quote_date=row['tradeTimestamp'][:10]))
+            quote_date=(row.get('tradeTimestamp') or '')[:10] or None))
     return [dict(account=by_id[key]['name'], account_key=account_key(by_id[key]), as_of=by_id[key]['refreshed_at'],
                  source='MoneyMoney', positions=rows) for key, rows in groups.items()]
 
@@ -47,5 +47,6 @@ def portfolios(data, accounts):
 def supplemental(path: Path, stamp):
     data = json.loads(path.read_bytes(), parse_float=str)
     categories, rules = catalog(data.get('categories', []))
-    accounts = map(json.loads, data['files']['Konten.jsonl'].splitlines())
+    # Names may hold Unicode line separators that splitlines would also split on.
+    accounts = (json.loads(line) for line in data['files']['Konten.jsonl'].split('\n') if line.strip())
     return categories, rules, portfolios(data.get('portfolio', {}), accounts)
