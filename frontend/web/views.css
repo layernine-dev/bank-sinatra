@@ -83,4 +83,8 @@
  #portfolio h2{padding-inline:.6rem}
 }
 /* Touch scrollbars overlay the plot. Keep them below the dates. */
-@media(pointer:coarse){.graph-scroll{padding-bottom:6px}}
+@media(pointer:coarse){
+ .graph-scroll{padding-bottom:6px}
+ .view-setting{min-height:48px}
+ .view-setting select{min-height:40px}
+}

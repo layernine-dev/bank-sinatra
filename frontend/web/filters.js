@@ -60,7 +60,7 @@ window.createBankFilters = function(root, onChange){
           <label>Zuordnung<select name="assignment"><option value="">Alle</option><option value="none">Ohne Kategorie</option><option value="assigned">Mit Kategorie</option><option value="manual">Manuell</option><option value="rule">Per Regel</option><option value="proposal">Mit Vorschlag</option></select></label>
           <label>Empfänger / Auftraggeber<input name="party" placeholder="Enthält …"></label>
           <label>Verwendungszweck<input name="purpose" placeholder="Enthält …"></label>
-          <label>Gegenkonto<input name="iban" placeholder="IBAN oder Teil davon"></label>
+          <label>Gegenkonto<input name="iban" placeholder="IBAN oder Teil"></label>
           <label>Quelle<select name="source"></select></label>
         </div>
         <small>Gib Beträge ohne Vorzeichen ein. Unter „Umsatzart“ wählst du Einnahmen oder Ausgaben. Freie Zeiträume können mehrere Jahre umfassen. Lass „Von“ oder „Bis“ für einen offenen Zeitraum leer. Die letzten 12 Monate enden heute.</small>

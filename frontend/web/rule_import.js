@@ -120,7 +120,7 @@ window.openRuleImport = function(){
   function entry(item,review){
     const {g,category,n,reasons}=item
     const r=g.anchor
-    const block=node('div'), label=node('label')
+    const block=node('div','','catBooking'), label=node('label')
     const title=r.name+' → '+path(category)
     if(!review&&!reasons.length){
       const check=node('input')
@@ -173,7 +173,9 @@ window.openRuleImport = function(){
         if(!items.length)section.append(node('p','Keine geeigneten Buchungen mit dieser Kategorie gefunden.'))
         for(const item of items)section.append(entry(item,false))
       })
-      d.firstChild.append(node('small',available+' auswählbar · '+(items.length-available)+' nicht auswählbar'))
+      const blocked=items.length-available
+      d.firstChild.append(node('small',[available&&whole(available)+' auswählbar',blocked&&whole(blocked)+' nicht auswählbar']
+        .filter(Boolean).join(' · ')||'Keine Vorschläge'))
       list.append(d)
     }
     if(!list.childElementCount)list.append(node('p','Keine Treffer.'))
@@ -204,8 +206,8 @@ window.openRuleImport = function(){
       blocked+=t.items.length-n
     }
     box.append(node('p','Vorschläge für Empfänger und Auftraggeber, die in deinen Buchungen immer wieder vorkommen.'),
-      node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+' · '+
-        counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')))
+      node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+
+        (blocked?' · '+counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar'):'')))
     const notes=['Vorgeschlagen werden Kategorien aus importierten Regelvorlagen. Dafür braucht es mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.',
       limits,conditions]
     if(conflictRows)notes.push(counted(conflictRows,'Buchung','Buchungen')+

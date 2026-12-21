@@ -212,6 +212,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 #content{padding:1rem}
 #content form{display:grid;gap:.7rem}
 #content details{border-top:1px solid var(--line)}
+#content :is(.view-group,.catBooking) details{border:0}
 #content>.line{min-height:2.4rem;margin:0}
 [data-column]{padding-block:.12rem}
 [data-column] label{flex:1;display:flex;align-items:center}

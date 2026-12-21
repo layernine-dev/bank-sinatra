@@ -97,7 +97,7 @@ window.bankCategories=(()=>{
         if(child.target&&eligible(child.parts)){
           const n=counts.get(child.key)
           const editButton=action(n===1?'Regel · 1':n?'Regeln · '+n:'Regel','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
-          editButton.className='catEdit'
+          editButton.className=n?'catEdit used':'catEdit'
           line.append(editButton)
         }
         parent.append(line)
