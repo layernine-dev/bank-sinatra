@@ -1087,10 +1087,14 @@ def retain_payments(records, published, snapshot, bindings):
 
     Imports and direct rows do not know them. Without its funding leg an expense would count
     twice, so restore a payment only if each of its original bookings is still present.
+    An import can supply the wallet's own booking later. It then takes over the link.
     """
+    def value(row):
+        return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
     def key(row):
-        return (row['account_number'], row['account'], type(row['id']), row['id'],
-                row['booking_date'], Decimal(row['amount']), row['currency'])
+        return *value(row), type(row['id']), row['id']
+    def is_derived(row):
+        return str(row['id']).startswith(('paypal:', 'paypal-funding:'))
     archived = banking_ledger.paypal_archive(snapshot, published)
     payments, present = defaultdict(list), defaultdict(list)
     for row in published:
@@ -1098,20 +1102,35 @@ def retain_payments(records, published, snapshot, bindings):
             payments[event].append(row)
     if not payments:
         return
+    own = defaultdict(list)
     for row in records:
         present[key(row)].append(row)
+        if row['booked'] and not is_derived(row):
+            own[value(row)].append(row)
+    claims = Counter(value(row) for rows in payments.values() for row in rows)
     for rows in payments.values():
-        derived = [row for row in rows if str(row['id']).startswith(('paypal:', 'paypal-funding:'))]
+        derived = [row for row in rows if is_derived(row)]
         legs = [(row, present[key(row)]) for row in rows if row not in derived]
+        supplied = [(row, own[value(row)]) for row in derived if own[value(row)]]
         if (any(len(found) != 1 for _, found in legs)
-                or any((row['account'], row['account_number']) not in bindings for row in derived)):
+                or any((row['account'], row['account_number']) not in bindings for row in derived)
+                or any(len(found) != 1 or claims[value(row)] != 1 or found[0].get('source_conflict')
+                       or found[0].get('booking_text') not in (
+                           ('Payment', 'Purchase') if row.get('paypal_payment') else ('Transfer',))
+                       for row, found in supplied)):
             continue
-        for row, (current,) in legs:
+        replaced = {}
+        for row, (current,) in legs + supplied:
             if not current.get('paypal_status'):
                 current['paypal_original'] = current.get('original_category', current['category'])
                 current.update({k: v for k, v in row.items()
                                 if k in ('category', 'pair', 'pair_key') or k.startswith('paypal_') and k != 'paypal_original'})
-        records.extend(row for row in derived if not present[key(row)])
+            replaced[banking_ledger.identity(row)] = banking_ledger.identity(current)
+        for _, (current,) in legs + supplied:
+            if current.get('pair_key') in replaced:
+                current['pair_key'] = replaced[current['pair_key']]
+        taken = [row for row, _ in supplied]
+        records.extend(row for row in derived if row not in taken and not present[key(row)])
 
 
 def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | None = None, *,

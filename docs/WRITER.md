@@ -121,7 +121,8 @@ The purchase inherits the spending category unless explicitly categorized. The
 funding debit and an observed matching wallet transfer become Umbuchungen. The
 writer preserves their previous categories in paypal_original. It never fabricates
 a missing transfer. A payment that has left the reduced window keeps its links after an
-import as long as all of its original bookings are still present. Per-purchase choices
+import as long as all of its original bookings are still present. A wallet booking that
+an import supplies later takes over the link instead of counting twice. Per-purchase choices
 use the provider reference across later imports. A manual funding decision takes precedence and breaks the automatic match.
 
 Review credits, other currencies, balance activity, duplicate amounts and unresolved
