@@ -2,7 +2,7 @@
 import argparse
 import base64
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from html import escape
 import hashlib
 import json
@@ -11,6 +11,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
@@ -21,6 +22,7 @@ from provider_settings import AIS_CONFIG as CONFIG, STORE, BANKS, PAGES
 
 DATA_AUTH = 'Automatisch'
 DKB_DOCUMENT_AUTH = '2FA · App'
+CONSENT = threading.Lock()  # One authorization or code exchange at a time.
 
 
 def save(path, data):
@@ -122,6 +124,8 @@ def remind():
 
 
 class Callback(BaseHTTPRequestHandler):
+    timeout = 15  # A proxy may pass on requests that never finish.
+    policy = "default-src 'none'; frame-ancestors 'none'; base-uri 'none'"
     error_message_format = ('<!doctype html><html lang="de"><meta charset="utf-8">'
                             '<meta name="viewport" content="width=device-width">'
                             '<title>Bank Sinatra · Fehler %(code)s</title>'
@@ -129,6 +133,21 @@ class Callback(BaseHTTPRequestHandler):
 
     def log_message(self, *args):
         pass  # Never log authorization codes or state.
+
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Content-Security-Policy', self.policy)
+        super().end_headers()
+
+    def form(self):
+        """Read one small form. Missing, oversized or malformed input returns None."""
+        try:
+            size = int(self.headers.get('Content-Length', 0))
+            return parse_qs(self.rfile.read(size).decode()) if 0 < size <= 128 else None
+        except ValueError:
+            return None
 
     def send_error(self, code, message=None, explain=None):
         if code == 431:
@@ -141,7 +160,8 @@ class Callback(BaseHTTPRequestHandler):
                 continue
             if start:
                 try:
-                    location = authorize(bank)
+                    with CONSENT:
+                        location = authorize(bank)
                 except (OSError, ValueError, KeyError, StopIteration, SystemExit, subprocess.SubprocessError):
                     self.send_error(503, explain='Die Freigabe konnte nicht gestartet werden. '
                                                  'Bitte öffne den Link noch einmal.')
@@ -153,7 +173,8 @@ class Callback(BaseHTTPRequestHandler):
                 # A chat preview or a reload must never start or invalidate a bank login.
                 self.send_response(200)
                 self.send_header('Content-Type', 'text/html; charset=utf-8')
-                self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+                # The form redirects to the provider, so form-action cannot be limited to this site.
+                self.policy += "; style-src 'unsafe-inline'"
                 validity = 'abgelaufen am' if until <= datetime.now(timezone.utc) else 'gültig bis'
                 body = (f'<!doctype html><html lang="de"><meta name="viewport" content="width=device-width">'
                         f'<title>Bank Sinatra · {bank}</title>'
@@ -162,8 +183,6 @@ class Callback(BaseHTTPRequestHandler):
                         f'<main>Bank Sinatra<h1>{bank}</h1>'
                         f'<p>Lesefreigabe {validity} {until:%d.%m.%Y, %H:%M} Uhr (Berliner Zeit)</p>'
                         '<form method="post"><button>Lesefreigabe erneuern</button></form></main></html>').encode()
-            self.send_header('Referrer-Policy', 'no-referrer')
-            self.send_header('Cache-Control', 'no-store')
             self.end_headers()
             self.wfile.write(body)
             return
@@ -188,11 +207,10 @@ class Callback(BaseHTTPRequestHandler):
         reply = STORE / 'challenge.reply'
         if start:
             if challenge and challenge['provider'] == 'raisin':
-                size = int(self.headers.get('Content-Length', 0))
-                if not 0 < size <= 128:
+                form = self.form()
+                if form is None:
                     return self.send_error(400, explain='Die Eingabe konnte nicht gelesen werden. '
                                                         'Bitte öffne den Link zu den Kontoauszügen erneut.')
-                form = parse_qs(self.rfile.read(size).decode())
                 code = form.get('code', [''])[0]
                 if (not secrets.compare_digest(form.get('nonce', [''])[0].encode(), challenge['nonce'].encode())
                         or len(code) != 6 or not code.isascii() or not code.isdigit() or reply.exists()):
@@ -200,11 +218,11 @@ class Callback(BaseHTTPRequestHandler):
                                                         'Öffne den Link erneut und prüfe, ob noch ein Code nötig ist.')
                 save(reply, dict(nonce=challenge['nonce'], code=code))
             elif not running and state['status'] != 'done':
-                size = int(self.headers.get('Content-Length', 0))
-                if not 0 < size <= 128:
+                form = self.form()
+                if form is None:
                     return self.send_error(400, explain='Die Anfrage konnte nicht gelesen werden. '
                                                         'Bitte öffne den Link zu den Kontoauszügen erneut.')
-                nonce = parse_qs(self.rfile.read(size).decode()).get('start', [''])[0]
+                nonce = form.get('start', [''])[0]
                 if not secrets.compare_digest(nonce.encode(), state['nonce'].encode()):
                     return self.send_error(409, explain='Bitte öffne den Link zu den Kontoauszügen erneut, '
                                                         'bevor du es noch einmal versuchst.')
@@ -214,16 +232,16 @@ class Callback(BaseHTTPRequestHandler):
             self.end_headers()
             return
         self.send_response(200)
-        self.send_header('Cache-Control', 'no-store')
         self.send_header('Content-Type', 'text/html; charset=utf-8')
-        self.send_header('Referrer-Policy', 'no-referrer')
-        self.send_header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'")
+        self.policy += "; style-src 'unsafe-inline'; form-action 'self'"
         counts = state.get('counts', {})
         outcomes = state.get('outcomes', {})
         additional = state['status'] == 'ready' and counts.keys() - set(state['pending'])
         recovery = state.get('recovery', {})
         inconsistent = {bank for bank in recovery if type(counts.get(bank)) is not int or counts[bank] <= 0
                         or outcomes.get(bank, 'delivered') != 'delivered'}
+        # The collector stores a failed optional check as no_new and keeps the failure separately.
+        unchecked = {bank for bank in state.get('failures') or {} if outcomes.get(bank) == 'no_new'}
         if running and state['status'] != 'done':
             if not challenge or challenge['provider'] != 'raisin' or reply.exists():
                 self.send_header('Refresh', '2')
@@ -266,7 +284,7 @@ class Callback(BaseHTTPRequestHandler):
                 configured.add('Amex')
             month = escape(state.get('month', ''))
             body = f'Monatsabruf {month} abgeschlossen.'
-            covered = sum(counts[bank] != 'paused' for bank in (configured & counts.keys()) - inconsistent)
+            covered = sum(counts[bank] != 'paused' for bank in (configured & counts.keys()) - inconsistent - unchecked)
             if covered < len(configured) or inconsistent:
                 body = f'Monatsabruf {month} · {covered} von {len(configured)} eingerichteten Abrufen abgeschlossen.'
             unplanned = configured - counts.keys() - inconsistent
@@ -274,6 +292,8 @@ class Callback(BaseHTTPRequestHandler):
                 body += ' Für diesen Monat noch nicht eingeplant · ' + ', '.join(map(escape, sorted(unplanned))) + '.'
             if inconsistent:
                 body += ' Widersprüchliche Angaben · ' + ', '.join(map(escape, sorted(inconsistent))) + '.'
+            if unchecked - inconsistent:
+                body += ' Prüfung fehlgeschlagen · ' + ', '.join(map(escape, sorted(unchecked - inconsistent))) + '.'
             if any(counts[bank] == 'paused' for bank in counts.keys() - inconsistent):
                 body += ' Pausierte Banken wurden übersprungen.'
         else:
@@ -313,6 +333,8 @@ class Callback(BaseHTTPRequestHandler):
                 elif bank not in state['pending']:
                     if outcome == 'staged':
                         label = 'Wird gespeichert …' if delivering else 'Abgerufen · Speichern noch offen'
+                    elif bank in unchecked:
+                        label = 'Prüfung fehlgeschlagen'
                     elif outcome == 'no_new':
                         label = 'Keine neuen Auszüge'
                     elif count == 0:
@@ -325,7 +347,7 @@ class Callback(BaseHTTPRequestHandler):
                     label = 'Wartet' if running else 'Offen'
                 steps.append((escape(bank), label))
             done = state['status'] == 'done'
-            completed = len(counts.keys() - set(state['pending']) - inconsistent)
+            completed = len(counts.keys() - set(state['pending']) - inconsistent - unchecked)
             if done:
                 finish = 'Bitte prüfen' if inconsistent else 'Fertig'
             else:
@@ -359,15 +381,14 @@ class Callback(BaseHTTPRequestHandler):
             status, text = 200, PAGES[url.path]
         elif url.path == '/callback':
             try:
-                bank = exchange(parse_qs(url.query))
+                with CONSENT:
+                    bank = exchange(parse_qs(url.query))
                 status, text = 200, f'{bank} verbunden. Du kannst dieses Fenster schließen.'
             except (ValueError, KeyError, OSError, subprocess.SubprocessError):
                 status, text = 400, 'Freigabe fehlgeschlagen oder abgelaufen.'
         else:
             status, text = 404, 'Seite nicht gefunden.'
         self.send_response(status)
-        self.send_header('Cache-Control', 'no-store')
-        self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('Content-Type', 'text/plain; charset=utf-8')
         self.end_headers()
         self.wfile.write(text.encode())
@@ -436,7 +457,7 @@ def main():
     parser.add_argument('bank', nargs='?', choices=BANKS)
     args = parser.parse_args()
     if args.action == 'serve':
-        HTTPServer(('127.0.0.1', 18444), Callback).serve_forever()
+        ThreadingHTTPServer(('127.0.0.1', 18444), Callback).serve_forever()
     elif args.action == 'remind':
         remind()
     elif args.action == 'status':
