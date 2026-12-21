@@ -510,16 +510,18 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
         check('holdings_age', status, 'Depotbestand · ' + age_detail(status, snapshot['as_of'], maximum, now))
         lots = snapshot['positions']
         dates = [date.fromisoformat(r['quote_date']) for r in lots]
-        if any(not 0 <= (now.date() - day).days <= monthly for day in dates):
+        # Portals record local calendar days. Shortly after midnight they are ahead of UTC.
+        today = now.astimezone().date()
+        if any(not 0 <= (today - day).days <= monthly for day in dates):
             details = []
-            if max(dates) > now.date():
+            if max(dates) > today:
                 details.append('Mindestens ein Kursdatum liegt in der Zukunft.')
-            if (now.date() - min(dates)).days > monthly:
+            if (today - min(dates)).days > monthly:
                 details.append(f"Mindestens ein Kurs ist älter als {quantity(monthly, 'Tag', 'Tage')}.")
             check('quote_age', 'warning', ' '.join(details))
         total = sum(Decimal(str(r['value'])) for r in lots).quantize(Decimal('.01'), ROUND_HALF_UP)
         priced = all(r['currency'] == r['value_currency'] == 'EUR' and
-            date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).date() and
+            date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).astimezone().date() and
             (Decimal(str(r['price'])) * Decimal(str(r['quantity']))).quantize(Decimal('.01'), ROUND_HALF_UP)
             == Decimal(str(r['value'])).quantize(Decimal('.01'), ROUND_HALF_UP) for r in lots)
         comparable = datetime.fromisoformat(a['refreshed_at']) == datetime.fromisoformat(snapshot['as_of'])
