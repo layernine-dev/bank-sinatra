@@ -127,7 +127,19 @@ writer preserves their previous categories in paypal_original. It never fabricat
 a missing transfer. A payment that has left the reduced window keeps its links after an
 import as long as all of its original bookings are still present. A wallet booking that
 an import supplies later takes over the link instead of counting twice. Per-purchase choices
-use the provider reference across later imports. A manual funding decision takes precedence and breaks the automatic match.
+use the provider reference across later imports.
+
+A published match stays when another equal payment, debit or refund appears, and also when
+sources disagree about the number of equal debits. The purchase keeps its debit, its transfer
+and the owner's category. A new purchase is matched only if exactly one free debit remains for
+it. It never takes over or shares a debit. It stays under review while a different assignment
+of the matched debits would leave one for it. Purchases that become known together before the
+first match also stay under review. A match ends when
+
+- its debit disappears, changes its amount or no longer falls within the seven days
+- the owner decides on the funding debit or its imported transfer, or sets a rule for that
+  merchant. Use this to separate a match that was wrong from the start
+- an import supplies equal wallet bookings that cannot be assigned to one merchant
 
 Review credits, other currencies, balance activity, duplicate amounts and unresolved
 funding separately. A provider observation without verified funding is available

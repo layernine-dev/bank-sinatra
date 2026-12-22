@@ -185,6 +185,9 @@ def booking_links(before, after):
             return 0
         if a['id'] == b['id'] and usable(a['id']):
             return 3
+        payments = [row.get('paypal_payment') or row.get('paypal_event') for row in (a, b)]
+        if payments[0] and payments[0] == payments[1]:
+            return 3
         if all(map(usable, refs)):
             return 2 if refs[0] == refs[1] else 0
         names = [normalized(row, 'name') for row in (a, b)]
@@ -1086,7 +1089,8 @@ def retain_payments(records, published, snapshot, bindings):
 
     Imports and direct rows do not know them. Without its funding leg an expense would count
     twice, so restore a payment only if each of its original bookings is still present.
-    An import can supply the wallet's own booking later. It then takes over the link.
+    An import can supply the wallet's own booking later. It then takes over the link, for a match
+    by the same rule as inside the window, otherwise only if there is a single counterpart.
     """
     def value(row):
         return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
@@ -1107,17 +1111,29 @@ def retain_payments(records, published, snapshot, bindings):
         if row['booked'] and not is_derived(row):
             own[value(row)].append(row)
     claims = Counter(value(row) for rows in payments.values() for row in rows)
+    linked, merchants = set(), defaultdict(set)
     for rows in payments.values():
+        for row in rows:
+            linked.update(id(current) for current in present[key(row)])
+            if row.get('paypal_payment'):
+                merchants[value(row)].add(banking_ledger.merchant(row['name']))
+    for _, rows in sorted(payments.items()):
         derived = [row for row in rows if is_derived(row)]
         legs = [(row, present[key(row)]) for row in rows if row not in derived]
-        supplied = [(row, own[value(row)]) for row in derived if own[value(row)]]
+        matched = any(row.get('paypal_status') == 'matched' for row in rows)
+        if not matched and any(len(own[value(row)]) * claims[value(row)] > 1 for row in derived):
+            continue
+        supplied = []
+        for row in derived:
+            free = [r for r in own[value(row)] if id(r) not in linked]
+            supplied.append((row, banking_ledger.wallet_purchase(free, row['name'], merchants[value(row)])
+                             if row.get('paypal_payment') else banking_ledger.wallet_transfer(free)))
         if (any(len(found) != 1 for _, found in legs)
                 or any((row['account'], row['account_number']) not in bindings for row in derived)
-                or any(len(found) != 1 or claims[value(row)] != 1 or found[0].get('source_conflict')
-                       or found[0].get('booking_text') not in (
-                           ('Payment', 'Purchase') if row.get('paypal_payment') else ('Transfer',))
-                       for row, found in supplied)):
+                or any(found is None or any(r.get('source_conflict') for r in found) for _, found in supplied)):
             continue
+        supplied = [(row, found) for row, found in supplied if found]
+        linked.update(id(current) for _, (current,) in supplied)
         replaced = {}
         for row, (current,) in legs + supplied:
             if not current.get('paypal_status'):
@@ -1130,6 +1146,72 @@ def retain_payments(records, published, snapshot, bindings):
                 current['pair_key'] = replaced[current['pair_key']]
         taken = [row for row, _ in supplied]
         records.extend(row for row in derived if row not in taken and not present[key(row)])
+
+
+def retain_matches(records, published, snapshot, wallet, choices):
+    """Mark the bookings of published PayPal matches inside the payment window.
+
+    Imports and direct reads do not know them. project_paypal then keeps a match although
+    another equal payment or debit has appeared.
+    """
+    def bucket(row):
+        return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
+    def scheme(row):
+        return str(row['id']).partition(':')[0] if ':' in str(row['id']) else type(row['id'])
+    active = {payment['id'] for payment in snapshot['payments'] if payment.get('id')}
+    before, after, by_id = defaultdict(list), defaultdict(list), defaultdict(list)
+    for row in published:
+        if row['booked']:
+            before[bucket(row)].append(row)
+    for row in records:
+        if row['booked']:
+            after[bucket(row)].append(row)
+            by_id[row['account_number'], row['account'], type(row['id']), row['id']].append(row)
+    known = {(type(row['id']), row['id']) for row in published}
+    taken = set()
+
+    def successor(row):
+        same = by_id[row['account_number'], row['account'], type(row['id']), row['id']]
+        exact = [new for new in same if bucket(new) == bucket(row)]
+        if len(exact) == 1:
+            return exact[0]
+        if (row['account'], row['account_number']) == wallet:
+            return None
+        if len(same) == 1 and corrected(row, same[0]):
+            return same[0]
+        old, new = before[bucket(row)], after[bucket(row)]
+        links = booking_links(old, new)
+        i = next(i for i, other in enumerate(old) if other is row)
+        if i in links:
+            return new[links[i]]
+        # Another source names the same bookings by other ids. Equal PayPal debits
+        # of one day are interchangeable, but a new id of the same source is a new booking.
+        free = [r for j, r in enumerate(new) if j not in links.values() and id(r) not in taken
+                and (type(r['id']), r['id']) not in known and scheme(r) != scheme(row)
+                and 'paypal' in f"{r['name']} {r['purpose']}".casefold()]
+        return min(free, key=lambda r: str(r['id']), default=None)
+
+    for row in published:
+        event = row.get('paypal_payment') or row.get('paypal_event')
+        if (row.get('paypal_status') != 'matched' or event not in active
+                or str(row['id']).startswith(('paypal:', 'paypal-funding:'))):
+            continue
+        uid = banking_ledger.identity(row)
+        if not row.get('paypal_payment') and uid in choices and 'pending:' + uid not in choices:
+            continue
+        current = successor(row)
+        if current is None or id(current) in taken:
+            continue
+        taken.add(id(current))
+        if not current.get('paypal_status'):
+            field = 'paypal_payment' if row.get('paypal_payment') else 'paypal_event'
+            current.update({field: event, 'paypal_status': 'matched',
+                            'paypal_original': current.get('original_category', current['category'])})
+    for event, bookings in banking_ledger.published_matches(snapshot, records, wallet, choices, {}, {}).items():
+        for field, row in zip(('paypal_payment', 'paypal_event'), bookings):
+            if row and not row.get('paypal_status'):
+                row.update({field: event, 'paypal_status': 'matched',
+                            'paypal_original': row.get('original_category', row['category'])})
 
 
 def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | None = None, *,
@@ -1313,8 +1395,13 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
         with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
             snapshot = json.load(stream)
-        retain_payments(records, [json.loads(line, parse_float=Number) for line in last_publication], snapshot,
-                        {(account['name'], account['number']) for account in map(json.loads, accounts)})
+        previous_rows = [json.loads(line, parse_float=Number) for line in last_publication]
+        listed = {(account['name'], account['number']): account for account in map(json.loads, accounts)}
+        retain_payments(records, previous_rows, snapshot, listed.keys())
+        wallets = [key for key, account in listed.items()
+                   if account.get('type') == 'PayPal' and 'Gelöscht' not in account['group']]
+        if len(wallets) == 1:
+            retain_matches(records, previous_rows, snapshot, wallets[0], choices)
     carried = link_decisions(records, last_publication, choices)
     historical_evidence.annotate(records, evidence, booking_links)
     cf.reset(records)

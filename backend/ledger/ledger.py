@@ -1,6 +1,6 @@
 """Read the shared transaction export and produce explainable category suggestions."""
 from collections import Counter, defaultdict
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 import hashlib
 import json
@@ -554,26 +554,59 @@ def paypal_archive(snapshot, rows):
     return archived
 
 
-def paypal_candidates(snapshot, rows, wallet):
-    """Only booked, mutually unique, same-currency funding is eligible."""
+def payment_value(payment):
+    return abs(Decimal(payment['amount'])) * (1 if payment.get('credit') else -1)
+
+
+def funds(payment, row):
+    """A booked PayPal debit of the same amount within seven days, including the day of the purchase."""
+    return (row['booked'] and row['currency'] == payment['currency'] and Decimal(row['amount']) == payment_value(payment)
+            and 0 <= (date.fromisoformat(row['booking_date']) - date.fromisoformat(payment['day'])).days <= 7
+            and 'paypal' in ((row['name'] or '') + ' ' + (row['purpose'] or '')).casefold())
+
+
+def paypal_candidates(snapshot, rows, wallet, archived=()):
+    """Only booked, mutually unique, same-currency funding is eligible. A published match keeps its debit.
+
+    `archived` are the rows of payments outside the window. They still hold their debits.
+    """
+    retired = {r['paypal_payment']: dict(id=r['paypal_payment'], day=r['booking_date'], currency=r['currency'], amount=r['amount'])
+               for r in archived if r.get('paypal_payment') and r.get('paypal_status') == 'matched'}
     funding = defaultdict(list)
-    for r in rows:
-        if (r['booked'] and (r['account'], r['account_number']) != wallet
-                and 'paypal' in ((r['name'] or '') + ' ' + (r['purpose'] or '')).casefold()):
-            funding[r['currency'], Decimal(r['amount'])].append(r)
-    uses = Counter()
-    payments = []
-    for payment in snapshot['payments']:
-        day = date.fromisoformat(payment['day'])
-        value = abs(Decimal(payment['amount'])) * (1 if payment.get('credit') else -1)
-        candidates = [r for r in funding.get((payment['currency'], value), ())
-                      if 0 <= (date.fromisoformat(r['booking_date']) - day).days <= 7]
-        uses.update(id(r) for r in candidates)
-        payments.append((payment, value, candidates))
-    for payment, value, candidates in payments:
-        match = candidates[0] if len(candidates) == 1 and uses[id(candidates[0])] == 1 else None
-        status = 'matched' if match else 'ambiguous' if candidates else 'unmatched'
-        if match and match.get('source_conflict'):
+    for r in [*rows, *(r for r in archived if r.get('paypal_event') in retired)]:
+        if r['booked'] and (r['account'], r['account_number']) != wallet:
+            funding[r['currency'], Decimal(r['amount']), r['booking_date']].append(r)
+    payments, taken = [], set()
+    for payment in [*snapshot['payments'], *retired.values()]:
+        value, day = payment_value(payment), date.fromisoformat(payment['day'])
+        candidates = [r for n in range(8) for r in funding.get((payment['currency'], value, str(day + timedelta(n))), ())
+                      if funds(payment, r)]
+        published = [r for r in candidates if payment.get('id') and r.get('paypal_status') == 'matched'
+                     and r.get('paypal_event') == payment['id']]
+        taken.update(id(r) for r in published)
+        payments.append((payment, value, candidates, published))
+    uses = Counter(id(r) for _, _, candidates, published in payments if not published for r in candidates)
+    matches, holders = [], {}
+    for _, _, candidates, published in payments:
+        free = published or [r for r in candidates if id(r) not in taken]
+        matches.append(free[0] if len(free) == 1 and (published or uses[id(free[0])] == 1) else None)
+        if matches[-1]:
+            holders[id(matches[-1])] = candidates
+
+    def competing(candidates):
+        """Whether another assignment of the matched debits would leave one for this payment."""
+        seen, queue = set(), list(candidates)
+        for r in queue:
+            if id(r) not in holders:
+                return True
+            if id(r) not in seen:
+                seen.add(id(r))
+                queue.extend(holders[id(r)])
+        return False
+
+    for (payment, value, candidates, published), match in zip(payments[:len(snapshot['payments'])], matches):
+        status = 'matched' if match else 'ambiguous' if competing(candidates) else 'unmatched'
+        if match and match.get('source_conflict') and not published:
             status = 'review'
         elif payment.get('credit'):
             status = 'refund'
@@ -585,6 +618,87 @@ def paypal_candidates(snapshot, rows, wallet):
                                            if b['currency'] == payment['currency']):
             status = 'balance'
         yield payment, value, match, status
+
+
+def separated(funding, transfer, choices, aliases, renamed):
+    """An explicit decision or a merchant rule for a funding leg breaks the match."""
+    key = identity(funding)
+    return bool(key in choices and 'pending:' + aliases.get(key, key) not in choices
+                or effective_rule(dict(funding, paypal_status=None), choices, renamed) in choices
+                or transfer and identity(transfer) in choices)
+
+
+def merchant(name):
+    return ' '.join((name or '').casefold().split())
+
+
+def wallet_purchase(bookings, name, others):
+    """The wallet's own booking of a purchase: [booking], [] if it has none yet, None if unclear.
+
+    `others` are the merchants of all equal payments of that day. Equal bookings of one
+    merchant are interchangeable. Different ones are not.
+    """
+    found = ([r for r in bookings if merchant(r['name']) == merchant(name)]
+             or [r for r in bookings if merchant(r['name']) not in others])
+    if (any(r.get('booking_text') not in ('Payment', 'Purchase') for r in found)
+            or len({merchant(r['name']) for r in found}) > 1):
+        return None
+    return sorted(found, key=lambda r: str(r['id']))[:1]
+
+
+def wallet_transfer(bookings):
+    """The wallet's own booking of the funding, with the same results as wallet_purchase."""
+    found = [r for r in bookings if r.get('booking_text') == 'Transfer']
+    if not found and any(not r.get('booking_text') for r in bookings):
+        return None
+    return sorted(found, key=lambda r: str(r['id']))[:1]
+
+
+def published_matches(snapshot, rows, wallet, choices, aliases, renamed):
+    """Published matches that still hold, with their wallet bookings: {payment id: (purchase, transfer)}.
+
+    Another equal payment, debit or refund does not undo a match while the payment and its debit
+    exist, not even if sources disagree about the number of equal debits. The wallet's own bookings
+    can arrive later. Without a clear counterpart there, the match ends rather than count twice.
+    """
+    def link(row):
+        return row.get('paypal_payment') or row.get('paypal_event')
+    ids = Counter(p.get('id') for p in snapshot['payments'])
+    payments = {p['id']: p for p in snapshot['payments'] if p.get('id') and ids[p['id']] == 1}
+    debits, bookings, merchants = defaultdict(list), defaultdict(list), defaultdict(set)
+    for payment in payments.values():
+        merchants[payment['day'], payment['currency'], payment_value(payment)].add(merchant(payment.get('merchant')))
+    for row in rows:
+        if (row['account'], row['account_number']) == wallet:
+            if row['booked'] and not str(row['id']).startswith(('paypal:', 'paypal-funding:')):
+                bookings[row['booking_date'], row['currency'], Decimal(row['amount'])].append(row)
+        elif row.get('paypal_status') == 'matched' and row.get('paypal_event') in payments:
+            debits[row['paypal_event']].append(row)
+    claimed = {id(row) for group in bookings.values() for row in group if link(row) in payments}
+    result = {}
+    for key in sorted(debits, key=lambda k: (payments[k]['day'], k)):
+        payment, value = payments[key], payment_value(payments[key])
+        if len(debits[key]) != 1 or not funds(payment, debits[key][0]) or payment.get('code') != 'PAYMENT':
+            continue
+        slot = payment['day'], payment['currency'], value
+        opposite = bookings[payment['day'], payment['currency'], -value]
+        purchases = ([r for r in bookings[slot] if r.get('paypal_payment') == key]
+                     or wallet_purchase([r for r in bookings[slot] if id(r) not in claimed],
+                                        payment.get('merchant'), merchants[slot]))
+        transfers = ([r for r in opposite if r.get('paypal_event') == key and not r.get('paypal_payment')]
+                     or wallet_transfer([r for r in opposite if id(r) not in claimed]))
+        if purchases is None or transfers is None:
+            continue
+        purchase, transfer = (next(iter(found), None) for found in (purchases, transfers))
+        if separated(debits[key][0], transfer, choices, aliases, renamed):
+            continue
+        if purchase:
+            imported = identity(dict(purchase, paypal_payment=None))
+            if imported in choices and aliases.get(imported) != identity(dict(purchase, paypal_payment=key)):
+                continue
+        claimed.update(id(r) for r in (purchase, transfer) if r)
+        result[key] = purchase, transfer
+    return result
 
 
 def paypal_matches(snapshot, selected, rows):
@@ -674,26 +788,38 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         return
     rows[:] = [r for r in rows if id(r) in archived or (r['account'], r['account_number']) != binding
                or not str(r['id']).startswith(('paypal:', 'paypal-funding:'))]
-    by_value = defaultdict(list)
-    for row in rows:
-        if id(row) in archived:
-            continue
+    def unlink(row):
         if row.pop('paypal_status', None):
             for field in ('pair', 'pair_key', 'paypal_payment', 'paypal_verified', 'paypal_event'):
                 row.pop(field, None)
             row['category'] = row.pop('paypal_original')
-        if (row['account'], row['account_number']) == binding and row['booked']:
+
+    current = [r for r in rows if id(r) not in archived]
+    renamed = previous_names(accounts)
+    kept = published_matches(snapshot, current, binding, choices, aliases, renamed)
+    decided = [(row, identity(row)) for row in current if row.get('paypal_payment') and identity(row) in choices]
+    for row in current:
+        if row.get('paypal_event') not in kept:
+            unlink(row)
+    events = list(paypal_candidates(snapshot, current, binding, [r for r in rows if id(r) in archived]))
+    claimed = {id(row) for pair in kept.values() for row in pair if row}
+    by_value = defaultdict(list)
+    for row in current:
+        unlink(row)
+        if (row['account'], row['account_number']) == binding and row['booked'] and id(row) not in claimed:
             by_value[row['booking_date'], row['currency'], Decimal(row['amount'])].append(row)
-    events = list(paypal_candidates(snapshot, (r for r in rows if id(r) not in archived), binding))
-    counts = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events)
+    counts = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events if p.get('id') not in kept)
     ids = Counter(p.get('id') for p, *_ in events)
     for p, amount, funding, status in events:
         if not p.get('id') or ids[p['id']] != 1:
             continue
         key = p['day'], p['currency'], amount
-        purchases = by_value[key]
-        transfers = by_value[p['day'], p['currency'], -amount]
-        if ((counts[key] > 1 and (purchases or transfers))
+        if p['id'] in kept:
+            purchases, transfers = ([row] if row else [] for row in kept[p['id']])
+        else:
+            purchases = by_value[key]
+            transfers = by_value[p['day'], p['currency'], -amount]
+        if p['id'] not in kept and ((counts[key] > 1 and (purchases or transfers))
                 or len(purchases) > 1 or len(transfers) > 1):
             continue
         purchase = purchases[0] if purchases else dict(
@@ -703,7 +829,7 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         if purchases and purchase.get('booking_text') not in ('Payment', 'Purchase'):
             continue
         transfer = transfers[0] if transfers else None
-        if any(r and r.get('source_conflict') for r in (purchase, transfer, funding)):
+        if p['id'] not in kept and any(r and r.get('source_conflict') for r in (purchase, transfer, funding)):
             if purchases:
                 # Leave the imported identity and decisions intact. The
                 # unmatched provider notice stays in the PayPal window.
@@ -711,15 +837,8 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             status = 'review'
         if transfer and transfer.get('booking_text') != 'Transfer':
             status = 'review'
-        pending_key = None
-        if status == 'matched':
-            funding_key = identity(funding)
-            origin = aliases.get(funding_key, funding_key)
-            if 'pending:' + origin in choices:
-                pending_key = origin
-            if ((not pending_key and funding_key in choices) or effective_rule(funding, choices, previous_names(accounts)) in choices
-                    or (transfer and identity(transfer) in choices)):
-                status = 'review'
+        if status == 'matched' and separated(funding, transfer, choices, aliases, renamed):
+            status = 'review'
         if purchases:
             unlinked = identity(purchase)
             if aliases.get(unlinked) == identity(dict(purchase, paypal_payment=p['id'])):
@@ -756,8 +875,7 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             transfer.update(paypal_original=transfer['category'], category=['Umbuchungen'],
                             paypal_status=status, paypal_event=p['id'])
         purchase.update(paypal_original=purchase['category'], paypal_payment=p['id'], paypal_status=status)
-        merchant = ' '.join((p.get('merchant') or '').casefold().split())
-        if purchases and merchant and merchant == ' '.join((purchase['name'] or '').casefold().split()):
+        if purchases and merchant(p.get('merchant')) and merchant(p['merchant']) == merchant(purchase['name']):
             purchase['paypal_verified'] = True
         matched = funding if status == 'matched' else None
         purchase['category'] = purchase_category(purchase, matched, purchase['category'],
@@ -769,3 +887,9 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
                                paypal_status='matched', paypal_event=p['id'],
                                pair=opposite['account'], pair_key=identity(opposite))
             purchase.update(pair=funding['account'], pair_key=identity(funding))
+    linked = {identity(row) for row in current if row.get('paypal_payment')}
+    for row, key in decided:
+        # The owner's decision stays on an imported booking that lost its payment.
+        if not row.get('paypal_payment') and key not in linked and identity(row) not in choices:
+            choices[identity(row)] = choices[key]
+            aliases[identity(row)] = row['decision_origin'] = key
