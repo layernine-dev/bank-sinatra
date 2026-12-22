@@ -155,8 +155,10 @@ window.createBankFilters = function(root, onChange){
     for(const field of [preset,selectPreset])options(field,choices)
     preset.hidden=choices.length===1
   }
+  const categoryFields=['category','assignment','transfer']
   function apply(c,notify=true,name=''){
     active=Object.fromEntries(Object.entries(c).filter(([,v])=>v))
+    if(!categoriesEnabled())for(const key of categoryFields)delete active[key]
     appliedBounds=bounds(active)
     predicate=compile(active,appliedBounds)
     period.value=c.period||''
@@ -353,6 +355,7 @@ window.createBankFilters = function(root, onChange){
     },
     update(data,nextYear){
       year=nextYear
+      for(const key of categoryFields)fields[key].closest('label').hidden=!categoriesEnabled()
       const rows=data.rows
       for(const key of ['currency','source']){
         const values=[...new Set(rows.map(r=>r[key]).filter(Boolean))].sort()

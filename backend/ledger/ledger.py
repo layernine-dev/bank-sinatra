@@ -370,8 +370,62 @@ class CategoryIndex:
         return updates
 
 
+class ProfileScope:
+    """Resolve account bindings once for both publication and display."""
+    def __init__(self, accounts, profiles):
+        membership = {}
+        disabled = set()
+        for i, profile in enumerate(profiles):
+            enabled = profile.get('categorization', True)
+            if not isinstance(enabled, bool):
+                raise ValueError('Invalid categorization setting')
+            if not enabled:
+                disabled.add(i)
+            for entry in profile['accounts']:
+                key = entry if isinstance(entry, str) else entry['key']
+                if key in membership:
+                    raise ValueError('Duplicate profile binding')
+                membership[key] = i
+        self.groups = {(a['name'], a['number']): membership.get(account_key(a), 0) for a in accounts}
+        self.disabled = disabled
+        self.wallets = {(a['name'], a['number']) for a in accounts
+                        if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']}
+
+    def group(self, row):
+        return self.groups.get((row['account'], row['account_number']), 0)
+
+    def enabled(self, row):
+        return self.group(row) not in self.disabled
+
+    def paypal_rows(self, rows):
+        if len(self.wallets) != 1:
+            return rows
+        wallet, = self.wallets
+        group = self.groups[wallet]
+        eligible = [r for r in rows if self.group(r) == group]
+        # Detach earlier publications too, including payments outside the current window.
+        excluded = {identity(r) for r in rows if self.group(r) != group and r.get('paypal_status')}
+        for r in rows:
+            if not r.get('paypal_status'):
+                continue
+            if self.group(r) != group:
+                r['category'] = r.pop('paypal_original', r['category'])
+                for field in ('paypal_event', 'paypal_status', 'pair', 'pair_key'):
+                    r.pop(field, None)
+            elif r.get('pair_key') in excluded:
+                r.pop('pair', None)
+                r.pop('pair_key')
+                r['paypal_status'] = 'unmatched'
+                if r.get('paypal_payment'):
+                    r['category'] = r.get('paypal_original', [])
+                elif str(r['id']).startswith('paypal-funding:'):
+                    r['booked'] = False
+        return eligible
+
+
 def load(folder: Path, year, choices, extra_categories=(), reader=read,
-         selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=()):
+         selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=(),
+         profiles=(), retired_categories=()):
     all_accounts = list(reader(folder / 'Konten.jsonl'))
     if cards:
         all_accounts.extend(cards['accounts'])
@@ -398,11 +452,13 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         years = sorted(set(years) | {int(r['booking_date'][:4]) for r in cards['rows']}, reverse=True)
     cf.reset(rows)
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
+    scope = ProfileScope(accounts, profiles)
+    funding_rows = scope.paypal_rows(rows)
     snapshot_path = os.environ.get('PAYPAL_WINDOW')
     snapshot = None
     if snapshot_path and Path(snapshot_path).is_file():
         snapshot = json.loads(Path(snapshot_path).read_bytes())
-        project_paypal(snapshot, accounts, rows, choices, preview=True, aliases=aliases)
+        project_paypal(snapshot, accounts, rows, choices, preview=True, aliases=aliases, funding_rows=funding_rows)
         years = sorted(set(years) | {date.fromisoformat(p['day']).year for p in snapshot['payments']}, reverse=True)
     else:
         retired_purchases(rows, choices, aliases)
@@ -411,23 +467,31 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     selected = {f'{int(y):04d}' for y in selected_years} if selected_years is not None else {f'{int(year):04d}'}
     summaries = {id(r) for r in rows if cf.closing_summary(r)}
     keys = {id(r): identity(r) for r in rows}
+    managed = [r for r in rows if scope.enabled(r)]
+    for row in rows:
+        if not scope.enabled(row):
+            row['category'] = []
+        elif tuple(row['category']) in retired_categories and keys[id(row)] not in choices:
+            row['category'] = []
+        if tuple(row.get('original_category') or ()) in retired_categories:
+            row['original_category'] = []
     if category_index is not None:
-        category_index.prepare(rows, accounts, keys, summaries, extra_categories, owner_rules)
+        category_index.prepare(managed, accounts, keys, summaries, extra_categories, owner_rules)
         category_index.sensitive.update(aliases.values())
     renamed = previous_names(accounts)
-    for row in rows:
+    for row in managed:
         if not row.get('paypal_status'):
             apply(row, choices, keys[id(row)], renamed)
     if owner_rules:
-        cf.owner_rules(owner_rules, rows, choices, keys, summaries)
-    cf.apply(rows, accounts, choices, summaries=summaries)
+        cf.owner_rules(owner_rules, managed, choices, keys, summaries)
+    cf.apply(managed, accounts, choices, summaries=summaries)
     for row in rows:
         if row['booking_date'][:4] in selected:
             records.append(row)
         category = tuple(row['category'])
         if category:
             categories.add(category)
-        if id(row) in summaries:
+        if id(row) in summaries or not scope.enabled(row):
             continue
         amount = Decimal(row['amount'])
         if category == ('Umbuchungen',) and row.get('counterparty_account'):
@@ -445,6 +509,8 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             return
         day = date.fromisoformat(row['booking_date']).toordinal()
         for other in (r for near in range(day - 3, day + 4) for r in days.get(near, ())):
+            if scope.group(other) != scope.group(row):
+                continue
             if (other['account'], other['account_number']) == (row['account'], row['account_number']):
                 continue
             if frozenset((row['account_number'], other['account_number'])) not in known_transfers:
@@ -496,6 +562,9 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             metadata[key] = row if key not in metadata else None
         balance = day_balances.get((row['booking_date'], (row['account'], row['account_number'], row['currency'])))
         item.update(key=key, amount=str(row['amount']), manual=key in choices)
+        if not scope.enabled(row):
+            item.update(categorization=False, manual=False, filter_protected=True)
+            item.pop('original_category', None)
         if id(row) in summaries:
             item['statement_summary'] = True
             result.append(item)
@@ -504,6 +573,9 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             item['day_balance'] = balance
         if key in aliases:
             item['settled_from'] = aliases[key]
+        if not scope.enabled(row):
+            result.append(item)
+            continue
         # Offer the rule the owner already set, also under an earlier account name.
         rule = effective_rule(row, choices, renamed)
         if rule:
@@ -688,7 +760,7 @@ def retired_purchases(rows, choices, aliases):
         row['category'] = purchase_category(row, funding, own, inherited, choices, aliases)
 
 
-def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=None):
+def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=None, funding_rows=None):
     """Publish booked payments once, deriving only the wallet side of external funding."""
     if aliases is None:
         aliases = {}
@@ -723,7 +795,8 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             linked = event in published and values.get(event) == (row['booking_date'], row['currency'], abs(amount))
             group = own[event, amount] if linked else by_value[row['booking_date'], row['currency'], amount]
             group.append(row)
-    events = list(paypal_candidates(snapshot, current, binding, published))
+    candidates = current if funding_rows is None else [r for r in funding_rows if id(r) not in archived]
+    events = list(paypal_candidates(snapshot, candidates, binding, published))
     counts = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events if (p.get('id'), amount) not in own)
     unfunded = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events if (p.get('id'), -amount) not in own)
     ids = Counter(p.get('id') for p, *_ in events)

@@ -660,10 +660,12 @@ window.bankViews=(()=>{
         edit(current)
       }else accounts.remove()
     }
-    if(data){
+    if(data&&categoriesEnabled()){
       const categories=section(panel,'Kategorien und Regeln')
       bankCategories.settings(categories)
       categories.append(button('Kategorie anlegen',()=>createCategory()))
+    }
+    if(data){
       const local=section(panel,'Daten und Speicher')
       if(typeof sources==='function')sources(local)
       if(data.private_diagnostics===true)local.append(button('Diagnose',reports))

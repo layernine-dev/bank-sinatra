@@ -133,10 +133,15 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         profiles = settings.get('profiles', [])
         if not all(valid(r['category']) for r in ordered):
             raise ValueError('Invalid category')
-        paths = paths + [r['category'] for r in ordered]
+        retired = settings.get('retiredCategories', [])
+        if not all(valid(path) for path in retired):
+            raise ValueError('Invalid retired category')
+        retired = {tuple(path) for path in retired}
+        rules = [r for r in rules if tuple(r['category']) not in retired]
+        paths = [path for path in paths if tuple(path) not in retired] + [r['category'] for r in ordered]
         cards = report('BANK_CARDS', None)
         data = load(folder, year, current, extra_categories=index.categories(db) + paths, reader=index.reader(db),
-                    cards=cards, owner_rules=ordered,
+                    cards=cards, owner_rules=ordered, profiles=profiles, retired_categories=retired,
                     selected_years=selected_years,
                     year_range=year_range, metadata=metadata,
                     category_index=snapshot_cache.categories if snapshot_cache else None)
@@ -157,7 +162,8 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
                 members.append(key)
                 if isinstance(entry, dict) and key in accounts_by_key:
                     accounts_by_key[key].update(display_name=entry['label'], display_group=entry['section'])
-            groups.append(dict(name=profile['name'], accounts=members, badge=profile.get('badge', True)))
+            groups.append(dict(name=profile['name'], accounts=members, badge=profile.get('badge', True),
+                               categorization=profile.get('categorization', True)))
         if groups:
             groups[0]['accounts'].extend(a['account_key'] for a in data['accounts'] if a['account_key'] not in assigned)
             data['profiles'] = groups
@@ -619,6 +625,8 @@ def update(change, snapshot):
     for item in changes:
         key, category = item['key'], item['category']
         row = rows[key]
+        if row.get('categorization') is False:
+            raise ValueError('Categorization disabled for this profile')
         if int(item.get('year', year)) != targets[key] or list(row['category']) != item['previous']:
             raise Conflict
         if category is not None and not valid(category):

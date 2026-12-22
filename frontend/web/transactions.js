@@ -288,7 +288,7 @@ function render(reset=true){
   if(mode!=='drill')drill=null
   // The evaluation covers all booked transactions, whether read or not, and
   // no transfers. Filters without an effect there must not narrow it unseen.
-  const idle=f=>mode==='breakdown'&&f!=='all'&&f!=='open'
+  const idle=f=>!categoriesEnabled()&&['open','pairs'].includes(f)||mode==='breakdown'&&f!=='all'&&f!=='open'
   if(idle(filter))filter='all'
   for(const [i,b] of filterButtons.entries()){
     const option=quickFilter.options[i]
@@ -399,11 +399,11 @@ function grouped(){
   return sort==='booking_date'&&prefs.days!==false
 }
 function visibleColumns(chosen=columns){
-  return grouped()?chosen.filter(k=>k!=='booking_date'):chosen
+  return chosen.filter(k=>profileColumn(k)&&(!grouped()||k!=='booking_date'))
 }
 let headerKey
 function buildHeader(){
-  const signature=[...columns,grouped(),sort,direction].join()
+  const signature=[...columns,categoriesEnabled(),grouped(),sort,direction].join()
   if(signature===headerKey)return
   headerKey=signature
   const visible=visibleColumns(),dated=visible.includes('booking_date')
@@ -718,7 +718,7 @@ async function copyRows(rows){
     const amount=money.format(r.amount)
     if(prefs.copy==='amount')return amount
     if(prefs.copy==='purpose')return plain(r.purpose)
-    if(prefs.copy==='columns')return columns.map(k=>k==='amount'?display(r,k):
+    if(prefs.copy==='columns')return columns.filter(profileColumn).map(k=>k==='amount'?display(r,k):
       plain(k==='party'&&r.purpose?display(r,k)+' · '+display(r,'purpose'):display(r,k))).join('\t')
     const clean=[...[r.booking_date,r.name,r.purpose,r.counterparty_account,r.counterparty_bank].map(plain),amount]
     if(prefs.copy==='csv'){

@@ -45,6 +45,7 @@ window.openRuleImport = function(){
       if(a.account_key)accounts.set(a.account_key,accounts.has(a.account_key)?null:a.name)
     }
     for(const r of snapshot.rows){
+      if(r.categorization===false)continue
       if(!r.booked||informational(r))continue
       if(!r.can_rule||r.paypal_status||!r.name||!r.currency||!r.account)continue
       if(!r.rule_id||!r.account_key||accounts.get(r.account_key)!==r.account){
