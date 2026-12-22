@@ -333,12 +333,12 @@ def owner_rules(rules, rows, choices, keys, summaries):
         compiled.append((rule, groups))
     review = {tuple(rule['category']) for rule in rules if rule.get('recheck')}
     for row in rows:
-        if (not row['booked'] or id(row) in summaries or keys[id(row)] in choices
+        if (id(row) in summaries or keys[id(row)] in choices
                 or row.get('source_conflict') or row.get('observation_only')
                 or row.get('paypal_status') == 'matched' and row['category'] == ['Umbuchungen']):
             continue
         if row['category']:
-            if tuple(row['category']) not in review or 'original_category' in row:
+            if not row['booked'] or tuple(row['category']) not in review or 'original_category' in row:
                 continue
             row['original_category'], row['category'] = row['category'], []
         values = {k: _text(row.get(k))
