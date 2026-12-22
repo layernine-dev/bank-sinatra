@@ -342,7 +342,7 @@ def link_decisions(records, published, choices, payments=()):
         if (len(old) == 1
                 and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
             corrections[id(old[0])] = old[0], new[0]
-    linked = []
+    linked, derived = [], {'paypal:' + event for event in payments}
     for key, old in before.items():
         old = [row for row in old if id(row) not in corrections]
         new = after.get(key, [])
@@ -362,7 +362,9 @@ def link_decisions(records, published, choices, payments=()):
             # Only versioned references from corroborated unions count here.
             if not (evidence(a) & evidence(b) or corroborated(a, b)):
                 del links[i]
-        disputed = any(origin in choices and i not in links for i, origin in enumerate(origins))
+        # project_paypal applies a decision on a payment itself, also to an imported wallet booking.
+        disputed = any(origin in choices and i not in links and old[i]['id'] not in derived
+                       for i, origin in enumerate(origins))
         if disputed:
             # Decide the entire bucket before copying any predecessor links.
             if (len(old) == len(new) and not any(banking_ledger.identity(row) in choices for row in new)
