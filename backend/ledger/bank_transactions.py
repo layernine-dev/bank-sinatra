@@ -267,8 +267,11 @@ def combine_evidence(primary, other, *, inherit_category=False):
                 primary['enriched_by'] = list(dict.fromkeys([*(primary.get('enriched_by') or []), *contributors]))
 
 
-def link_decisions(records, published, choices):
+def link_decisions(records, published, choices, payments=()):
     """Retain a decision across a provider id change only on reciprocal evidence.
+
+    Imports and direct reads do not know the published PayPal matches. Those of `payments`, the ids
+    in the payment window, follow the same links. project_paypal then checks them again.
 
     Returns the ids of rows that carried fields from a publication outside their bucket.
     """
@@ -339,6 +342,7 @@ def link_decisions(records, published, choices):
         if (len(old) == 1
                 and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
             corrections[id(old[0])] = old[0], new[0]
+    linked, derived = [], {'paypal:' + event for event in payments}
     for key, old in before.items():
         old = [row for row in old if id(row) not in corrections]
         new = after.get(key, [])
@@ -346,6 +350,7 @@ def link_decisions(records, published, choices):
             continue
         origins = [origin_of(row) for row in old]
         links = booking_links(old, new)
+        linked.extend((old[i], new[j]) for i, j in links.items())
         # A reciprocal name match can corroborate an observation but cannot
         # move an owner's category to a different booking by itself.
         for i, j in list(links.items()):
@@ -357,7 +362,9 @@ def link_decisions(records, published, choices):
             # Only versioned references from corroborated unions count here.
             if not (evidence(a) & evidence(b) or corroborated(a, b)):
                 del links[i]
-        disputed = any(origin in choices and i not in links for i, origin in enumerate(origins))
+        # project_paypal applies a decision on a payment itself, also to an imported wallet booking.
+        disputed = any(origin in choices and i not in links and old[i]['id'] not in derived
+                       for i, origin in enumerate(origins))
         if disputed:
             # Decide the entire bucket before copying any predecessor links.
             if (len(old) == len(new) and not any(banking_ledger.identity(row) in choices for row in new)
@@ -402,6 +409,11 @@ def link_decisions(records, published, choices):
                 and banking_ledger.identity(current) not in choices):
             current['decision_origin'] = origin
         carried.add(id(current))
+    for prior, current in [*linked, *corrections.values()]:
+        event = prior.get('paypal_payment') or prior.get('paypal_event')
+        if prior.get('paypal_status') == 'matched' and event in payments and not current.get('paypal_status'):
+            current.update({k: prior[k] for k in ('paypal_status', 'paypal_payment', 'paypal_event') if k in prior},
+                           paypal_original=current.get('original_category', current['category']))
     return carried
 
 
@@ -1315,7 +1327,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             snapshot = json.load(stream)
         retain_payments(records, [json.loads(line, parse_float=Number) for line in last_publication], snapshot,
                         {(account['name'], account['number']) for account in map(json.loads, accounts)})
-    carried = link_decisions(records, last_publication, choices)
+    window = {payment['id'] for payment in snapshot['payments'] if payment.get('id')} if snapshot else ()
+    carried = link_decisions(records, last_publication, choices, window)
     historical_evidence.annotate(records, evidence, booking_links)
     cf.reset(records)
     previous_rows = (json.loads(line, parse_float=Number) for line in last_publication)

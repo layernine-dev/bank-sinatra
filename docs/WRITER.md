@@ -129,6 +129,18 @@ import as long as all of its original bookings are still present. A wallet booki
 an import supplies later takes over the link instead of counting twice. Per-purchase choices
 use the provider reference across later imports. A manual funding decision takes precedence and breaks the automatic match.
 
+A published match stays when another equal payment, debit or refund appears within the seven
+days, and when sources disagree about the number of equal debits. The new purchase stays under
+review until exactly one free debit remains for it. Purchases that become known together
+before the first match stay under review, too. A match ends when
+
+- its payment or debit disappears, or the debit no longer fits the amount or the seven days
+- the bank's text of the debit names the merchant of another equal payment instead
+- the owner decides on the debit or its imported transfer, or sets a rule for that merchant.
+  Use this to separate a match that was wrong from the start
+- an import supplies the wallet's own bookings only after the match, on a day with several
+  equal payments. They cannot be assigned
+
 Review credits, other currencies, balance activity, duplicate amounts and unresolved
 funding separately. A provider observation without verified funding is available
 for review but adds no spending to the shared export. The published wallet balance
