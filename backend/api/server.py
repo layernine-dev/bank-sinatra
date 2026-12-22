@@ -129,6 +129,13 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         if reference.is_file():
             paths, rules, holdings = supplemental(reference, file_stamp(reference))
         settings = json.loads(preferences.read_bytes()) if preferences.exists() else {}
+        # Consolidate historical paths without rewriting imported records.
+        merged = settings.get('mergedCategories', [])
+        if not all(valid(c) and len(c) > 1 for c in merged):
+            raise ValueError('Invalid merged category')
+        parents = {tuple(c): c[:-1] for c in merged}
+        if snapshot_cache:
+            snapshot_cache.merged_categories = parents
         ordered = settings.get('rules', [])
         profiles = settings.get('profiles', [])
         if not all(valid(r['category']) for r in ordered):
@@ -139,9 +146,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         retired = {tuple(path) for path in retired}
         rules = [r for r in rules if tuple(r['category']) not in retired]
         paths = [path for path in paths if tuple(path) not in retired] + [r['category'] for r in ordered]
+        paths = [parents.get(tuple(c), c) for c in index.categories(db) + paths]
         cards = report('BANK_CARDS', None)
-        data = load(folder, year, current, extra_categories=index.categories(db) + paths, reader=index.reader(db),
-                    cards=cards, owner_rules=ordered, profiles=profiles, retired_categories=retired,
+        data = load(folder, year, current, extra_categories=paths, reader=index.reader(db),
+                    cards=cards, owner_rules=ordered, profiles=profiles, retired_categories=retired, merged_categories=parents,
                     selected_years=selected_years,
                     year_range=year_range, metadata=metadata,
                     category_index=snapshot_cache.categories if snapshot_cache else None)
@@ -452,6 +460,8 @@ class Snapshot:
         return list(updates.values())
 
     def add_category(self, path):
+        if tuple(path) in self.merged_categories:
+            raise ValueError
         with index.open() as db:
             if not self.valid():
                 raise Conflict

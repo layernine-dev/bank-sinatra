@@ -12,6 +12,13 @@ for(const b of filterButtons)quickFilter.add(new Option(b.textContent,b.dataset.
 quickFilter.onchange=()=>{filter=quickFilter.value;render()}
 const mobileRail=window.matchMedia('(max-width:790px)')
 const tree=document.getElementById('tree')
+const treeKey='bank-sinatra.category-panel'
+try{tree.open=localStorage.getItem(treeKey)!=='closed'}catch{}
+tree.addEventListener('toggle',()=>{
+  if(!mobileRail.matches){
+    try{localStorage.setItem(treeKey,tree.open?'open':'closed')}catch{}
+  }
+})
 let desktopTreeOpen=tree.open
 function fitTree(){
   if(mobileRail.matches){

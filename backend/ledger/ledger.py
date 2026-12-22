@@ -425,7 +425,7 @@ class ProfileScope:
 
 def load(folder: Path, year, choices, extra_categories=(), reader=read,
          selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=(),
-         profiles=(), retired_categories=()):
+         profiles=(), retired_categories=(), merged_categories=None):
     all_accounts = list(reader(folder / 'Konten.jsonl'))
     if cards:
         all_accounts.extend(cards['accounts'])
@@ -451,6 +451,11 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             rows.append(row)
         years = sorted(set(years) | {int(r['booking_date'][:4]) for r in cards['rows']}, reverse=True)
     cf.reset(rows)
+    if merged_categories:
+        for row in rows:
+            for field in ('category', 'original_category'):
+                if parent := merged_categories.get(tuple(row.get(field) or ())):
+                    row[field] = parent.copy()
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
     scope = ProfileScope(accounts, profiles)
     funding_rows = scope.paypal_rows(rows)
