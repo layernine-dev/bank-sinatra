@@ -1348,9 +1348,18 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             account['previous_names'] = prior['previous_names']
             accounts[i] = encode(account) + '\n'
     metadata = [json.loads(line, parse_float=Number) for line in accounts]
+    preferences = Path(CONFIG['choices']).with_name('preferences.json')
+    try:
+        with os.fdopen(os.open(preferences, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
+            profiles = json.load(stream).get('profiles', [])
+    except FileNotFoundError:
+        profiles = []
+    scope = banking_ledger.ProfileScope(metadata, profiles)
+    funding_rows = scope.paypal_rows(records)
     renamed_accounts = banking_ledger.previous_names(metadata)
     if snapshot:
-        banking_ledger.project_paypal(snapshot, metadata, records, choices, aliases=aliases)
+        banking_ledger.project_paypal(snapshot, metadata, records, choices, aliases=aliases,
+                                      funding_rows=funding_rows)
         accounts = [encode(a) + '\n' if a.get('type') == 'PayPal' else line
                     for a, line in zip(metadata, accounts)]
     years: dict[str, list[tuple[tuple, str]]] = {}
@@ -1367,7 +1376,9 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
                 row['previous_keys'] = predecessors
             else:
                 row.pop('previous_keys', None)
-        if not row.get('paypal_status'):
+        if not scope.enabled(row):
+            banking_ledger.source_category(row)
+        elif not row.get('paypal_status'):
             banking_ledger.apply(row, choices, renamed=renamed_accounts)
         if id(row) in carried:
             # A MoneyMoney import adds these to a carried pending row in this order;
@@ -1375,7 +1386,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             for field in ('previous_key', 'previous_keys', 'decision_origin', 'settled_from', 'original_category'):
                 if field in row:
                     row[field] = row.pop(field)
-    cf.apply(records, metadata, choices)
+    cf.apply([r for r in records if scope.enabled(r)], metadata, choices)
     for row in records:
         years.setdefault(row['booking_date'][:4], []).append((sort_key(row), encode(row) + '\n'))
     composed = {f'{year}.jsonl': ''.join(line for _, line in sorted(entries)) for year, entries in years.items()}

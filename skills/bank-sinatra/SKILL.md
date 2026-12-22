@@ -188,6 +188,28 @@ accounts or changing booking identities. Assign each key at most once. Never inf
 binding from a partial number or a non-unique label. Badge overrides and
 the selected profile are browser preferences.
 
+Set the optional boolean `categorization` on each profile (default true).
+Use `"categorization": false` for information-only accounts. Keep their
+balances, transaction history and read state available. Category edits,
+rules, suggestions and category reports are disabled for that profile.
+Existing choices and source categories remain stored. Verify that every
+account intended for this mode belongs to the profile, including new cards.
+
+PayPal funding must belong to the wallet's profile, independently of
+categorization. Keep `preferences.json` beside the writer's `choices.json`
+and verify the writer can read it. After membership changes, republish
+from local inputs under the writer lock without starting collectors.
+Verify both the export and the viewer for stale cross-profile links.
+An imported wallet transfer can remain without a linked funding account.
+
+To retire an imported category, review its usage across all years and
+profiles first. Remove obsolete ordered rules and add the exact path to
+the top-level `retiredCategories` array, for example
+`"retiredCategories": [["Archive", "Old group"]]`. This suppresses the
+imported category and its reference rule in the viewer. Keep manual
+decisions, custom categories and original records intact. Check remaining
+assignments and review newly uncategorized transactions in enabled profiles.
+
 For requested rules follow [RULES.md](../../docs/RULES.md#ordered-account-rules).
 Translate only reviewed alternatives, resolve account selectors explicitly
 and verify the sign, priority and category path. Never activate the whole

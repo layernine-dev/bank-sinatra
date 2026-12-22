@@ -560,11 +560,24 @@ function accountLabel(a){
 }
 const accountsByKey=new Map()
 let profile, members
+function categoriesEnabled(){
+  return profile?.categorization!==false
+}
+function profileColumn(k){
+  return categoriesEnabled()||!['category','assignment'].includes(k)
+}
 function resolveProfile(){
   accountsByKey.clear()
   for(const a of data.accounts)accountsByKey.set(a.account_key,a)
   profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
   members=profile?new Set(profile.accounts):null
+  for(const id of ['tree','rules','breakdown'])el(id).hidden=!categoriesEnabled()
+  if(!categoriesEnabled()){
+    category=[]
+    if(['open','pairs'].includes(filter))filter='all'
+    if(mode==='breakdown'||mode==='drill')mode='transactions'
+    drill=null
+  }
   el('holdings').hidden=!data.holdings?.some(inProfile)
 }
 function inProfile(item){
@@ -580,6 +593,7 @@ function activateProfile(next){
   prefs.profile=next.name
   bankViews.save()
   resolveProfile()
+  advanced.update(data,year)
   indexProfileBalances()
 }
 function profileBar(){
@@ -708,7 +722,7 @@ function value(r,k){
     case 'category':return path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
     case 'status':return r.observation_only?'PayPal-Hinweis':r.booked?'Gebucht':'Vorgemerkt'
-    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+    case 'assignment':return r.categorization===false?'':r.observation_only?'Nicht mitgezählt':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
       r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':'Ohne Kategorie'
     default:return r[k]||''
@@ -834,6 +848,11 @@ function describeSelection(panel){
     panel.append(fields)
   }
   if(summary)return
+  if(!categoriesEnabled()){
+    const read=rows.some(x=>!x.read)
+    panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
+    return
+  }
   const many=rows.length>5000
   if(many)panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
   if(single&&r.matches)panel.append(node('small','Vorschlag aus '+counted(r.matches,'früheren Buchung','früheren Buchungen')))
@@ -1017,22 +1036,24 @@ el('columns').onclick=()=>{
   function list(){
     panel.replaceChildren(node('small','Die oberste Spalte steht in der Liste ganz links.'+
       (grouped()&&columns.includes('booking_date')?' Das Datum bekommt eine eigene Spalte, sobald die Liste nicht nach Tagen gruppiert ist.':'')))
-    columns.forEach((k,i)=>{
+    const available=columns.filter(profileColumn)
+    available.forEach((k,i)=>{
       const row=line(k)
       for(const [arrow,to,side] of [['↑',i-1,'links'],['↓',i+1,'rechts']]){
         const move=button(arrow,()=>{
-          columns.splice(i,1)
-          columns.splice(to,0,k)
+          const target=columns.indexOf(available[to])
+          columns.splice(columns.indexOf(k),1)
+          columns.splice(target,0,k)
           draw('[data-column='+k+'] [data-to='+side+']')
         })
         move.dataset.to=side
         move.title='Spalte '+labels[k]+' weiter nach '+side
         move.setAttribute('aria-label',move.title)
-        move.disabled=!columns[to]
+        move.disabled=!available[to]
         row.append(move)
       }
     })
-    const more=Object.keys(labels).filter(k=>!columns.includes(k))
+    const more=Object.keys(labels).filter(k=>profileColumn(k)&&!columns.includes(k))
     if(more.length)panel.append(node('h3','Weitere Spalten'))
     more.forEach(line)
     const reset=button('Standard wiederherstellen',()=>{columns=defaults.slice();draw('#columnReset')})
@@ -1410,6 +1431,7 @@ function tone(parts){
 }
 
 function pickCategory(explicit){
+  if(!categoriesEnabled())return
   const rows=Array.isArray(explicit)?explicit:Array.from(selected,i=>shown[i])
   if(!rows.length||rows.length>5000||rows.some(informational))return
   const panel=popup(rows.length===1?'Kategorie wählen':whole(rows.length)+' Buchungen kategorisieren')

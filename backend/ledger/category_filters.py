@@ -204,7 +204,7 @@ def apply(rows, accounts, choices, summaries=None):
 
 def _normalized(rows, cache, Conflict):
     """A snapshot can reuse normalized values until its next category change."""
-    rows = [row for row in rows if not _informational(row)]
+    rows = [row for row in rows if row.get('categorization', True) and not _informational(row)]
     if cache:
         if len(cache) != len(rows) or any(row is not saved for row, (saved, _) in zip(rows, cache)):
             raise Conflict
