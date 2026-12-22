@@ -725,6 +725,7 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
             group.append(row)
     events = list(paypal_candidates(snapshot, current, binding, published))
     counts = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events if (p.get('id'), amount) not in own)
+    unfunded = Counter((p['day'], p['currency'], amount) for p, amount, _, _ in events if (p.get('id'), -amount) not in own)
     ids = Counter(p.get('id') for p, *_ in events)
     for p, amount, funding, status in events:
         if not p.get('id') or ids[p['id']] != 1:
@@ -732,7 +733,9 @@ def project_paypal(snapshot, accounts, rows, choices, *, preview=False, aliases=
         key = p['day'], p['currency'], amount
         purchases = own.get((p['id'], amount)) or by_value[key]
         transfers = own.get((p['id'], -amount)) or by_value[p['day'], p['currency'], -amount]
+        # Several payments without a transfer of their own cannot share one that an import supplies.
         if ((counts[key] > 1 and (p['id'], amount) not in own and (purchases or transfers))
+                or (unfunded[key] > 1 and (p['id'], -amount) not in own and transfers)
                 or len(purchases) > 1 or len(transfers) > 1):
             continue
         purchase = purchases[0] if purchases else dict(
