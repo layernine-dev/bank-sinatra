@@ -15,7 +15,7 @@ FYRST_DOCUMENT_AUTH = 'BestSign'
 
 
 def miles_statements():
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.MILES)
     suffix = account['number'][-4:]
     if not suffix.isdigit():
@@ -56,7 +56,7 @@ def miles_statements():
 def fyrst_statements():
     targets = json.loads(os.environ['BANK_STATEMENT_TARGETS'])
     period = targets[site.FYRST]
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.FYRST)
     iban = account['number']
     if not re.fullmatch(r'DE[0-9]{20}', iban):

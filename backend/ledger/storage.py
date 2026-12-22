@@ -92,8 +92,10 @@ class Index:
                 continue
             db.execute('delete from records where name=?', (name,))
             paths = set()
-            with (self.folder / name).open() as stream:
+            with (self.folder / name).open(encoding='utf-8') as stream:
                 for i, line in enumerate(stream):
+                    if not line.strip():
+                        continue
                     row = json.loads(line)
                     if row.get('category'):
                         paths.add(json.dumps(row['category']))

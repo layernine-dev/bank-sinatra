@@ -10,6 +10,39 @@ function button(label,action,active=false){
   b.onclick=action
   return b
 }
+// One sentence introduces a page. The rest waits here until someone asks for it.
+function explain(...texts){
+  const box=node('details','','explain')
+  box.append(node('summary','So funktioniert es'),...texts.map(text=>node('p',text)))
+  return box
+}
+// Rebuilding a panel must not send keyboard focus back to the start of the page.
+// Return to the same place if the label matches, else to that label, else to the place.
+function keepFocus(root,build,fallback){
+  const controls=()=>[...root.querySelectorAll('button,summary')]
+  const focused=root.contains(document.activeElement)?document.activeElement:null
+  const label=focused?.textContent,index=controls().indexOf(focused)
+  build()
+  if(!focused||root.contains(document.activeElement))return
+  const next=controls()
+  const same=x=>x?.textContent===label
+  const target=!root.hidden&&(same(next[index])?next[index]:next.find(same)||next[index])||fallback
+  target?.focus({preventScroll:true})
+}
+// A live region announces every write, even one with the same text.
+function announce(text,region=el('info'),failed=false){
+  if(region.textContent!==text)region.textContent=text
+  region.classList.toggle('failed',failed)
+}
+// Without any data the page has nothing to operate. Its status line is inert as well.
+function showFailure(text){
+  const box=el('failed'),focused=box.contains(document.activeElement)
+  box.hidden=!text
+  document.querySelector('main').hidden=!!text
+  for(const part of document.querySelectorAll('.modes,.search'))part.inert=!!text
+  if(text)announce(text,box.firstChild)
+  else if(focused)el('list').focus({preventScroll:true})
+}
 const currencies=new Map()
 const decimalFormat=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:20})
 function euros(v,c){
@@ -66,6 +99,7 @@ function decimalSum(items){
   const digits=String(sum<0n?-sum:sum).padStart(scale+1,'0')
   return (sum<0n?'-':'')+(scale?digits.slice(0,-scale)+'.'+digits.slice(-scale):digits)
 }
+// One element per currency. A dot between them would stand next to a minus sign.
 function totals(items){
   const groups=new Map()
   for(const entry of items){
@@ -73,10 +107,14 @@ function totals(items){
     if(!groups.has(entry.currency))groups.set(entry.currency,[])
     groups.get(entry.currency).push(entry)
   }
-  return [...groups].map(([currency,rows])=>euros(decimalSum(rows),currency)).join(' · ')
+  return [...groups].flatMap(([currency,rows],i)=>[i?' ':'',node('span',euros(decimalSum(rows),currency),'sum')])
 }
 const day=new Intl.DateTimeFormat('de-DE',{dateStyle:'medium'})
-const date=d=>day.format(new Date(/^\d{4}-\d{2}-\d{2}$/.test(d)?d+'T12:00:00':d))
+// Banks also report value dates such as 30 February. Show calendar dates as sent.
+const date=d=>{
+  const parts=/^(\d{4})-(\d{2})-(\d{2})(?:T12:00:00)?$/.exec(d)
+  return parts?parts[3]+'.'+parts[2]+'.'+parts[1]:day.format(new Date(d))
+}
 const path=c=>c.join(' › ')
 const labels={
   booking_date:'Datum',value_date:'Wertstellung',account:'Konto',party:'Empfänger / Auftraggeber',name:'Name',
@@ -98,9 +136,33 @@ try{
 }catch{}
 const advanced=window.createBankFilters(el('advancedFilters'),()=>filterChanged())
 let mode='transactions'
-const prefs={density:'compact',chart:true}
-try{Object.assign(prefs,JSON.parse(localStorage.getItem('bank-sinatra.view')))}catch{}
-document.documentElement.dataset.density=prefs.density
+// The row of the evaluation whose bookings are listed while mode is 'drill'.
+let drill=null
+const prefs={}
+function loadPrefs(){
+  let saved
+  try{saved=JSON.parse(localStorage.getItem('bank-sinatra.view'))}catch{}
+  for(const key of Object.keys(prefs))delete prefs[key]
+  // Every save used to include chart:true, so only a hidden chart was a choice.
+  if(saved?.chart===true&&!saved.version)delete saved.chart
+  Object.assign(prefs,{density:'compact'},saved,{version:2})
+  document.documentElement.dataset.density=prefs.density
+}
+loadPrefs()
+// Every save writes all settings. Adopt those of another tab first, or the next
+// save here would revert them. Each tab keeps its own profile.
+function adoptPrefs(){
+  const before=JSON.stringify(prefs),own=prefs.profile
+  loadPrefs()
+  if(own==null)delete prefs.profile
+  else prefs.profile=own
+  if(!data||JSON.stringify(prefs)===before)return
+  profileBar()
+  render(false)
+}
+window.addEventListener('storage',event=>{
+  if(!locked&&event.key==='bank-sinatra.view')adoptPrefs()
+})
 let unboundDepot=false
 let data,account='',accountKey='',category=[],filter='all',year=new Date().getFullYear()
 let shown=[],sort='booking_date',direction=-1,cursor=-1,anchor=-1
@@ -109,7 +171,10 @@ function popup(title){
   if(!el('themeHolder').contains(el('theme')))el('themeHolder').append(el('theme'))
   el('heading').textContent=title
   el('content').replaceChildren()
-  if(!el('popup').open)el('popup').showModal()
+  el('popup').scrollTop=0
+  // Moving on inside an open dialog removes the control that had focus.
+  if(el('popup').open)el('heading').focus({preventScroll:true})
+  else el('popup').showModal()
   return el('content')
 }
 let authVersion,pendingRead,saving=false,reading=false,pageGeneration=0,locked=false
@@ -148,6 +213,7 @@ function lockPage(ownerChanged=false){
   authVersion=data=undefined
   account=accountKey=''
   category=[]
+  drill=null
   discardTransactions()
   advanced.dispose()
   bankCategories.dispose()
@@ -167,8 +233,9 @@ function checkedOwner(payload,scope=data?.scope){
   }
   return payload
 }
+const whole=new Intl.NumberFormat('de-DE').format
 function counted(n,one,many){
-  return n+' '+(n===1?one:many)
+  return whole(n)+' '+(n===1?one:many)
 }
 function encodeBody(body){
   const json=JSON.stringify(body)
@@ -222,10 +289,10 @@ function checkSnapshot(snapshot,version,years,requested){
   if(!matchesVersion(snapshot,version)||!Array.isArray(snapshot.rows)||!sameYears(snapshot.years,years)||
       !sameYears(snapshot.loaded_years,requested))throw Error('Inconsistent snapshot')
 }
-async function assemble(version,years,signal,force){
+async function assemble(version,years,signal){
   let parts=new Map()
   if(!data)parts=await bankCache.restore(version)
-  else if(!force&&authVersion?.scope===version.scope&&partYears(authVersion)){
+  else if(authVersion?.scope===version.scope&&partYears(authVersion)){
     const prior=bankCache.split(data.rows,Object.keys(authVersion.parts))
     for(const y of years)if(authVersion.parts[y]===version.parts[y])parts.set(y,prior.get(y))
     if(authVersion.header===version.header)parts.set('header',bankCache.headerOf(data))
@@ -263,7 +330,7 @@ async function loadSnapshot(signal,force){
     if(el('info').dataset.offline){
       delete el('info').dataset.offline
       if(list.hidden)bankViews.overview()
-      else el('info').textContent=listStatus
+      else announce(listStatus)
     }
     return true
   }
@@ -271,7 +338,7 @@ async function loadSnapshot(signal,force){
   for(let attempt=0;attempt<2&&!snapshot;attempt++){
     const years=partYears(version)
     if(!years)break
-    try{snapshot=await assemble(version,years,signal,force)}
+    try{snapshot=await assemble(version,years,signal)}
     catch(error){
       signal.throwIfAborted()
       if(error.status!==409||attempt===1){
@@ -309,6 +376,7 @@ async function loadSnapshot(signal,force){
   yearOptions()
   sidebar()
   document.querySelector('main').inert=false
+  if(initial)showFailure('')
   render(initial)
   return true
 }
@@ -342,16 +410,15 @@ function acceptDelta(snapshot){
     JSON.stringify(snapshot.filters)!==JSON.stringify(data.filters)
   if(!changedTree)snapshot.categories=data.categories
   data=snapshot
-  if(changedRows)indexTransactions()
+  if(changedRows)indexRows()
   if(changedTree){
     advanced.update(data,year)
-    bankCategories.render(el('categories'))
+    categoryTree()
   }
   render(false)
   cacheRevision(snapshot.revision)
 }
 function cacheRevision(revision){
-  delete el('info').dataset.offline
   data.revision=revision
   // The POST confirmed the delta but supplied no new fingerprints. Wait
   // for a matching authenticated version before persisting this state.
@@ -363,7 +430,11 @@ function cacheRevision(revision){
 let confirmWrite,writeQueue=Promise.resolve()
 function refresh(change,requested,background=false){
   if(!change)return synchronize(null,requested,background)
-  const write=()=>synchronize(change,requested,false)
+  const write=()=>{
+    // A batch that starts now is sent as it is. Later marks open a new one.
+    if(waitingRead===change.body)waitingRead=null
+    return synchronize(change,requested,false)
+  }
   writeQueue=writeQueue.then(write,write)
   return writeQueue
 }
@@ -378,7 +449,8 @@ async function synchronize(change,requested,background){
   saving=!!change
   reading=change?.endpoint==='read'
   let saved=false,created=false
-  if(change)info.textContent='Änderung wird gespeichert …'
+  // Read marks follow every selection and scroll. Only report their errors.
+  if(change&&!reading)announce('Änderung wird gespeichert …')
   try{
     if(change){
       const read=change.endpoint==='read'
@@ -394,7 +466,7 @@ async function synchronize(change,requested,background){
       saved=true
       const result=checkedOwner(await response.json())
       if(read){
-        if(follows(data,result)&&body.keys.every(key=>byKey.get(key)?.read===body.previous)){
+        if(follows(data,result)&&body.keys.every(key=>byKey.get(key)?.read===!body.read)){
           for(const key of body.keys)byKey.get(key).read=body.read
           cacheRevision(result.revision)
           updateReadState(body)
@@ -424,14 +496,16 @@ async function synchronize(change,requested,background){
       info.dataset.offline='true'
       if(document.body.hidden)document.documentElement.dataset.offline='true'
     }
-    info.textContent=saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
+    // The next background check must not replace the message about a failed save.
+    if(change||!info.classList.contains('failed'))announce(saved?'Gespeichert. Die Ansicht wird in Kürze aktualisiert.':
       error.status===413?'Die Auswahl ist zu groß. Bitte wähle weniger Buchungen aus.':
       created&&error.status?'Kategorie angelegt, aber die Buchungen konnten nicht zugeordnet werden. Bitte prüfe die Auswahl.':
       created?'Kategorie angelegt. Bitte prüfe, ob die Buchungen zugeordnet wurden.':
       error.status===409?'Die Daten wurden inzwischen aktualisiert. Bitte prüfe die Auswahl.':
       change&&error.status?'Die Änderung konnte nicht gespeichert werden. Bitte prüfe die Auswahl.':
       change?'Ob die Änderung gespeichert wurde, ist unklar. Bitte prüfe die Auswahl.':
-      'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.'
+      'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.',info,!saved)
+    if(!data)showFailure('Daten derzeit nicht erreichbar. Bitte prüfe die Verbindung zum Server.')
     return false
   }finally{
     clearTimeout(timer)
@@ -458,7 +532,9 @@ window.addEventListener('pagehide',()=>{
   document.querySelector('.bf-dialog').close()
 })
 window.addEventListener('pageshow',event=>{
-  if(event.persisted)checkVersion()
+  if(!event.persisted)return
+  if(!locked)adoptPrefs()
+  checkVersion()
 })
 setInterval(checkVersion,20000)
 function matchesDepot(d,name=account,key=accountKey,unbound=unboundDepot){
@@ -531,8 +607,8 @@ function profileBar(){
     b.setAttribute('aria-pressed',String(p===profile))
     const count=p.accounts.reduce((sum,key)=>sum+(unread.get(key)||0),0)
     if(count&&(prefs.badges?.[p.name]??p.badge)){
-      const badge=node('b',String(count))
-      badge.title=count+' ungelesen'
+      const badge=node('b',whole(count))
+      badge.title=badge.textContent+' ungelesen'
       b.append(badge)
     }
     if(!b.isConnected)nav.append(b)
@@ -540,6 +616,17 @@ function profileBar(){
 }
 function sidebar(){
   profileBar()
+  keepFocus(el('accounts'),accountList)
+  categoryTree()
+}
+function categoryTree(){
+  keepFocus(el('categories'),()=>bankCategories.render(el('categories')))
+}
+function setCurrent(b,on){
+  b.classList.toggle('active',on)
+  b.setAttribute('aria-current',String(on))
+}
+function accountList(){
   const nav=el('accounts')
   nav.replaceChildren()
   function add(name,balances=[],updated,key='',label=name){
@@ -550,9 +637,10 @@ function sidebar(){
       account=name
       accountKey=key
       mode=depot?'trend':'transactions'
-      for(const entry of nav.querySelectorAll('button'))entry.classList.toggle('active',entry===b)
+      for(const entry of nav.querySelectorAll('button'))setCurrent(entry,entry===b)
       render()
-    },!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
+    })
+    setCurrent(b,!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
     b.classList.toggle('depot',!!depot)
     const icon=node('span','','accountIcon')
     icon.classList.add(!name?'all':b.classList.contains('depot')?'securities':/visa|amex|mastercard|credit|advanzia|karte/i.test(name)?'card':/spar|tagesgeld|festgeld/i.test(name)?'saving':'bank')
@@ -571,7 +659,6 @@ function sidebar(){
     if(group!==fullPath)nav.append(node('h2',group=fullPath,a.display_group?'customSection':''))
     add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
   }
-  bankCategories.render(el('categories'))
 }
 function createCategory(assign){
   const assigning=typeof assign==='function'
@@ -669,24 +756,40 @@ const paypalReasons={
   currency:'Währungswechsel prüfen',unmatched:'Passende Abbuchung noch offen',
   balance:'Möglicherweise aus PayPal-Guthaben bezahlt',review:'Prüfung erforderlich'
 }
+// A read mark or a background refresh rebuilds the panel for the same booking.
+// Keep its open details and scroll position then.
+let inspected
 function inspect(){
-  const panel=el('inspector')
+  const panel=el('inspector'),key=selected.size===1?shown[selected.values().next().value].key:null
+  const same=key!=null&&key===inspected
+  const open=panel.querySelector('details')?.open,top=panel.scrollTop
+  inspected=key
+  keepFocus(panel,()=>describeSelection(panel),el('list'))
+  if(!same)return
+  if(open)panel.querySelector('details').open=true
+  panel.scrollTop=top
+}
+function describeSelection(panel){
   panel.replaceChildren()
   const summary=!selected.size&&informational(shown[cursor])
   panel.hidden=!selected.size&&!summary
   if(el('list').hidden){panel.hidden=true;return}
-  el('info').textContent=listStatus
+  announce(listStatus)
   if(panel.hidden)return
   const rows=summary?[shown[cursor]]:Array.from(selected,i=>shown[i])
   const single=rows.length===1
   const r=rows[0]
   const line=node('div','','line')
-  const booked=single?[]:rows.filter(row=>row.booked)
-  const pending=single?[]:rows.filter(row=>!row.booked)
-  const amount=single?value(r,'amount'):[booked.length?'Gebucht '+totals(booked):'',
-    pending.length?'Vorgemerkt '+totals(pending):''].filter(Boolean).join(' · ')
-  line.append(node('strong',single?r.name||accountLabel(r):rows.length+' Buchungen ausgewählt'),
-    node('b',amount),
+  const amount=node('b',single?value(r,'amount'):'')
+  if(!single)for(const [label,booked] of [['Gebucht',true],['Vorgemerkt',false]]){
+    const group=rows.filter(row=>!!row.booked===booked)
+    if(!group.length)continue
+    const part=node('span',label+' ','sum')
+    part.append(...totals(group))
+    amount.append(' ',part)
+  }
+  line.append(node('strong',single?r.name||accountLabel(r):whole(rows.length)+' Buchungen ausgewählt'),
+    amount,
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
   panel.scrollTop=0
@@ -695,7 +798,7 @@ function inspect(){
   if(single){
     panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',value(r,'purpose')))
-    if(r.source_conflict)panel.append(node('p','Die Quellen enthalten unterschiedliche Angaben. Bitte prüfe die Buchung vor dem Kategorisieren.'))
+    if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
     if(r.pair&&!summary){
       const other=byKey.get(r.pair_key)
       const title=(r.category[0]==='Umbuchungen'||r.paypal_status==='matched'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
@@ -714,6 +817,7 @@ function inspect(){
         sidebar()
         render()
         choose(shown.indexOf(other))
+        lastTop=list.scrollTop
         el('list').focus({preventScroll:true})
       }):node('p',title))
       if(!r.paypal_status)transferActions(panel,r,other)
@@ -730,25 +834,24 @@ function inspect(){
     panel.append(fields)
   }
   if(summary)return
-  const read=rows.some(x=>!x.read)
-  panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
-  if(single&&r.filter_conflict)panel.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
-  if(single&&r.filter_id)panel.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
-  if(rows.length>5000){
-    panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
-    return
-  }
-  const suggested=single&&(r.category.length?r.category:r.pair?[]:r.suggestion||[])
-  if(single&&r.matches)panel.append(node('small','Vorschlag aus '+r.matches+' früheren Buchungen'))
+  const many=rows.length>5000
+  if(many)panel.append(node('small','Du kannst höchstens 5.000 Buchungen gleichzeitig kategorisieren.'))
+  if(single&&r.matches)panel.append(node('small','Vorschlag aus '+counted(r.matches,'früheren Buchung','früheren Buchungen')))
   if(single&&!r.booked)panel.append(node('small','Deine Kategorie bleibt erhalten, wenn sich die endgültige Buchung eindeutig zuordnen lässt.'))
-  panel.append(button('Kategorie wählen …',pickCategory))
+  const actions=node('div','','actions')
+  panel.append(actions)
   function assign(category){
     refresh({endpoint:'category',body:{key:r.key,year:Number(r.booking_date.slice(0,4)),category,previous:r.category}})
   }
-  if(single&&!r.category.length&&suggested?.length)
-    panel.append(button('„'+path(suggested)+'“ übernehmen',()=>assign(suggested)))
-  if(single&&r.manual)panel.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
-  if(single&&r.can_rule)panel.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
+  if(!many)actions.append(button('Kategorie wählen …',pickCategory,true))
+  if(single&&!r.category.length&&!r.pair&&r.suggestion?.length)
+    actions.append(button('„'+path(r.suggestion)+'“ übernehmen',()=>assign(r.suggestion)))
+  const read=rows.some(x=>!x.read)
+  actions.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
+  if(single&&r.filter_conflict)actions.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
+  if(single&&r.filter_id)actions.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
+  if(single&&r.manual)actions.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
+  if(single&&r.can_rule)actions.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
   panel.scrollTop=0
 }
 function sources(panel){
@@ -879,44 +982,64 @@ function reports(){
   }
 }
 
+// Loads the ledger of this server again. It never starts a bank refresh.
+el('retry').onclick=()=>{
+  announce('Daten werden geladen …',el('failed').firstChild)
+  refresh()
+}
 el('columns').onclick=()=>{
   const panel=popup('Spalten')
-  const persist=()=>{
+  function draw(focus){
     try{localStorage.setItem(storage,JSON.stringify(columns));localStorage.setItem('bank-sinatra.columns-v2','1')}catch{}
-    if(!columns.includes(sort)&&(sort!=='booking_date'||direction!==-1)){
-      sortTransactions('booking_date',-1)
-    }else table()
-    draw()
+    if(!columns.includes(sort)&&sort!=='booking_date')sortTransactions('booking_date',-1)
+    else table()
+    list()
+    // Every change rebuilds the rows. Stay on the control just used.
+    const target=panel.querySelector(focus)
+    ;(target.disabled?target.parentElement.querySelector('button:enabled'):target).focus()
   }
-  function draw(){
-    panel.replaceChildren()
-    for(const k of new Set([...columns,...Object.keys(labels)])){
-      const line=node('div','','line')
-      const label=node('label'),check=node('input')
-      check.type='checkbox'
-      check.checked=columns.includes(k)
-      check.disabled=k==='amount'
-      check.onchange=()=>{
-        columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
-        persist()
-      }
-      label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':labels[k])
-      line.append(label)
-      const i=columns.indexOf(k)
-      if(i>0){
-        const move=button('Nach links',()=>{
-          columns.splice(i,1)
-          columns.splice(i-1,0,k)
-          persist()
-        })
-        move.setAttribute('aria-label','Spalte '+labels[k]+' nach links verschieben')
-        line.append(move)
-      }
-      panel.append(line)
+  function line(k){
+    const row=node('div','','line'),label=node('label'),check=node('input')
+    row.dataset.column=k
+    check.type='checkbox'
+    check.checked=columns.includes(k)
+    check.disabled=k==='amount'
+    check.onchange=()=>{
+      columns=check.checked?[...columns,k]:columns.filter(c=>c!==k)
+      draw('[data-column='+k+'] input')
     }
-    panel.append(button('Standard wiederherstellen',()=>{columns=defaults.slice();persist()}))
+    label.append(check,k==='party'?labels[k]+' (mit Verwendungszweck)':k==='name'?'Name (ohne Verwendungszweck)':
+      k==='booking_date'&&grouped()?labels[k]+' (steht in den Tagesüberschriften)':labels[k])
+    row.append(label)
+    panel.append(row)
+    return row
   }
-  draw()
+  function list(){
+    panel.replaceChildren(node('small','Die oberste Spalte steht in der Liste ganz links.'+
+      (grouped()&&columns.includes('booking_date')?' Das Datum bekommt eine eigene Spalte, sobald die Liste nicht nach Tagen gruppiert ist.':'')))
+    columns.forEach((k,i)=>{
+      const row=line(k)
+      for(const [arrow,to,side] of [['↑',i-1,'links'],['↓',i+1,'rechts']]){
+        const move=button(arrow,()=>{
+          columns.splice(i,1)
+          columns.splice(to,0,k)
+          draw('[data-column='+k+'] [data-to='+side+']')
+        })
+        move.dataset.to=side
+        move.title='Spalte '+labels[k]+' weiter nach '+side
+        move.setAttribute('aria-label',move.title)
+        move.disabled=!columns[to]
+        row.append(move)
+      }
+    })
+    const more=Object.keys(labels).filter(k=>!columns.includes(k))
+    if(more.length)panel.append(node('h3','Weitere Spalten'))
+    more.forEach(line)
+    const reset=button('Standard wiederherstellen',()=>{columns=defaults.slice();draw('#columnReset')})
+    reset.id='columnReset'
+    panel.append(reset)
+  }
+  list()
 }
 el('keys').onclick=()=>bankViews.help()
 document.onkeydown=e=>{
@@ -941,7 +1064,8 @@ document.onkeydown=e=>{
     e.preventDefault()
     const rows=Array.from(selected,i=>shown[i])
     setRead(rows)
-  }else if(e.key==='Escape'){selectAll(false);el('list').focus()}
+  }else if(e.key==='Escape'&&drill&&!selected.size)bankViews.closeGroup()
+  else if(e.key==='Escape'){selectAll(false);el('list').focus()}
   else if(e.target===el('list')&&mod&&e.key.toLowerCase()==='a'){
     e.preventDefault()
     selectAll(true)
@@ -954,7 +1078,7 @@ function refreshRows(result){
     const p=Object.hasOwn(result.schedule||{},a.name)?result.schedule[a.name]:null
     const age=(Date.now()-Date.parse(a.direct.at))/3600000
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
-    const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due?'Freigabe fällig':''
+    const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due||p?.paused?'Freigabe fällig':''
     const doc=p?.statement
     const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received&&!doc.not_expected?1:0
     return {a,p,issue,doc,rank}
@@ -967,16 +1091,24 @@ async function updateRefreshBadge(){
     const result=await (await request('fints')).json()
     if(locked)return
     const rows=refreshRows(result)
-    const n=rows.filter(r=>r.issue).length
-    const docs=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
-    b.textContent=result.schedule_stale?'Bankabruf · Status veraltet':'Bankabruf'+(n?' · '+n+' Konten offen':'')+(docs?' · '+docs+' Auszüge offen':'')
-  }catch{b.textContent='Bankabruf · Status fehlt'}
+    const open=openReads(rows).map(([n,one,many])=>counted(n,one,many))
+    const label=result.schedule_stale?['Status veraltet']:open
+    b.textContent=['Bankabruf',...label].join(' · ')
+    b.title=['Bankabruf',...result.schedule_stale?label:open.map(x=>x+' offen')].join(' · ')
+  }catch{b.title=b.textContent='Bankabruf · Status fehlt'}
+  b.setAttribute('aria-label',b.title)
+}
+// Account balances come first. Statements are counted on their own.
+function openReads(rows){
+  return [[rows.filter(r=>r.issue).length,'Konto','Konten'],
+    [rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length,'Auszug','Auszüge']].filter(([n])=>n)
 }
 setInterval(updateRefreshBadge,120000)
 el('bankRefresh').onclick=()=>{
   const panel=popup('Bankabruf')
   const status=node('div'),message=node('div'),challenge=node('div')
   status.setAttribute('aria-live','polite')
+  status.tabIndex=-1
   const start=button('Abruf starten',startRead,true)
   const queue=node('div','','readQueue')
   const history=node('div','','readHistory')
@@ -995,6 +1127,28 @@ el('bankRefresh').onclick=()=>{
     time.title=stamp(t)
     return time
   }
+  function due(t){
+    const time=relative(t)
+    time.textContent=time.textContent.replace(/^vor /,'Fällig seit ')
+    return time
+  }
+  const month=new Intl.DateTimeFormat('de-DE',{month:'long',year:'numeric'})
+  function period(text){
+    const [,year,quarter,number]=/^(\d{4})-(Q?)(\d{1,2})$/.exec(text)||[]
+    return !year?text:quarter?number+'. Quartal '+year:month.format(new Date(year,number-1))
+  }
+  // One explanation for all icons of the table, by click, tap or keyboard.
+  const tip=node('div','','infoTip')
+  tip.popover='auto'
+  function hint(text){
+    const info=button('ⓘ',()=>{tip.textContent=text})
+    info.className='infoHint'
+    info.title=text
+    info.setAttribute('aria-label','Hinweis zur Freigabe')
+    info.popoverTargetElement=tip
+    info.onblur=()=>tip.hidePopover()
+    return info
+  }
   const times=node('div','','refreshGrid')
   const summary=node('b')
   const filter=button('Nur offene',()=>{onlyOpen=!onlyOpen;showPlan(latest)})
@@ -1003,23 +1157,25 @@ el('bankRefresh').onclick=()=>{
   const heading=node('div','','refreshSummary')
   heading.append(summary,filter)
   const planTitle=node('summary')
-  plan.append(planTitle,heading,times)
+  plan.append(planTitle,heading,times,tip)
+  plan.hidden=true
   panel.append(banner,actions,queue,history,plan)
   const live=()=>!locked&&el('popup').open&&panel.contains(start)
   let timer,working=false,onlyOpen=false,latest,challengeId,finStarted=false,revision=0
   function showPlan(result){
     latest=result
     const rows=refreshRows(result)
-    const balances=rows.filter(r=>r.issue).length
-    const documents=rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length
-    const open=balances+documents
-    planTitle.textContent='Zeitplan aller Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
-    summary.textContent=result.schedule_stale?'Abrufplan veraltet':rows.length+' Konten · '+balances+' Kontoabrufe offen · '+documents+' Auszüge offen'
+    const open=openReads(rows).map(([n,one,many])=>counted(n,one,many)+' offen')
+    plan.hidden=false
+    planTitle.textContent=['Zeitplan aller Konten',...result.schedule_stale?['Status veraltet']:open.length?open:['Nichts offen']].join(' · ')
+    summary.textContent=counted(rows.length,'Konto','Konten')
     filter.textContent=onlyOpen?'Alle anzeigen':'Nur offene'
-    filter.disabled=!open&&!onlyOpen
+    filter.disabled=!open.length&&!onlyOpen
+    // The status is polled. Do not take away an explanation that is being read.
+    if(tip.matches(':popover-open'))return
     const table=node('table')
     const head=table.createTHead().insertRow()
-    for(const text of ['Konto','Kontostand','Stand vom','Nächster Abruf','Freigabe · Daten','Auszug','Freigabe · Auszug']){
+    for(const text of ['Konto','Kontostand','Stand','Nächster Abruf','Freigabe · Daten','Auszug','Freigabe · Auszug']){
       const th=node('th',text);th.scope='col';head.append(th)
     }
     const body=table.createTBody()
@@ -1032,46 +1188,51 @@ el('bankRefresh').onclick=()=>{
       row.insertCell().append(relative(a.direct.at))
       const next=p?.next_at||p?.due_at
       const slot=row.insertCell()
-      slot.append(p?.owner_required?'Manuell starten':p?.paused?'Mit Freigabe':p?.weekly_due?'Jetzt':relative(next))
+      slot.append(p?.owner_required?'Manuell starten':p?.paused?'Mit Freigabe':p?.weekly_due?'Jetzt':due(next))
       if(p?.rhythm)slot.append(node('small',p.rhythm))
       const auth=row.insertCell()
-      auth.textContent=p?.paused?'Freigabe nötig':p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
-      if(p?.renew_at){
-        const info=node('span',' ⓘ','renewInfo')
-        info.tabIndex=0
-        const until=new Date(p.renew_at)
-        const tip='Enable Banking · Zugriff bis '+until.toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.'
-        info.setAttribute('aria-label',tip)
-        info.title=tip
-        auth.append(info)
-      }
+      // Approvals appear when they are needed. Explain a possible one on request.
+      const optional=/^(.+) möglich$/.exec(p?.auth)?.[1]
+      auth.textContent=p?.paused?'Freigabe nötig':optional||p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
+      const hints=[]
+      if(optional&&!p.paused)hints.push('Manchmal verlangt die Bank beim Abruf '+
+        ({App:'eine Freigabe in ihrer App',mTAN:'einen Code per SMS',BestSign:'eine Freigabe mit BestSign'}[optional]||'eine Freigabe ('+optional+')')+'.')
+      if(p?.renew_at)hints.push('Enable Banking · Zugriff bis '+new Date(p.renew_at).toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.')
+      if(hints.length)auth.append(auth.textContent&&' ',hint(hints.join('\n')))
       const receipt=row.insertCell()
       if(doc){
         const label=doc.not_expected?'Kein Umsatz':doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
         receipt.append(node('span',label,'refreshPill '+(doc.received?'ok':doc.overdue?'late':'unknown')),
-          node('small',doc.period))
+          node('small',period(doc.period)))
       }else receipt.textContent='–'
       row.insertCell().textContent=p?.documents==='Gemeinsamer Login'?'':p?.documents||''
     }
-    times.replaceChildren(table)
+    keepFocus(times,()=>times.replaceChildren(table))
   }
   function showChallenge(batch){
     if(batch?.challenge===challengeId)return
     challengeId=batch?.challenge
+    if(challenge.contains(document.activeElement))status.focus({preventScroll:true})
     challenge.replaceChildren()
     if(!challengeId)return
     const code=node('input')
     code.type='password';code.inputMode='numeric';code.autocomplete='one-time-code'
     code.maxLength=6;code.placeholder='SMS-Code';code.setAttribute('aria-label','SMS-Code')
     const send=button('Code bestätigen',async()=>{
-      if(!/^\d{6}$/.test(code.value)){code.focus();return}
+      const complete=/^\d{6}$/.test(code.value)
+      message.textContent=complete?'':'Der SMS-Code hat sechs Ziffern.'
+      if(!complete)return code.focus()
       send.disabled=true
       try{
         await post({action:'answer',challenge:batch.challenge,code:code.value})
         code.value=''
-        if(live()&&challengeId===batch.challenge)challenge.textContent='Code übermittelt'
+        if(live()&&challengeId===batch.challenge){
+          status.focus({preventScroll:true})
+          challenge.textContent='Code übermittelt'
+        }
       }catch{send.disabled=false;message.textContent='Code konnte nicht übermittelt werden.'}
     },true)
+    code.onkeydown=e=>{if(e.key==='Enter'&&!send.disabled)send.click()}
     challenge.append(code,send)
     code.focus()
   }
@@ -1094,7 +1255,7 @@ el('bankRefresh').onclick=()=>{
     afterSms:'Nach dem SMS-Code wurde keine Kontoübersicht erkannt.',
     approval:'Die App-Freigabe konnte nicht bestätigt werden.'}
   const steps={portfolio:'Depotbestand lesen',phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
-    raisinForm:'Anmeldeseite öffnen',raisinLogin:'Warte auf SMS-Feld oder Kontoübersicht',afterSms:'SMS-Code prüfen',
+    raisinForm:'Anmeldeseite öffnen',raisinLogin:'Anmeldung prüfen',afterSms:'SMS-Code prüfen',
     approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
     wealth:'Vermögensübersicht erstellen',cash:'Kontoauszug erstellen',validate:'Depot prüfen',
@@ -1116,7 +1277,8 @@ el('bankRefresh').onclick=()=>{
     const readers=running?(batch.status==='queued'?pending:batch.readers||pending):batch.next
     const active=batch.active, phase=steps[batch.step]
     const retry=batch.status==='failed'
-    const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':outcomes[result]
+    const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':
+      result==='staged'&&!running?'Noch nicht gespeichert':outcomes[result]
     start.hidden=running
     start.disabled=working||!readers
     start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
@@ -1124,7 +1286,7 @@ el('bankRefresh').onclick=()=>{
       (batch.step==='bestSign'||batch.sources?.[active]==='miles'?'Bitte BestSign prüfen.':'Bitte die Freigabe in der Bank-App prüfen.'):'')
     banner.classList.toggle('needsAction',!!prompt)
     let title=retry?'Letzter Abruf unvollständig':batch.status==='done'?'Letzter Abruf abgeschlossen':'Manueller Abruf'
-    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Keine Aufgaben verfügbar.'
+    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Zurzeit gibt es nichts abzurufen.'
     if(running){
       title=active==='delivery'?'Auszüge speichern':active?task(active,batch)[0]:'Abruf startet …'
       hint=prompt||phase||(active==='delivery'?'Übertragung läuft …':active==='DKB'?'Bitte DKB-App prüfen.':'Anmeldung und Abruf laufen …')
@@ -1187,17 +1349,17 @@ el('bankRefresh').onclick=()=>{
       }
       else{
         start.disabled=!!busy
-        status.textContent=busy?'FinTS läuft · Bank-App prüfen':finStarted?
+        announce(busy?'FinTS läuft · Bank-App prüfen':finStarted?
           ['accounts','miles'].map((key,i)=>(i?'Karte':'Konten')+' · '+
-          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte'
+          ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte',status)
       }
       if(busy)start.disabled=true
       timer=setTimeout(poll,running||busy?1500:30000)
     }catch{
       if(!live()||id!==revision)return
       delete status.dataset.title
-      status.textContent='Abrufstatus nicht erreichbar.'
-      showChallenge(null)
+      // Keep a code the owner is typing. The next answer decides about it.
+      announce('Abrufstatus nicht erreichbar.',status)
       start.disabled=true
       timer=setTimeout(poll,5000)
     }
@@ -1211,6 +1373,7 @@ el('bankRefresh').onclick=()=>{
     revision++
     clearTimeout(timer)
     start.disabled=true
+    status.focus({preventScroll:true})
     message.textContent='Start läuft …'
     const group=latest.batch_enabled
     try{
@@ -1237,12 +1400,7 @@ el('year').onchange=()=>{
   filterChanged()
 }
 el('search').oninput=()=>render()
-el('resetFilters').onclick=()=>{
-  filter='all'
-  category=[]
-  el('search').value=''
-  advanced.reset()
-}
+el('resetFilters').onclick=clearFilters
 el('clear').onclick=()=>{category=[];render()}
 
 function tone(parts){
@@ -1254,7 +1412,7 @@ function tone(parts){
 function pickCategory(explicit){
   const rows=Array.isArray(explicit)?explicit:Array.from(selected,i=>shown[i])
   if(!rows.length||rows.length>5000||rows.some(informational))return
-  const panel=popup(rows.length===1?'Kategorie wählen':rows.length+' Buchungen kategorisieren')
+  const panel=popup(rows.length===1?'Kategorie wählen':whole(rows.length)+' Buchungen kategorisieren')
   const search=node('input')
   search.type='search'
   search.placeholder='Kategorie suchen'
@@ -1305,6 +1463,10 @@ function pickCategory(explicit){
 el('settings').onclick=()=>bankViews.settings()
 el('rules').onclick=()=>bankCategories.manageRules()
 for(const id of ['transactions','trend','breakdown']){
-  el(id).onclick=()=>{mode=id;render()}
+  el(id).onclick=()=>{
+    if(drill&&id==='breakdown')return bankViews.closeGroup()
+    mode=id
+    render()
+  }
 }
 refresh()

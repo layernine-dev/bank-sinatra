@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -23,6 +24,7 @@ LOGIN = ORIGIN + '/amazon/login'
 TRANSACTIONS = ORIGIN + '/amazon/transactions'
 DOCUMENTS = 'https://prod-de-mbgdcs-documents01.s3.eu-west-1.amazonaws.com/documents/'
 CLI = site.BOT + [site.ARDIA]
+PAUSED = site.STATE.with_name('amazon-paused')
 MONTHS = 'JANUAR FEBRUAR MÄRZ APRIL MAI JUNI JULI AUGUST SEPTEMBER OKTOBER NOVEMBER DEZEMBER'.split()
 
 
@@ -35,7 +37,7 @@ def browse(*args, script=None):
     response = subprocess.run(cmd, input=script, capture_output=True, text=True, cwd='/var/tmp', timeout=60)
     if response.returncode:
         raise RuntimeError(f'Ardia {args[0]} failed on the Amazon Visa portal')
-    return json.loads(response.stdout.strip().splitlines()[-1])['data']
+    return json.loads(response.stdout.strip().split('\n')[-1])['data']
 
 
 def run(source):
@@ -53,6 +55,10 @@ def new_tab(existing, prefix):
                 browse('tab', key)
                 return key
         time.sleep(.25)
+    # A redirect to another host still leaves a tab behind.
+    fresh = [key for key in tabs() if key not in existing]
+    if len(fresh) == 1:
+        close(fresh[0])
     raise RuntimeError('Expected Openbank Pay tab did not appear')
 
 
@@ -72,6 +78,13 @@ def login():
       await page.fill('input[placeholder="E-Mail-Adresse eingeben"]',{email})
       await page.click('text=Weiter')
       await sleep(900)
+      if(new URL(await page.url()).origin!=={json.dumps(ORIGIN)}) throw Error('Unexpected origin')
+      await page.click('input[type=tel]')
+      return true
+    """)
+    # The PIN field may submit itself. Pause scheduled reads until the portal confirms the login.
+    PAUSED.touch(mode=0o600)
+    run(f"""
       if(new URL(await page.url()).origin!=={json.dumps(ORIGIN)}) throw Error('Unexpected origin')
       await page.click('input[type=tel]')
       for(const n of {pin}) await page.press(n)
@@ -138,10 +151,10 @@ def amount(text):
     return Decimal(text.rstrip('€').strip().replace('.', '').replace(',', '.'))
 
 
-def publish(data):
+def publish(data, today):
     if data['more'] or not data['rows']:
         raise ValueError('Incomplete transaction window')
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.AMAZON)
     account['balances'] = [dict(currency='EUR', amount=bank.money(-amount(data['balance'])))]
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
@@ -149,10 +162,9 @@ def publish(data):
     copies = Counter()
     for month, label_day, merchant, amount_text, pending in data['rows']:
         if label_day in ('Heute', 'Gestern'):
-            day = (date.today() - timedelta(days=int(label_day == 'Gestern'))).isoformat()
+            day = (today - timedelta(days=int(label_day == 'Gestern'))).isoformat()
         else:
             if month == 'DIESER MONAT':
-                today = date.today()
                 y, m = today.year, today.month
             else:
                 label, year = month.split()
@@ -229,6 +241,12 @@ def statement():
 def collect(with_statement):
     if with_statement and os.environ.get('BANK_OWNER_STARTED') != '1':
         raise SystemExit('Amazon Visa statements require an owner-started batch')
+    # The portal labels recent rows relative to the current day. Never read across midnight.
+    now = datetime.now()
+    left = (datetime.combine(now.date() + timedelta(days=1), datetime.min.time()) - now).total_seconds()
+    if left < 120:
+        time.sleep(left + 1)
+    today = date.today()
     existing = tabs()
     subprocess.run(CLI + ['open-visible', TRANSACTIONS], cwd='/var/tmp', capture_output=True, check=True, timeout=30)
     tab = new_tab(existing, ORIGIN + '/')
@@ -249,9 +267,13 @@ def collect(with_statement):
                 raise SystemExit('Amazon Visa session expired')
             login()
             page = wait_read(session, 'dashboard')
+        PAUSED.unlink(missing_ok=True)
         if page == 'dashboard':
             run("await page.click('text=Alle anzeigen');return true")
-        publish(transactions())
+        data = transactions()
+        if date.today() != today:
+            raise RuntimeError('The day changed during the Amazon Visa read')
+        publish(data, today)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         if with_statement and (targets is None or site.AMAZON in targets):
             statement()
@@ -260,18 +282,20 @@ def collect(with_statement):
         close(tab)
 
 
+def stop(*_):
+    # Close the tab first. A repeated request must not interrupt that.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit('Amazon Visa read terminated')
+
+
 if __name__ == '__main__':
     os.umask(0o077)
+    signal.signal(signal.SIGTERM, stop)
     scheduled = sys.argv[1:] == ['--transactions']
     if not scheduled and (sys.argv[1:] or os.environ.get('BANK_OWNER_STARTED') != '1'):
         raise SystemExit('Use --transactions or start the statement batch')
-    state = site.STATE.parent
-    paused = state / 'amazon-paused'
-    with (state / 'amazon.lock').open('a') as lock:
+    with site.STATE.with_name('amazon.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if scheduled and paused.exists():
-            raise SystemExit('Amazon Visa paused until the owner-started batch succeeds')
-        # Fail closed on interruption or an unexpected login challenge.
-        paused.touch(mode=0o600)
+        if scheduled and PAUSED.exists():
+            raise SystemExit('Amazon Visa paused until an owner-started read signs in')
         collect(with_statement=not scheduled)
-        paused.unlink()

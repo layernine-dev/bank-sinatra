@@ -4,11 +4,15 @@ window.bankCategories=(()=>{
   const id=JSON.stringify
   const compare=new Intl.Collator('de',{numeric:true}).compare
   let order=new Map(), rendered, cache=new WeakMap()
-  try{
-    const entries=JSON.parse(localStorage.getItem(storageKey))
-    if(Array.isArray(entries))for(const [k,v] of entries)
-      if(typeof k==='string'&&Array.isArray(v)&&v.every(s=>typeof s==='string'))order.set(k,v)
-  }catch{}
+  function readOrder(){
+    try{
+      const entries=JSON.parse(localStorage.getItem(storageKey))
+      order=new Map()
+      if(Array.isArray(entries))for(const [k,v] of entries)
+        if(typeof k==='string'&&Array.isArray(v)&&v.every(s=>typeof s==='string'))order.set(k,v)
+    }catch{}
+  }
+  readOrder()
 
   function select(label,options,current){
     const field=node('select')
@@ -93,7 +97,7 @@ window.bankCategories=(()=>{
         if(child.target&&eligible(child.parts)){
           const n=counts.get(child.key)
           const editButton=action(n===1?'Regel · 1':n?'Regeln · '+n:'Regel','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
-          editButton.className='catEdit'
+          editButton.className=n?'catEdit used':'catEdit'
           line.append(editButton)
         }
         parent.append(line)
@@ -110,6 +114,8 @@ window.bankCategories=(()=>{
 
   function sortDialog(){
     const box=view('Kategorien sortieren')
+    // Another tab may have sorted a different level in the meantime.
+    readOrder()
     const levelsInTree=catalog(data.categories).branches
     const branches=levelsInTree.filter(b=>b.items.length>1)
     if(!branches.length){
@@ -218,7 +224,7 @@ window.bankCategories=(()=>{
       const stop=Math.min(start+40,rows.length)
       while(start<stop)container.append(make(rows[start++]))
       if(start<rows.length){
-        const next=button('Weitere anzeigen · '+(rows.length-start)+' übrig',()=>{
+        const next=button('Weitere anzeigen · '+whole(rows.length-start)+' übrig',()=>{
           const index=container.children.length-1
           next.remove()
           more()
@@ -289,9 +295,10 @@ window.bankCategories=(()=>{
     field.onchange=()=>{setup();changed()}
     setup(condition)
     function read(){
-      const value=input.value.trim()
+      // Copied rows can contain tabs, which the server rejects.
+      const value=input.value.replace(/[\t\n\v\f\r\u2028\u2029]+/g,' ').trim()
       let error=value?'':'Bitte gib einen Wert ein.'
-      if(value&&/[\p{Cc}\p{Cf}\p{Cs}]/u.test(value.replace(/\s/g,'')))
+      if(/[\p{Cc}\p{Cf}\p{Cs}\p{Co}]/u.test(value))
         error='Der Text enthält unsichtbare Zeichen. Bitte gib ihn erneut ein.'
       if(value&&field.value==='amount'&&!/^\d{1,12}([.,]\d{1,2})?$/.test(value))
         error=/^\d{13}/.test(value)?'Bitte gib höchstens zwölf Stellen vor dem Komma ein.':
@@ -387,11 +394,11 @@ window.bankCategories=(()=>{
           refresh({endpoint:'filters',body:{...body,preview:false,revision:report.revision}})
         },true)
         result.replaceChildren(node('strong',title),node('p',describe(current,labels)),
-          node('p','Alle Jahre · '+report.count+(report.count===1?' Änderung':' Änderungen')),
+          node('p','Alle Jahre · '+counted(report.count,'Änderung','Änderungen')),
           node('small','Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang.'))
-        if(report.protected)result.append(node('p',(report.protected===1?'Eine Buchung bleibt':report.protected+' Buchungen bleiben')+
+        if(report.protected)result.append(node('p',(report.protected===1?'Eine Buchung bleibt':whole(report.protected)+' Buchungen bleiben')+
           ' unverändert, z. B. bei manueller Zuordnung, Vormerkung oder Umbuchung.'))
-        if(report.conflicts)result.append(node('p',(report.conflicts===1?'Eine Buchung bleibt':report.conflicts+' Buchungen bleiben')+
+        if(report.conflicts)result.append(node('p',(report.conflicts===1?'Eine Buchung bleibt':whole(report.conflicts)+' Buchungen bleiben')+
           ' ohne Kategorie, weil mehrere Regeln verschiedene Kategorien vorschlagen.'))
         if(!report.count&&!deleting)result.append(node('p','Die Regel kann trotzdem künftige Buchungen zuordnen.'))
         if(deleting)result.append(node('p','Bisherige Zuordnungen dieser Regel entfallen, sofern keine andere Regel sie übernimmt.'))
@@ -478,17 +485,17 @@ window.bankCategories=(()=>{
       },true)
       result.replaceChildren(node('strong',category?'Neue Kategorie · '+path(category):'Regel für „'+path(r.rule)+'“ löschen'),
         node('p',(category?'Die Regel gilt für alle Jahre. ':'Die Regel entfällt für alle Jahre. ')+'Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'),
-        node('small',category?'Diese Regel hat Vorrang vor Bedingungsregeln. Wenn du sie später löschst, greifen passende Bedingungsregeln wieder.':
-          'Passende Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
-        node('p','Alle Jahre · Betroffene Buchungen · '+affected.length+' von '+rows.length))
-      if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+(eligibleRows.length-affected.length)))
+        node('small',category?'Diese Regel hat Vorrang vor Konto- und Bedingungsregeln. Wenn du sie später löschst, greifen passende Konto- und Bedingungsregeln wieder.':
+          'Passende Konto- oder Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
+        node('p','Alle Jahre · Betroffene Buchungen · '+whole(affected.length)+' von '+whole(rows.length)))
+      if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+whole(eligibleRows.length-affected.length)))
       if(category&&affected.some(x=>x.pair||x.source_conflict||x.filter_protected))
         result.append(node('p','Bitte prüfe die Buchungen genau. Diese Händlerregel kann auch mögliche Umbuchungen oder andere Buchungen erfassen, die von Bedingungsregeln ausgenommen sind.'))
       result.append(save)
       moreRows(result,affected,x=>{
         const row=booking({...x,after:category})
         if(category&&(x.filter_protected||x.pair||x.source_conflict))row.append(node('small','Bitte prüfe diese Buchung vor der Zuordnung.'))
-        if(!category)row.append(node('span',(path(x.category)||'Ohne Kategorie')+' → Passende Bedingungsregel oder ohne Kategorie'))
+        if(!category)row.append(node('span',(path(x.category)||'Ohne Kategorie')+' → Passende Konto- oder Bedingungsregel oder ohne Kategorie'))
         return row
       })
       result.scrollIntoView({block:'nearest'})
@@ -531,7 +538,7 @@ window.bankCategories=(()=>{
     function draw(){
       const q=search.value.trim().toLowerCase()
       const matches=merchants.filter(m=>(all.checked||m.r.rule)&&m.text.includes(q))
-      list.replaceChildren(node('small',matches.length+' Treffer'))
+      list.replaceChildren(node('small',whole(matches.length)+' Treffer'))
       moreRows(list,matches,({rows,r})=>{
         const b=button('',()=>snapshot===data?merchantEditor(rows):merchant(r))
         b.className='catRule'
@@ -545,7 +552,8 @@ window.bankCategories=(()=>{
       frame=requestAnimationFrame(draw)
     }
     all.onchange=draw
-    box.append(node('p','Wähle einen Empfänger oder Auftraggeber aus deinen Buchungen. Die Regel gilt in allen Jahren für denselben Namen, dasselbe Konto, dieselbe Währung und dieselbe Umsatzart.'),
+    box.append(node('p','Wähle einen Empfänger oder Auftraggeber aus deinen Buchungen.'),
+      explain('Die Regel gilt in allen Jahren für denselben Namen, dasselbe Konto, dieselbe Währung und dieselbe Umsatzart.'),
       search,label,list)
     if(data.loaded_years.length&&data.importedRules?.length&&window.openRuleImport){
       box.insertBefore(button('Regelvorschläge prüfen …',()=>window.openRuleImport()),search)
@@ -555,6 +563,7 @@ window.bankCategories=(()=>{
   const conflictCache=new WeakMap()
   function manageRules(tab=data?.ownerRules?.length?'owner':'filters'){
     if(!data)return
+    if(tab==='owner'&&!data.ownerRules?.length)tab='filters'
     const box=view('Automatische Regeln')
     const snapshot=data
     if(!conflictCache.has(data.rows))conflictCache.set(data.rows,data.rows.filter(r=>r.filter_conflict&&!informational(r)))
@@ -570,8 +579,9 @@ window.bankCategories=(()=>{
     box.append(tabs)
     tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true})
     if(tab==='owner'){
-      box.append(node('p','Die erste passende Regel gilt. Jede Zeile ist eine Alternative. Änderungen übernimmt der Agent.'),
-        node('small','Gezählt werden automatische Zuordnungen über alle Profile und Jahre. Bereits importierte Kategorien bleiben in der Regel erhalten.'))
+      box.append(node('p','Die erste passende Regel gilt. Änderungen übernimmt der Agent.'),
+        explain('Jede Zeile einer Regel ist eine Alternative. Die Zahl nennt die automatischen Zuordnungen über alle Profile und Jahre.',
+          'Bereits importierte Kategorien bleiben in der Regel erhalten.'))
       const counts=new Map()
       for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
       const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
@@ -579,7 +589,7 @@ window.bankCategories=(()=>{
       data.ownerRules.forEach((rule,i)=>{
         const detail=node('details')
         const count=counts.get(i+1)||0
-        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+count))
+        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+whole(count)))
         for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
         if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
         box.append(detail)
@@ -611,7 +621,8 @@ window.bankCategories=(()=>{
     const rules=data.filters||[], labels=accounts()
     const create=button('+ Regel anlegen',()=>editor([]),true)
     box.append(node('p','Mit einer Bedingungsregel kannst du zum Beispiel alle Ausgaben mit „Miete“ im Verwendungszweck der Kategorie „Wohnen“ zuordnen.'),
-      node('small','Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang vor Bedingungsregeln. Schlagen Bedingungsregeln verschiedene Kategorien vor, bleibt die Buchung ohne Kategorie.'))
+      explain('Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang vor Bedingungsregeln.',
+        'Schlagen Bedingungsregeln verschiedene Kategorien vor, bleibt die Buchung ohne Kategorie.'))
     if(rules.length<100)box.append(create)
     else box.append(node('p','Das Limit von 100 Bedingungsregeln ist erreicht. Lösche zuerst eine Regel, um eine neue anzulegen.'))
     if(rules.length){

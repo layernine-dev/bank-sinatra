@@ -3,6 +3,7 @@
 import fcntl
 import os
 from pathlib import Path
+import signal
 import sys
 
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
@@ -14,6 +15,12 @@ from portal_raisin import raisin
 from portal_schwaebisch import hall
 from portal_sutor import sutor
 from portal_trade_republic import tr
+
+
+def stop(*_):
+    # Sign out and close the tabs first. A repeated request must not interrupt that.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit('Portal read terminated')
 
 
 if __name__ == '__main__':
@@ -28,8 +35,12 @@ if __name__ == '__main__':
     if scheduled and provider == 'schwaebisch' and hasattr(site, 'hall_paid') and site.hall_paid():
         sys.exit(0)
     session.provider = provider
+    signal.signal(signal.SIGTERM, stop)
     with site.STATE.with_name('amazon.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if scheduled and session.unconfirmed_logins() >= 2:
+            # One slow page may be retried. More unattended logins could lock the account.
+            raise SystemExit(f'{provider} paused until an owner-started read signs in')
         try:
             if scheduled:
                 readers[provider](documents=False)

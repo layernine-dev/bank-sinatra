@@ -109,7 +109,7 @@ def collect(allow, batch):
     marker = Path('approval-required')
     if marker.exists() and not (allow or batch):
         raise SystemExit(CARD_NOTICE)
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.MILES)
     client = core.build_client()
     result = fetch(client, account, allow, batch)

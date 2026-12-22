@@ -55,16 +55,21 @@ if 'BANK_TOKEN_FILE' in os.environ:
 else:
     node = json.loads(subprocess.check_output(['tailscale', 'status', '--json']))['Self']
     address = next(ip for ip in node['TailscaleIPs'] if ':' not in ip)
-    hosts = {f'{name}:{port}' for name in (address, node['HostName'], node['DNSName'].rstrip('.'))}
+    # Browsers send lowercase names. The MagicDNS name can differ from the system name.
+    names = {address, node['HostName'], node['HostName'].lower(), node['DNSName'].rstrip('.'),
+             node['DNSName'].partition('.')[0]}
+    hosts = {f'{name}:{port}' for name in names if name}
+if port == 80:
+    hosts.update([name.rsplit(':', 1)[0] for name in hosts])
 
 
 def decisions():
-    return json.loads(choices.read_text()) if choices.exists() else {}
+    return json.loads(choices.read_bytes()) if choices.exists() else {}
 
 
 def report(name, default):
     path = os.getenv(name)
-    return json.loads(Path(path).read_text()) if path and Path(path).is_file() else default
+    return json.loads(Path(path).read_bytes()) if path and Path(path).is_file() else default
 
 
 
@@ -234,8 +239,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
 
 
 def valid(category):
+    # A lone surrogate is valid JSON, but no later response could encode it.
     return isinstance(category, list) and 0 < len(category) <= 32 and all(
-        isinstance(c, str) and c.strip() == c and 0 < len(c) <= 200 for c in category)
+        isinstance(c, str) and c.strip() == c and 0 < len(c) <= 200
+        and not any('\ud800' <= char <= '\udfff' for char in c) for c in category)
 
 
 class Conflict(Exception):
@@ -414,7 +421,7 @@ class Snapshot:
 
     def recategorize(self, updated):
         changed = {k for k in updated.keys() | self.choices.keys() if updated.get(k) != self.choices.get(k)}
-        updates = None if self.data.get('ownerRules') else self.categories.project(self.rows, updated, changed)
+        updates = self.categories.project(self.rows, updated, changed)
         if not self.valid():
             raise Conflict
         save_choices(updated)
@@ -649,7 +656,7 @@ def update(change, snapshot):
 
 def save_choices(current):
     temp = choices.with_suffix('.tmp')
-    with temp.open('w') as stream:
+    with temp.open('w', encoding='utf-8') as stream:
         stream.write(json.dumps(current, ensure_ascii=False))
         stream.flush()
         os.fsync(stream.fileno())
@@ -668,15 +675,16 @@ refresh_lock = threading.Lock()
 
 def refresh_status():
     path = refresh_dir / 'status'
-    state = json.loads(path.read_text()) if path.exists() else {}
-    if state.get('active') and time.monotonic() - state['started'] > 900:
+    state = json.loads(path.read_bytes()) if path.exists() else {}
+    # The clock restarts at boot. A later start time is from an earlier boot.
+    if state.get('active') and not 0 <= time.monotonic() - state['started'] <= 900:
         state['active'] = 'interrupted'
     state.pop('started', None)
     state['batch_enabled'] = os.getenv('BANK_BATCH') == '1'
     schedule = refresh_dir / 'schedule'
     if schedule.exists():
         if time.time() - schedule.stat().st_mtime < 900:
-            state['schedule'] = json.loads(schedule.read_text())
+            state['schedule'] = json.loads(schedule.read_bytes())
         else:
             state['schedule_stale'] = True
     return state
@@ -739,10 +747,11 @@ class Tailscale(HTTPConnection):
 
 
 def whois(peer):
+    source = f'{peer[0]}:{peer[1]}'
     try:
         client = Tailscale('local-tailscaled.sock', timeout=5)
         try:
-            client.request('GET', '/localapi/v0/whois?' + urlencode({'addr': f'{peer[0]}:{peer[1]}'}))
+            client.request('GET', '/localapi/v0/whois?' + urlencode({'addr': source}))
             response = client.getresponse()
             if response.status != 200:
                 raise ValueError
@@ -750,7 +759,7 @@ def whois(peer):
         finally:
             client.close()
     except FileNotFoundError:
-        return json.loads(subprocess.check_output(['tailscale', 'whois', '--json', peer[0]], timeout=5))
+        return json.loads(subprocess.check_output(['tailscale', 'whois', '--json', source], timeout=5))
 
 
 def static_file(path, stamp):
@@ -790,6 +799,11 @@ def versioned_index():
     return body
 
 
+class Server(ThreadingHTTPServer):
+    # Up to Python 3.14 the default is five, which stalls bursts of parallel requests.
+    request_queue_size = 128
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 20
     protocol_version = 'HTTP/1.1'
@@ -805,6 +819,19 @@ class Handler(BaseHTTPRequestHandler):
                         409: 'Die Daten haben sich geändert. Bitte lade die Ansicht neu.',
                         503: 'Die Daten sind vorübergehend nicht verfügbar. Bitte versuche es später erneut.'}
         super().send_error(code, explain=explanations.get(code, 'Die Anfrage konnte nicht verarbeitet werden.'))
+
+    def version_string(self):
+        return 'Bank Sinatra'
+
+    def send_response(self, code, message=None, cache='no-store'):
+        super().send_response(code, message)
+        # Other sites can embed these URLs from an authorized device. Keep the
+        # referrer policy at same-origin: no-referrer would turn Origin into null.
+        self.send_header('Cache-Control', cache)
+        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'same-origin')
+        self.send_header('Cross-Origin-Resource-Policy', 'same-origin')
 
     @property
     def scheme(self):
@@ -852,13 +879,11 @@ class Handler(BaseHTTPRequestHandler):
         if not compressed and len(body) > 1024 and self.accepts_gzip():
             body = gzip.compress(body, compresslevel=1)
             compressed = True
-        self.send_response(status)
+        self.send_response(status, cache='private, max-age=31536000, immutable' if immutable else 'no-store')
         if compressed:
             self.send_header('Content-Encoding', 'gzip')
         self.send_header('Vary', 'Accept-Encoding')
-        self.send_header('Cache-Control', 'private, max-age=31536000, immutable' if immutable else 'no-store')
         self.send_header('Content-Type', mime if mime.startswith('font/') else mime + '; charset=utf-8')
-        self.send_header('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         view = memoryview(body)
@@ -866,13 +891,14 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(view[offset:offset + 65536])
 
     def login(self, failed=False):
-        error = '<p role="alert">Zugangsschlüssel ungültig. Bitte versuche es erneut.</p>' if failed else ''
+        error = '<p id="error" role="alert">Zugangsschlüssel ungültig. Bitte versuche es erneut.</p>' if failed else ''
+        state = ' aria-invalid="true" aria-describedby="error"' if failed else ''
         html = f"""<!doctype html><html lang="de"><meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <title>Bank Sinatra</title><link rel="stylesheet" href="/style.css">
             <body class="login"><form method="post" action="/session">
             <h1>Bank Sinatra</h1>{error}<label>Zugangsschlüssel
-            <input type="password" name="token" autocomplete="current-password" required></label>
+            <input type="password" name="token" autocomplete="current-password" required autofocus{state}></label>
             <button>Anmelden</button></form></body></html>"""
         self.send(html.encode(), 'text/html', status=403 if failed else 200)
 
@@ -890,7 +916,10 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get('Transfer-Encoding') or self.headers.get('Content-Length', '0') != '0':
             return self.send_error(400)
-        url = urlsplit(self.path)
+        try:
+            url = urlsplit(self.path)
+        except ValueError:
+            return self.send_error(400)
         if token and url.path == '/style.css' and not url.query and self.headers.get('Host') in self.server.hosts:
             return self.asset(root / 'style.css', 'text/css')
         if not self.authorized():
@@ -898,12 +927,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self.login()
             return self.send_error(403)
         if url.path == '/api/v1/fints' and refresh_dir:
-            result = refresh_status()
-            if url.query == 'batch=1' and result['batch_enabled']:
-                try:
+            try:
+                result = refresh_status()
+                if url.query == 'batch=1' and result['batch_enabled']:
                     result['batch'] = batch_request({'action': 'status'})
-                except (Conflict, OSError):
-                    return self.send_error(503)
+            except (Conflict, OSError, ValueError):
+                return self.send_error(503)
             return self.send(json.dumps(result).encode())
         if url.path == '/api/v1/version':
             try:
@@ -975,7 +1004,6 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header('Set-Cookie', f'bs={session}; HttpOnly; SameSite=Strict; Path=/{secure}')
                 self.send_header('Location', '/')
                 self.send_header('Content-Length', '0')
-                self.send_header('Cache-Control', 'no-store')
                 self.end_headers()
                 return
             if not self.authorized():
@@ -1028,7 +1056,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send_error(503)
         except Conflict:
             return self.send_error(409)
-        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             return self.send_error(400)
         self.send(encoded(result))
 
@@ -1040,7 +1068,7 @@ def start_tls():
     tls_port = int(os.environ['BANK_TLS_PORT'])
     if not 1 <= tls_port <= 65535 or tls_port == port:
         raise ValueError
-    server = ThreadingHTTPServer((address, tls_port), Handler)
+    server = Server((address, tls_port), Handler)
     server.hosts = {f'{name.rsplit(":", 1)[0]}:{tls_port}' for name in hosts}
     if tls_port == 443:
         server.hosts.update(name.rsplit(':', 1)[0] for name in hosts)
@@ -1053,7 +1081,7 @@ def start_tls():
 
 
 if __name__ == '__main__':
-    server = ThreadingHTTPServer((address, port), Handler)
+    server = Server((address, port), Handler)
     server.hosts = hosts
     if os.getenv('BANK_TLS_PORT'):
         try:

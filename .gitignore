@@ -17,6 +17,14 @@ banking_site.py
 *.csv
 *.ofx
 *.qif
+*.xml
+*.sta
+*.mt940
+*.xls*
+*.png
+*.jpg
+*.jpeg
+*.tar*
 *.log
 *.har
 *.zip

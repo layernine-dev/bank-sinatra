@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 
@@ -23,12 +24,15 @@ DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
 def window(data):
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.AMEX)
     today = date.today()
     months = 'jan feb mär apr mai jun jul aug sep okt nov dez'.split()
     copies = Counter()
     items = []
+    if data['previous']['rows'] and data['previous']['rows'] == data['current']['rows']:
+        # The portal can still show the current period after opening the previous one.
+        raise ValueError('Both Amex periods show the same rows')
     for label, status, merchant, price in data['previous']['rows'] + data['current']['rows']:
         if status not in ('', 'Gutschrift', 'Ausstehend'):
             raise ValueError('Unknown Amex transaction status')
@@ -49,6 +53,11 @@ def window(data):
     return dict(account=account, transactions=items)
 
 
+def content(pdf):
+    return subprocess.check_output(site.BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
+                                   cwd='/var/tmp', timeout=20)
+
+
 def publish(data):
     day = date.fromisoformat(data['day'])
     pdf = base64.b64decode(data['pdf'], validate=True)
@@ -57,7 +66,10 @@ def publish(data):
     snapshot = window(data)
     target = Path(f'{day} American Express.pdf')
     if target.exists() and target.read_bytes() != pdf:
-        raise ValueError('Conflicting Amex statement')
+        # Amex regenerates PDF metadata on each download, also for a file staged by the setup.
+        text = content(pdf)
+        if not text.strip() or text != content(target.read_bytes()):
+            raise ValueError('Conflicting Amex statement')
     bank.write(target, pdf, 0o600)
     store(snapshot)
 
@@ -102,7 +114,8 @@ def main():
             raise SystemExit('Amex login paused until a confirmed read succeeds')
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         documents = start is not None and (targets is None or site.AMEX in targets)
-        if start is not None or site.CARD_LOGIN:
+        # Without a completed setup the device is not registered and a login asks for approval.
+        if start is not None or (site.CARD_LOGIN and ready.exists()):
             if documents:
                 mode = '--statements'
             credentials = json.loads(site.CARDS.read_text())
@@ -110,17 +123,31 @@ def main():
             for key in ('openai_api_key', 'openai_model'):
                 if key in credentials:
                     payload[key] = credentials[key]
-        if start is None and site.CARD_LOGIN:
+        if start is None and payload:
+            # Stays after an interruption and after a login that Amex did not confirm.
             paused.touch(mode=0o600)
-        result = subprocess.run(site.BOT + [sys.executable, '-I',
-                                 str(Path(__file__).with_name('amex_reader.py')), mode],
-                                cwd='/var/tmp', input=json.dumps(payload), stdout=subprocess.PIPE, text=True)
+        # The reader has to close its tab before the lock is released. It stops when its input ends, which needs no
+        # permission to signal another user and also happens if this process is killed. The reader inherits the lock
+        # for that case, unless BOT closes extra descriptors as sudo does.
+        with subprocess.Popen(site.BOT + [sys.executable, '-I',
+                               str(Path(__file__).with_name('amex_reader.py')), mode], cwd='/var/tmp',
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+                              pass_fds=[lock.fileno()]) as reader:
+            reader.stdin.write(json.dumps(payload) + '\n')
+            reader.stdin.flush()
+            signal.signal(signal.SIGTERM, lambda *_: reader.stdin.close())
+            output = reader.stdout.read()
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+        result = subprocess.CompletedProcess(reader.args, reader.returncode, output)
+        if start is None and result.returncode and json.loads(output or '{}').get('unconfirmed_login') is False:
+            paused.unlink(missing_ok=True)
         if result.returncode == 75:
             if start is None:
                 raise SystemExit('Amex session unavailable')
             ready.unlink(missing_ok=True)
             raise SystemExit(75)
         result.check_returncode()
+        paused.unlink(missing_ok=True)
         data = json.loads(result.stdout)
         if not documents:
             snapshot = window(data)
@@ -129,7 +156,6 @@ def main():
         else:
             publish(data)
             ready.touch(mode=0o600)
-        paused.unlink(missing_ok=True)
 
 
 if __name__ == '__main__':

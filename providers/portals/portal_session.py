@@ -28,13 +28,13 @@ def command(*args, script=None):
     if p.returncode:
         # Never pass Ardia messages through: they can include script inputs.
         try:
-            code = json.loads(p.stdout.splitlines()[-1]).get('code')
+            code = json.loads(p.stdout.strip().split('\n')[-1]).get('code')
         except (ValueError, IndexError, AttributeError):
             code = None
         if not isinstance(code, str) or not re.fullmatch('[a-zA-Z_]{1,48}', code):
             code = f'exit {p.returncode}'
         raise RuntimeError(f'{provider} browser command failed: {args[0]} ({code})')
-    return json.loads(p.stdout.splitlines()[-1])['data']
+    return json.loads(p.stdout.strip().split('\n')[-1])['data']
 
 
 def run(source):
@@ -53,6 +53,10 @@ def select(before, origin):
                 owned.append(key)
                 return key
         time.sleep(.4)
+    # A redirect to another host still leaves a tab behind.
+    fresh = [key for key in tabs() if key not in before]
+    if len(fresh) == 1:
+        owned.append(fresh[0])
     raise RuntimeError(f'{provider} portal did not open')
 
 
@@ -89,8 +93,28 @@ def submit(origin, source):
         re.sub(r'\$(user|password|otp)', lambda m: json.dumps(values[m[1]]), source) + '\nreturn true')
 
 
+def login_marker():
+    return site.STATE.with_name(provider + '-unconfirmed')
+
+
+def unconfirmed_logins():
+    try:
+        return int(login_marker().read_text())
+    except FileNotFoundError:
+        return 0
+
+
+def sign_in(origin, fill, button):
+    """Submit a login that scheduled reads repeat. It counts as unconfirmed until the portal shows the account."""
+    button = json.dumps(button)
+    submit(origin, f"{fill};if(!await page.evaluate(()=>!!document.querySelector({button})))throw Error('button')")
+    # Everything before this point leaves the count unchanged. Nothing was submitted yet.
+    bank.write(login_marker(), str(unconfirmed_logins() + 1).encode(), 0o600)
+    submit(origin, f'await page.click({button})')
+
+
 def publish(name, balance, rows, *, sutor_positions=None):
-    account, = (a for a in map(json.loads, (bank.TARGET / bank.ACCOUNTS).read_text().splitlines())
+    account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == name)
     account['balances'] = [dict(currency='EUR', amount=bank.money(balance))]
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
@@ -123,13 +147,16 @@ def download(name, click, *, validate=None):
             path, = files
             pdf = subprocess.check_output(BOT + ['cat', str(path)], cwd='/var/tmp', timeout=15)
             if pdf.startswith(b'%PDF-') and b'%%EOF' in pdf[-1024:]:
-                if validate:
-                    name = validate(pdf)
-                target = Path(name)
-                if target.exists() and target.read_bytes() != pdf:
-                    raise ValueError('Conflicting statement')
-                bank.write(target, pdf, 0o600)
-                subprocess.run(BOT + ['rm', str(path)], cwd='/var/tmp', check=True)
+                try:
+                    if validate:
+                        name = validate(pdf)
+                    target = Path(name)
+                    if target.exists() and target.read_bytes() != pdf:
+                        raise ValueError('Conflicting statement')
+                    bank.write(target, pdf, 0o600)
+                finally:
+                    # Never keep a rejected statement in the download directory.
+                    subprocess.run(BOT + ['rm', str(path)], cwd='/var/tmp', check=True)
                 return pdf
         time.sleep(1)
     raise RuntimeError('No unambiguous PDF download')
@@ -153,7 +180,11 @@ REPLY = site.STORE / 'challenge.reply'
 def prompt(message):
     import grp
     import secrets
-    bank.write(PROMPT, json.dumps(dict(provider=provider, message=message, nonce=secrets.token_hex(16),
-                                       expires=time.time()+180)).encode(), 0o640)
-    if site.GROUP:
-        os.chown(PROMPT, -1, grp.getgrnam(site.GROUP).gr_gid)
+    import tempfile
+    # The callback service may read the prompt as soon as it appears.
+    with tempfile.NamedTemporaryFile('w', dir=PROMPT.parent, delete=False) as f:
+        json.dump(dict(provider=provider, message=message, nonce=secrets.token_hex(16), expires=time.time()+180), f)
+        if site.GROUP:
+            os.fchown(f.fileno(), -1, grp.getgrnam(site.GROUP).gr_gid)
+        os.fchmod(f.fileno(), 0o640)
+    os.replace(f.name, PROMPT)

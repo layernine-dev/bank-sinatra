@@ -118,5 +118,4 @@ def raisin():
         run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu')?.click());await sleep(600)
           await page.evaluate(()=>[...document.querySelectorAll('a,button')].find(e=>e.textContent.trim()==='Abmelden')?.click())
           return true""")
-        if run("return await page.evaluate(()=>!!document.querySelector('#trigger-customerPrivateMenu'))"):
-            wait("location.pathname.startsWith('/de-de/login')")
+        wait("!document.querySelector('#trigger-customerPrivateMenu')||location.pathname.startsWith('/de-de/login')")

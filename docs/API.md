@@ -11,13 +11,17 @@ loopback mode. In that mode send `Authorization: Bearer <secret>` to 127.0.0.1
 with the configured port and matching Host. For remote use forward the same
 port over SSH. The web login posts a form to /session and receives an HttpOnly,
 SameSite=Strict cookie valid until server restart. Never expose the loopback
-HTTP listener to a network.
+HTTP listener to a network. Network mode accepts the node's address, system
+name, full DNS name and its first label as Host. It identifies devices, not
+programs. Any local account or service on the server host that connects to the
+node's own address is authorized as that node. Run it on a host you trust.
 
 Web writes require same-origin Origin. Native writes omit Origin and send
 `X-Bank-Sinatra: 1`. Send UTF-8 JSON with `Content-Type: application/json`
 (an optional charset must be utf-8) and a Content-Length of at most 2 MiB.
-Another media type returns 415. Successful API responses are marked
-no-store. Never log response bodies or tokens.
+Another media type returns 415. Only GET and POST are supported. All responses
+except versioned static files are marked no-store. Browsers may not embed
+responses in other sites or guess their type. Never log response bodies or tokens.
 
 An optional second HTTPS listener uses the same bind address and authorization.
 Set BANK_TLS_CERT and BANK_TLS_KEY to paths to a certificate chain and its
@@ -57,7 +61,7 @@ remove obsolete parts. Write responses do not include these hashes.
 
 ## GET /api/v1/data?year=YYYY
 
-The year selects bookings, PayPal payments and statement results.
+The year is always required and selects bookings and PayPal payments.
 Available years include PayPal payment years even before the first booking
 file for that year exists. Unverified notices remain outside Budget.
 Optional `from_year` and `to_year` override the selection with an inclusive
@@ -95,6 +99,8 @@ of year. The response includes these members.
 | categories | Ordered arrays of category path components. Empty row path means uncategorized |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
 | holdings | Per-source account, as_of, source, positions and history. Each position has name, quantity, price, currency and optional isin, quote_date, value and value_currency |
+| statements | Reserved. Always an empty array |
+| fints_refresh | Whether the optional owner-started refresh is configured |
 | audit | Latest reconciliation report. Without a report, only an empty checks array is returned |
 | private_diagnostics | Optional boolean indicating an explicitly configured report |
 | paypal | Optional observation window with as_of, payments and balances. Never add to row totals |
@@ -285,7 +291,7 @@ or stale rule returns 409. Reload before retrying.
 ## POST /api/v1/categories
 
 Send category as a nonempty array of up to 32 trimmed names of up to 200
-characters each. Repeating the same path is safe. Category writes and filter
+characters each. Text that UTF-8 cannot encode returns 400. Repeating the same path is safe. Category writes and filter
 saves return {} by default. With delta=true they can return version, scope,
 previous_revision, revision, full replacement rows for changed keys (including
 affected suggestions), categories and filters. Apply the whole delta only to
@@ -301,7 +307,7 @@ pages. Treat transport failure after a write as indeterminate and reload before 
 Only when fints_refresh is true, the authenticated GET /api/v1/fints reads
 volatile status. The fields accounts and miles are waiting, running, ok or
 failed. active is the current step, null on completion or interrupted after
-timeout. Results include completion timestamps accounts_at and miles_at.
+a timeout or restart. Results include completion timestamps accounts_at and miles_at.
 Use account direct.at for data freshness. Empty status means no recent run.
 An optional `schedule` maps account names to display strings `rhythm`, `auth`
 and `documents`, optional flags `paused`, `owner_required`, `weekly_due`, `waiting`, optional `next_at` and either

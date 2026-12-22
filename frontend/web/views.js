@@ -33,7 +33,9 @@ window.bankViews=(()=>{
       if(!Object.keys(graph).length)delete prefs.graphs[a.account_key]
     }else prefs[key]=value
   }
-  const visible=a=>(override(a).chart??prefs.chart)!==false
+  // Without a choice, a phone keeps its space for the list. A portfolio's history
+  // view has no list, so its chart starts open everywhere.
+  const visible=(a,depot)=>override(a).chart??prefs.chart??(!!depot||!phone.matches)
   const chartType=a=>override(a).type||prefs.type||'auto'
   const stamp=p=>date(p.date+'T12:00:00')
   const byDay=(a,b)=>a.date<b.date?-1:a.date>b.date?1:0
@@ -129,7 +131,7 @@ window.bankViews=(()=>{
     }))
     return formats.get(currency).format(value)
   }
-  const scale=new Intl.NumberFormat('de-DE',{maximumFractionDigits:4})
+  const scale=new Intl.NumberFormat('de-DE',{minimumFractionDigits:2,maximumFractionDigits:4,trailingZeroDisplay:'stripIfInteger'})
   let dispose=()=>{}
   function chart(points,currency,caption,flow,bar){
     const panel=el('chart'),last=points.length-1
@@ -140,11 +142,14 @@ window.bankViews=(()=>{
     const strip=node('div','','graph-strip')
     const svg=tag=>document.createElementNS('http://www.w3.org/2000/svg',tag)
     const graph=svg('svg'),baseline=svg('path'),positive=svg('path'),negative=svg('path'),marker=svg('path'),ticks=svg('g')
+    const above=svg('path'),below=svg('path')
     graph.setAttribute('aria-hidden','true')
     baseline.setAttribute('class','baseline')
     negative.setAttribute('class','outflow')
     marker.setAttribute('class','marker')
-    graph.append(baseline,positive,negative,marker,ticks)
+    above.setAttribute('class','tip')
+    below.setAttribute('class','tip outflow')
+    graph.append(baseline,positive,negative,above,below,marker,ticks)
     strip.append(graph)
     scroller.append(strip)
     plot.append(axis,scroller)
@@ -164,6 +169,16 @@ window.bankViews=(()=>{
       low=Math.min(low,Number(p.value))
       high=Math.max(high,Number(p.value))
     }
+    // One salary or purchase would flatten all other days. Limit the axis to
+    // twice the value that nine out of ten days stay below.
+    if(flow&&points.length>=10){
+      const sizes=points.map(p=>Math.abs(Number(p.value))).sort((a,b)=>a-b)
+      let limit=2*sizes[Math.floor(sizes.length*.9)]
+      const digit=10**Math.floor(Math.log10(limit||1))
+      limit=Math.ceil(limit/digit)*digit
+      if(limit&&high>1.5*limit)high=limit
+      if(limit&&low<-1.5*limit)low=-limit
+    }
     axis.append(node('span',scale.format(high)),node('span',low===high?'':scale.format(low)))
     let width=0,height=0,step=16,index=last,frame,drag
     const page=()=>Math.max(1,Math.floor(width/step)-1)
@@ -174,7 +189,7 @@ window.bankViews=(()=>{
       index=clamp(i)
       const p=points[index]
       const text=[stamp(p),p.alternatives?.length?valuation(p.value,currency):euros(p.value,currency),p.source&&sourceLabel(p.source),
-        p.count&&(p.count===1?'1 Buchung':p.count+' Buchungen')].filter(Boolean).join(' · ')
+        p.count&&counted(p.count,'Buchung','Buchungen')].filter(Boolean).join(' · ')
       details.textContent=details.title=text
       back.disabled=index===0
       forward.disabled=index===last
@@ -192,12 +207,17 @@ window.bankViews=(()=>{
       const end=clamp(Math.ceil((offset+width)/step)-1)
       if(x(index)<0||x(index)>width)mark(x(index)<0?Math.min(first+1,end):Math.max(first,end-1))
       else marker.setAttribute('d','M'+x(index)+' 0V'+height)
-      const paths=['',''],labels=document.createDocumentFragment()
+      const paths=['',''],tips=['',''],labels=document.createDocumentFragment()
       const interval=Math.ceil(112/step)
       for(let i=first;i<=end;i++){
         const point=points[i],v=Number(point.value),left=x(i,offset),top=y(v)
-        const segment=flow?'M'+left+' '+y(0)+'V'+top:'M'+left+' '+top+'h0'
-        paths[v<0?1:0]+=segment
+        const side=v<0?1:0
+        if(v>high||v<low){
+          // The bar goes on beyond the axis: a gap, then an arrowhead at the edge.
+          const edge=side?height:0,back=side?-1:1,half=Math.min(5,step/2-.5)
+          paths[side]+='M'+left+' '+y(0)+'V'+(edge+back*12)
+          tips[side]+='M'+(left-half)+' '+(edge+back*7)+'h'+2*half+'L'+left+' '+edge+'z'
+        }else paths[side]+=flow?'M'+left+' '+y(0)+'V'+top:'M'+left+' '+top+'h0'
         if((last-i)%interval===0){
           const label=svg('text')
           label.setAttribute('x',Math.max(37,Math.min(width-37,left)))
@@ -209,6 +229,8 @@ window.bankViews=(()=>{
       ticks.replaceChildren(labels)
       positive.setAttribute('d',paths[0])
       negative.setAttribute('d',paths[1])
+      above.setAttribute('d',tips[0])
+      below.setAttribute('d',tips[1])
     }
     function schedule(){if(!frame)frame=requestAnimationFrame(draw)}
     function move(i,paging=false){
@@ -276,7 +298,7 @@ window.bankViews=(()=>{
   let graphState
   function showGraph(a,depot){
     const panel=el('chart')
-    const open=visible(a)
+    const open=visible(a,depot)
     const source=depot||(open?cashSource(a||data):null)
     const type=chartType(a)
     if(graphState?.source===source&&graphState.account===a&&graphState.open===open&&
@@ -287,7 +309,7 @@ window.bankViews=(()=>{
       dispose()
       dispose=()=>{}
       const bar=node('div','','graph-bar')
-      const toggle=button(open?'Diagramm ausblenden':'Diagramm einblenden',()=>{
+      const toggle=button('Diagramm',()=>{
         configure(a,'chart',!open)
         showGraph(a,depot)
         if(!a||a.account_key)save()
@@ -378,7 +400,7 @@ window.bankViews=(()=>{
     const query=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
     const all=depot.positions||[]
     const positions=all.filter(r=>query.every(q=>[r.name,r.isin].join(' ').toLowerCase().includes(q)))
-    el('info').textContent=positions.length+' von '+all.length+(all.length===1?' Position':' Positionen')
+    announce(whole(positions.length)+' von '+counted(all.length,'Position','Positionen'))
     panel.append(node('h2',['Bestand',sourceLabel(depot.source),depot.as_of&&date(depot.as_of)].filter(Boolean).join(' · ')))
     if(!positions.length)panel.append(node('p',query.length?'Keine passenden Positionen.':'Keine Positionen übermittelt.'))
     for(const r of positions){
@@ -405,16 +427,37 @@ window.bankViews=(()=>{
     appendHistory()
   }
 
-  // Keep the last rendered breakdown across mode changes. Its rows are
-  // display-only, so reattaching it also reuses exact totals and formatting.
+  // A row of the evaluation opens its bookings. All other filters stay, so the
+  // list has the count and the sum of the row.
+  function openGroup(category,currency,sign,label){
+    drill={category,currency,sign,label,key:groupKey(category,currency,sign),
+      top:el('portfolio').scrollTop,page:document.querySelector('main').scrollTop}
+    mode='drill'
+    render()
+    list.focus({preventScroll:true})
+  }
+  function closeGroup(){
+    const {key,top,page}=drill,tab=el('breakdown')
+    mode='breakdown'
+    render()
+    el('portfolio').scrollTop=top
+    document.querySelector('main').scrollTop=page
+    if(document.activeElement===tab)return
+    const row=[...el('portfolio').querySelectorAll('[data-group]')].find(b=>b.dataset.group===key)
+    ;(row||tab).focus({preventScroll:true})
+  }
+  const groupKey=(category,currency,sign)=>JSON.stringify([currency,sign,category])
+
+  // Keep the last rendered breakdown across mode changes. Reattaching it also
+  // reuses exact totals and formatting.
   let breakdownRows,breakdownView
   function analysis(panel,rows){
-    el('info').textContent='Nur gebuchte Umsätze · ohne Umbuchungen und Summen aus Kartenabrechnungen'
+    announce('Nur gebuchte Umsätze · ohne Umbuchungen und Summen aus Kartenabrechnungen')
     if(rows===breakdownRows){
       if(panel.firstChild!==breakdownView)panel.replaceChildren(breakdownView)
       return
     }
-    const view=node('div')
+    const view=node('div','','breakdown')
     // Walk the actual path components instead of serializing each booking.
     // The branch itself may also have bookings, including the empty path.
     const groups=new Map(),items=[]
@@ -437,13 +480,28 @@ window.bankViews=(()=>{
       branch.group.rows.push(r)
     }
     for(const g of items)g.amount=decimalSum(g.rows)
-    items.sort((a,b)=>a.currency.localeCompare(b.currency)||Math.abs(b.amount)-Math.abs(a.amount))
+    // Euro first, like the chart. An empty name sorts before all others.
+    const rank=g=>g.currency==='EUR'?'':g.currency
+    items.sort((a,b)=>rank(a).localeCompare(rank(b))||Math.abs(b.amount)-Math.abs(a.amount))
+    const several=items.some(g=>g.currency!==items[0].currency)
     for(const sign of [-1,1]){
+      const title=sign<0?'Ausgaben':'Einnahmen'
       const group=items.filter(g=>sign*Number(g.amount)>0)
-      view.append(node('h2',(sign<0?'Ausgaben':'Einnahmen')+' · '+(totals(group)||'–')))
+      if(!group.length)view.append(node('h2',title+' –'))
+      let currency
       for(const g of group){
-        const row=node('div','','holding')
-        row.append(node('span',path(g.category)||'Ohne Kategorie'),node('small',g.rows.length===1?'1 Buchung':g.rows.length+' Buchungen'),node('b',euros(g.amount,g.currency)))
+        if(currency!==g.currency){
+          currency=g.currency
+          const heading=node('h2',title+(several?' in '+currency:'')+' ')
+          heading.append(...totals(group.filter(x=>x.currency===currency)))
+          view.append(heading)
+        }
+        const name=path(g.category)||'Ohne Kategorie'
+        const row=button('',()=>openGroup(g.category,g.currency,sign,title+' · '+name))
+        row.className='holding'
+        row.dataset.group=groupKey(g.category,g.currency,sign)
+        row.title='Buchungen anzeigen'
+        row.append(node('span',name),node('small',counted(g.rows.length,'Buchung','Buchungen')),node('b',euros(g.amount,g.currency)))
         view.append(row)
       }
     }
@@ -472,13 +530,22 @@ window.bankViews=(()=>{
     }
     const breakdown=mode==='breakdown'
     for(const id of ['transactions','trend','breakdown']){
-      el(id).classList.toggle('active',mode===id)
-      el(id).setAttribute('aria-pressed',String(mode===id))
+      const active=mode===id||!!drill&&id==='breakdown'
+      el(id).classList.toggle('active',active)
+      el(id).setAttribute('aria-pressed',String(active))
+    }
+    const bar=el('drill')
+    bar.hidden=!drill
+    el('list').setAttribute('aria-label',['Umsatzliste',drill?.label].filter(Boolean).join(' · '))
+    if(drill){
+      bar.children[0].onclick=closeGroup
+      bar.children[1].textContent=drill.label
+      bar.children[2].textContent=euros(decimalSum(shown),drill.currency)
     }
     panel.hidden=!depot&&!breakdown
     el('list').hidden=!panel.hidden
     document.querySelector('.toolbar').hidden=!!depot
-    el('summary').classList.toggle('expanded',mode==='trend')
+    el('summary').classList.toggle('expanded',!!depot)
     const standalone=!a&&!!(account||accountKey)
     if(depot||standalone)depotChoices.set(key,choice)
     if(standalone){
@@ -487,9 +554,9 @@ window.bankViews=(()=>{
       el('balance').textContent=''
       el('caption').textContent=unboundDepot?'Separater Import':'Depot ohne eindeutige Kontozuordnung'
     }else{
-      el('balance').textContent=totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[]))
+      el('balance').replaceChildren(...totals(a?a.balances||[]:profileAccounts().flatMap(a=>a.balances||[])))
       el('caption').textContent=a?.updated?'Kontostand vom '+date(a.updated):a?'Kontostand':
-        (profileAccounts().length===1?'1 Konto':profileAccounts().length+' Konten')+' · Aktuelle Kontostände'
+        counted(profileAccounts().length,'Konto','Konten')+' · Aktuelle Kontostände'
     }
     el('search').placeholder=depot?'Name oder ISIN':'Suchen'
     el('search').setAttribute('aria-label',depot?'Depotbestand durchsuchen':'Umsätze durchsuchen')
@@ -531,10 +598,10 @@ window.bankViews=(()=>{
       save()
       if(data)render(false)
     }))
-    function check(group,label,key,apply){
+    function check(group,label,key,apply,on=prefs[key]!==false){
       const field=node('input')
       field.type='checkbox'
-      field.checked=prefs[key]!==false
+      field.checked=on
       field.onchange=()=>{
         prefs[key]=field.checked
         save()
@@ -563,7 +630,7 @@ window.bankViews=(()=>{
     check(display,'Tagesüberschriften bei Sortierung nach Datum','days',()=>render(false))
     if(data)display.append(button('Spalten auswählen und anordnen',()=>el('columns').click()))
     const graphs=section(panel,'Diagramme')
-    check(graphs,'Diagramme standardmäßig anzeigen','chart',overview)
+    check(graphs,'Diagramme standardmäßig anzeigen','chart',overview,visible())
     function change(a,key,value){
       configure(a,key,value)
       save()
@@ -632,21 +699,24 @@ window.bankViews=(()=>{
       ['Strg/⌘ + F oder /','Suchen'],['↑ / ↓','Buchung auswählen'],['Umschalt + ↑ / ↓','Auswahl erweitern'],
       ['Strg/⌘ + C','Auswahl kopieren · Format in den Einstellungen'],
       ['Strg/⌘ + A','Alle Treffer in der Liste auswählen'],['Eingabe','Kategorie wählen'],
-      ['M','Auswahl als gelesen oder ungelesen markieren'],['Esc','Auswahl aufheben oder Dialog schließen']
+      ['M','Auswahl als gelesen oder ungelesen markieren'],['Esc','Auswahl aufheben, Dialog schließen oder zurück zur Auswertung']
     ]){
       const row=node('div','','view-setting')
       row.append(node('kbd',keys),node('span',action))
       keyboard.append(row)
     }
-    const graph=section(panel,'Verlauf')
-    graph.append(node('p','Das Diagramm zeigt nur Tage mit Daten, jeweils im gleichen Abstand. Punkte zeigen den Kontostand oder Depotwert. Balken zeigen Einnahmen abzüglich Ausgaben je Tag.'),
-      node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto. Im Depot filtert die Suche nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
-      node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'),
+    const graph=section(panel,'Diagramm')
+    graph.append(node('p','Das Diagramm zeigt nur Tage mit Daten, jeweils im gleichen Abstand. Punkte zeigen den Kontostand oder Depotwert. Balken zeigen Einnahmen abzüglich Ausgaben je Tag. Eine Pfeilspitze heißt: Der Betrag ist größer, als das Diagramm zeigt. Den genauen Wert siehst du, wenn du den Tag auswählst.'),
+      node('p','Filter bestimmen die angezeigten Tage. Der Kontostand gilt für das ganze Konto.'),
       node('p','Zum Blättern ziehst du das Diagramm mit der Maus oder wischst seitwärts. Du kannst auch Mausrad, Trackpad oder die Pfeile im Diagramm nutzen. Bewege den Mauszeiger über einen Wert oder tippe ihn an, um Details zu sehen.'),
       node('p','Mit Tab gelangst du ins Diagramm. ← und ↑ wechseln zum vorigen Tag, → und ↓ zum nächsten. Bild ↑ blättert zurück, Bild ↓ vor. Pos1 und Ende springen zum ersten und letzten Wert.'),
-      node('p','„Diagramm ausblenden“ gilt nur für das gewählte Konto. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung.'))
+      node('p','Mit „Diagramm“ blendest du es für das gewählte Konto ein oder aus. Unter „Alle Konten“ änderst du die Vorgabe für alle Konten ohne eigene Einstellung. Auf dem Smartphone ist das Diagramm über der Liste anfangs zugeklappt.'))
+    const depots=section(panel,'Depots')
+    depots.append(node('p','Bei Depots gibt es zusätzlich die Ansicht „Verlauf“ mit Bestand und erfassten Werten. Die Suche filtert dort nur den Bestand. Ein- und Auszahlungen verändern den Depotwert.'),
+      node('p','Bei abweichenden Depotwerten kannst du den Tag aufklappen und die Belege vergleichen. Das Diagramm zeigt nur den Wert in der Zeile mit dem Datum.'))
     const filters=section(panel,'Auswertung')
     filters.append(node('p','Suche und Filter grenzen die Auswertung ein. Vorgemerkte Umsätze, Umbuchungen und Abrechnungssummen bleiben außen vor. Beträge werden je Währung getrennt addiert.'),
+      node('p','Wähle eine Zeile aus, um ihre Buchungen zu sehen. Mit „← Auswertung“ kommst du zurück.'),
       node('p','PayPal-Hinweise ohne eigene Buchung zählen weder im Diagramm noch in den Summen mit.'))
     panel.append(button('Einstellungen',settings))
   }
@@ -657,5 +727,5 @@ window.bankViews=(()=>{
     graphState=breakdownRows=breakdownView=null
     depotChoices.clear()
   }
-  return {overview,save,settings,help,dispose:release}
+  return {overview,closeGroup,save,settings,help,dispose:release}
 })()

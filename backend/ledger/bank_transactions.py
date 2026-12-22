@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import fcntl
 import json
@@ -25,8 +25,9 @@ import re
 import stat
 import subprocess
 import tempfile
+import time
 
-CONFIG = json.loads(Path(os.environ.get('BANK_WRITER_CONFIG', '/etc/banking/writer.json')).read_text())
+CONFIG = json.loads(Path(os.environ.get('BANK_WRITER_CONFIG', '/etc/banking/writer.json')).read_text(encoding='utf-8'))
 TARGET = Path(CONFIG['export'])
 LOCK = Path(CONFIG['lock'])
 ACCOUNTS = 'Konten.jsonl'
@@ -57,6 +58,7 @@ PARTY = 'EntryDetails.TransactionDetails.RelatedParties.'
 AGENT = 'EntryDetails.TransactionDetails.RelatedAgents.{}Agent.FinancialInstitutionIdentification.BICFI'
 REMITTANCE = 'EntryDetails.TransactionDetails.RemittanceInformation.Unstructured'
 MANDATE = 'EntryDetails.TransactionDetails.References.MandateIdentification'
+SURROGATE = re.compile('[\ud800-\udfff]')
 # The bank appends the SEPA fields to the remittance text ("… EREF: … IBAN: … BIC: … ABWA: …"); the
 # export has them in fields of their own, as MoneyMoney writes the purpose without them.
 SEPA_FIELDS = re.compile(r'\s+(?:EREF|MREF|CRED|IBAN|BIC|ABWA|ABWE|KREF|COAM|OAMT|DEBT|PURP|SVWZ):\s.*$', re.S)
@@ -83,6 +85,9 @@ def encode(value) -> str:
         return '{' + ','.join(f'{json.dumps(key)}:{encode(item)}' for key, item in value.items()) + '}'
     if isinstance(value, list):
         return '[' + ','.join(map(encode, value)) + ']'
+    if isinstance(value, str):
+        # Providers can cut an emoji in half. UTF-8 cannot represent the remaining surrogate.
+        value = SURROGATE.sub('\ufffd', value)
     return json.dumps(value, ensure_ascii=False)
 
 
@@ -94,7 +99,8 @@ def sort_key(row: dict) -> tuple:
 
 
 def lines(text: str) -> list[str]:
-    return [line + '\n' for line in text.splitlines() if line.strip()]
+    # Bank text can contain U+2028 or U+0085, which splitlines would treat as the end of a record.
+    return [line + '\n' for line in text.split('\n') if line.strip()]
 
 
 def text(raw: dict, key: str) -> str | None:
@@ -200,6 +206,22 @@ def booking_links(before, after):
     return links
 
 
+def corrected(prior, current):
+    """The same source reports one booking under another day or amount.
+
+    An id can be reused, and a merchant can charge the same amount again. Require a matching
+    purpose or payment reference as well."""
+    if (type(prior['id']) is not type(current['id']) or prior['id'] != current['id']
+            or not banking_ledger.usable_reference(prior['id']) or prior['currency'] != current['currency']):
+        return False
+    days = abs((date.fromisoformat(prior['booking_date']) - date.fromisoformat(current['booking_date'])).days)
+    repriced = Decimal(prior['amount']) != Decimal(current['amount'])
+    if days > 7 or bool(days) == repriced:
+        return False
+    a, b = dict(prior, id=None), dict(current, id=None)
+    return bool(booking_links([a], [b])) and corroborated(a, b)
+
+
 def corroborated(a, b):
     """Independent payment evidence beyond a shared merchant name."""
     usable = banking_ledger.usable_reference
@@ -236,7 +258,8 @@ def combine_evidence(primary, other, *, inherit_category=False):
         if alternatives:
             primary['corroborated_references'] = sorted(alternatives)
     if methods and inherit_category and not primary['category']:
-        category = other.get('original_category', other['category'])
+        # A published funding debit shows Umbuchungen. Only its earlier category is a source value.
+        category = other.get('original_category', other.get('paypal_original', other['category']))
         if category:
             primary['category'] = category
             contributors = ['MoneyMoney'] if type(other['id']) is int else other.get('enriched_by') or []
@@ -247,7 +270,7 @@ def combine_evidence(primary, other, *, inherit_category=False):
 def link_decisions(records, published, choices):
     """Retain a decision across a provider id change only on reciprocal evidence.
 
-    Returns the ids of pending rows that carried fields from their last publication.
+    Returns the ids of rows that carried fields from a publication outside their bucket.
     """
     def bucket(row):
         return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
@@ -265,6 +288,13 @@ def link_decisions(records, published, choices):
             before[bucket(row)].append(row)
         else:
             waiting[banking_ledger.identity(row)].append(row)
+    own = {banking_ledger.identity(row) for rows in before.values() for row in rows}
+
+    def origin_of(row):
+        uid = banking_ledger.identity(row)
+        inherited = row.get('decision_origin') or row.get('settled_from')
+        # A decision belongs to the booking that is published under its key again.
+        return uid if uid in choices or not inherited or inherited in own else inherited
     # A pending row keeps its own identity while it waits. Carry an earlier key
     # (read state) and an owner's decision origin from its last publication,
     # e.g. after an account rename, but only on one unconflicted match.
@@ -290,14 +320,31 @@ def link_decisions(records, published, choices):
         if origin in choices and uid not in choices:
             row['decision_origin'] = origin
             carried.add(id(row))
+
+    def by_id(groups):
+        index = defaultdict(list)
+        for row in (row for rows in groups.values() for row in rows):
+            index[row['account_number'], row['account'], type(row['id']), row['id']].append(row)
+        return index
+
+    def alike(row, rows):
+        return sum(bool(booking_links([dict(row, id=None)], [dict(other, id=None)])) for other in rows)
+    # A correction moves a booking to another bucket under its own id. Its earlier
+    # version makes no claim on the bookings that remain in the bucket it left.
+    # If that bucket still holds as many similar bookings, the id may have been reused.
+    corrections, final = {}, by_id(after)
+    for key, old in by_id(before).items():
+        new = final.get(key, [])
+        old = [row for row in old if len(new) == 1 and corrected(row, new[0])]
+        if (len(old) == 1
+                and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
+            corrections[id(old[0])] = old[0], new[0]
     for key, old in before.items():
+        old = [row for row in old if id(row) not in corrections]
         new = after.get(key, [])
-        if not new:
+        if not (old and new):
             continue
-        origins = []
-        for row in old:
-            uid = banking_ledger.identity(row)
-            origins.append(uid if uid in choices else row.get('decision_origin') or row.get('settled_from') or uid)
+        origins = [origin_of(row) for row in old]
         links = booking_links(old, new)
         # A reciprocal name match can corroborate an observation but cannot
         # move an owner's category to a different booking by itself.
@@ -343,6 +390,18 @@ def link_decisions(records, published, choices):
                 continue
             if banking_ledger.identity(row) not in choices:
                 row['decision_origin'] = origin
+    # The earlier keys and the owner's decision follow the corrected booking. Its own id proves the
+    # link, so a conflict between sources about the rest of the bucket does not matter here.
+    for prior, current in corrections.values():
+        uid = banking_ledger.identity(prior)
+        chain = [uid, prior.get('previous_key'), *prior.get('previous_keys', []),
+                 current.get('previous_key'), *current.get('previous_keys', [])]
+        current['previous_keys'] = list(dict.fromkeys(k for k in chain if k))
+        origin = origin_of(prior)
+        if (origin in choices and 'decision_origin' not in current
+                and banking_ledger.identity(current) not in choices):
+            current['decision_origin'] = origin
+        carried.add(id(current))
     return carried
 
 
@@ -421,6 +480,10 @@ def year_lines(files: dict[str, str]) -> list[str]:
     return [line for name, content in files.items() if YEAR_FILE.fullmatch(name) for line in lines(content)]
 
 
+class SnapshotError(ValueError):
+    """A PSD2 snapshot that cannot be published. The message contains no booking text."""
+
+
 def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
     iban = account['number']
     if account['bank_code'] == 'TRBKDEBB':
@@ -431,10 +494,11 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
         entries = []
         occurrences = defaultdict(int)
         for t in data['transactions']:
+            # Only booked rows are published. No other state can affect the account.
             if t['status'] != 'BOOK':
                 continue
             if t['credit_debit_indicator'] not in ('DBIT', 'CRDT') or not t['booking_date']:
-                raise ValueError('Missing Trade Republic booking details')
+                raise SnapshotError('missing booking date or debit/credit indicator')
             currency = t['transaction_amount']['currency']
             value = abs(Decimal(t['transaction_amount']['amount']))
             signed = money(-value if t['credit_debit_indicator'] == 'DBIT' else value)
@@ -446,20 +510,26 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
                 id=f'{key}:{occurrences[key]}', booked=True, name=None,
                 purpose='Trade Republic · Buchung ohne Verwendungszweck', category=[])) + '\n')
         return entries, encode(account) + '\n'
-    balance = next(x['balance_amount'] for x in data['balances']['balances']
-                   if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency'])
+    balance = next((x['balance_amount'] for x in data['balances']['balances']
+                    if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency']), None)
+    if not balance:
+        raise SnapshotError('missing closing balance')
     account['balances'] = [dict(amount=money(Decimal(balance['amount'])), currency=balance['currency'])]
     account['refreshed_at'] = datetime.fromisoformat(data['fetched_at']).isoformat(timespec='seconds').replace('+00:00', 'Z')
     result = []
     for t in data['transactions']:
-        if t['status'] not in ('BOOK', 'PDNG') or t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
-            raise ValueError(f"Unknown booking state for {account['name']}")
+        # A skipped row could hide a booking. Refuse every state that is neither booked nor pending.
+        if t['status'] not in ('BOOK', 'PDNG'):
+            state = t['status'] if re.fullmatch('[A-Z]{4}', str(t['status'])) else 'missing'
+            raise SnapshotError(f'unexpected booking state ({state})')
+        if t['credit_debit_indicator'] not in ('DBIT', 'CRDT'):
+            raise SnapshotError('missing debit or credit indicator')
         debit = t['credit_debit_indicator'] == 'DBIT'
         side = 'creditor' if debit else 'debtor'
         amount = abs(Decimal(t['transaction_amount']['amount']))
         if not t['entry_reference'] or not t['booking_date']:
-            raise ValueError(f"Missing booking identity for {account['name']}")
-        row = dict(booking_date=t['booking_date'], account=account['name'], account_number=iban,
+            raise SnapshotError('missing booking reference or date')
+        row = dict(booking_date=date.fromisoformat(t['booking_date']).isoformat(), account=account['name'], account_number=iban,
                    id='ais:' + t['entry_reference'], value_date=t['value_date'] or t['booking_date'],
                    amount=money(-amount if debit else amount), currency=t['transaction_amount']['currency'],
                    booked=t['status'] == 'BOOK', name=(t[side] or {}).get('name'),
@@ -613,8 +683,11 @@ def _pending_category(source, selected, observed, details, choices):
     return category, ids
 
 
-def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str], choices, *, excluded=()):
-    """Overlay rolling bank windows without discarding history or repeating equal payments."""
+def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str], choices, *, excluded=(), notes=None):
+    """Overlay rolling bank windows without discarding history or repeating equal payments.
+
+    With `notes`, an unusable PSD2 snapshot only skips its own account, which stays as published.
+    """
     def protected(group):
         # A category override (including a filter) can have an empty original.
         fields = ('source_conflict_protected', 'direct_source', 'additional_sources', 'previous_key',
@@ -632,8 +705,8 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
         for path in Path(CONFIG['ais']).glob(f'{bank}-*.json'):
             if path.is_symlink() or not path.is_file():
                 continue
-            data = json.loads(path.read_text())
-            number = data['account']['account_id']['iban']
+            data = json.loads(path.read_text(encoding='utf-8'))
+            number = (data['account'].get('account_id') or {}).get('iban')
             candidates = by_bank[number, bic]
             if len(candidates) != 1:
                 continue
@@ -660,7 +733,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     portals = [STORE / name / 'window.json' for name in ('schwaebisch', 'sutor', 'advanzia', 'raisin')]
     for path in (MILES, AMAZON, AMEX, *portals):
         if path.exists():
-            card = json.loads(path.read_text(), parse_float=Number)
+            card = json.loads(path.read_text(encoding='utf-8'), parse_float=Number)
             account = card['account']
             key = account['name'], account['number']
             if key not in templates:
@@ -683,8 +756,6 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                 features.append('documents')
             capabilities[key] = features
             methods[key] = 'FinTS' if path == MILES else 'Portal'
-    if not snapshots:
-        return {}
     def group(source):
         by_account = defaultdict(list)
         for line in source:
@@ -694,6 +765,29 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
 
     base, old = group(rows), group(year_lines(existing))
     categories = {}
+    overlaid, skipped = set(), set()
+
+    def refreshed(line):
+        # MoneyMoney leaves the time empty until an account's first refresh.
+        stamp = json.loads(line).get('refreshed_at')
+        return datetime.fromisoformat(stamp) if stamp else datetime.min.replace(tzinfo=timezone.utc)
+
+    def without_corrected(items, source, since=''):
+        """Drop earlier copies of bookings that `source` now reports under another day or amount."""
+        reported = defaultdict(list)
+        for row in (json.loads(line, parse_float=Number) for line in source):
+            if row['booked']:
+                reported[type(row['id']), row['id']].append(row)
+        # A source can deliver less than requested. Before its first booking nothing is proven.
+        since = max(since, min((rows[0]['booking_date'] for rows in reported.values()), default=since))
+        kept = []
+        for line in items:
+            row = json.loads(line, parse_float=Number)
+            found = reported.get((type(row['id']), row['id']), ())
+            if not (row['booked'] and row['booking_date'] >= since and len(found) == 1 and corrected(row, found[0])):
+                kept.append(line)
+        return kept
+
     for binding, data in snapshots.items():
         if binding in ambiguous:
             continue
@@ -703,7 +797,18 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             direct = [encode(r) + '\n' for r in data['transactions']]
             balance = encode(data['account']) + '\n'
         else:
-            direct, balance = linked_lines(data, json.loads(template, parse_float=Number))
+            try:
+                # Cancelled and rejected transactions are not bookings.
+                data = dict(data, transactions=[t for t in data['transactions'] if t['status'] not in ('CNCL', 'RJCT')])
+                direct, balance = linked_lines(data, json.loads(template, parse_float=Number))
+            except (ValueError, KeyError, TypeError, ArithmeticError) as error:
+                if notes is None:
+                    raise
+                # Other messages can quote the bank's value.
+                reason = error if isinstance(error, SnapshotError) else f'invalid data ({type(error).__name__})'
+                notes.append(f'PSD2 skipped for {binding[0]}, keeping the published account: {reason}')
+                skipped.add(binding)
+                continue
         issuer = issuers[binding]
         # linked_lines supplies a display date even if AIS omitted the value date.
         # Only the original observation can corroborate an imported booking.
@@ -712,10 +817,15 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             for t in data['transactions']:
                 uid = 'ais:' + t['entry_reference']
                 details[uid] = None if uid in details else t
+        old[binding] = without_corrected(old[binding], base[binding])
+        if details:
+            # Only inside the requested range does a missing earlier version prove the correction.
+            since = (datetime.fromisoformat(data['fetched_at']).date() - timedelta(days=89)).isoformat()
+            for published in (base, old):
+                published[binding] = without_corrected(published[binding], direct, since)
         sources = [(incoming.get(binding), base[binding]), (previous.get(binding), old[binding]), (balance, direct)]
         try:
-            timed = [(datetime.fromisoformat(json.loads(line).get('refreshed_at')), line, items)
-                     for line, items in sources if line]
+            timed = [(refreshed(line), line, items) for line, items in sources if line]
         except (TypeError, ValueError):
             continue
         if any(stamp.tzinfo is None for stamp, _, _ in timed):
@@ -790,7 +900,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                         elif not any(row.get('source_conflict') for row in a + b):
                             for i, j in links.items():
                                 if chosen is b:
-                                    combine_evidence(b[j], a[i])
+                                    combine_evidence(b[j], a[i], inherit_category=True)
                                 else:
                                     combine_evidence(a[i], b[j])
                         selected = [encode(row) + '\n' for row in chosen]
@@ -877,7 +987,7 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
             combined.update({k: direct_account[k] for k in ('available', 'available_at')})
             # Roll the last closing balance forward only when the new booked
             # movements independently explain the bank's available amount.
-            if (binding in previous and latest == previous[binding]
+            if (binding in previous and latest == previous[binding] and combined['refreshed_at']
                     and datetime.fromisoformat(data['fetched_at']) > datetime.fromisoformat(combined['refreshed_at'])
                     and [b['currency'] for b in combined['balances']] == ['EUR']):
                 def booked_euros(lines):
@@ -891,10 +1001,41 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
                     combined['refreshed_at'] = data['fetched_at']
 
         latest = encode(combined) + '\n'
+        overlaid.add(binding)
         if binding in incoming:
             accounts[accounts.index(incoming[binding])] = latest
         else:
             accounts.append(latest)
+
+    # An import holds no bookings that only a direct source supplied. Keep them while that source's
+    # window is missing or unusable, e.g. after the account was renamed or created again.
+    for binding in incoming.keys() & previous.keys() - overlaid - set(excluded):
+        imported, published = (json.loads(index[binding], parse_float=Number) for index in (incoming, previous))
+        if (binding[1] in FINTS or imported.get('type') == 'PayPal'
+                or base[binding] == old[binding] and binding not in skipped
+                or imported.get('bank_code') != published.get('bank_code')):
+            continue
+        groups = defaultdict(lambda: ([], []))
+        for side, items in enumerate((base[binding], without_corrected(old[binding], base[binding]))):
+            for line in items:
+                row = json.loads(line, parse_float=Decimal)
+                if row['booked']:
+                    groups[row['booking_date'], Decimal(row['amount']), row['currency']][side].append(line)
+        retained = False
+        for present, earlier in groups.values():
+            if len(earlier) > len(present) and any(isinstance(json.loads(line)['id'], str) for line in earlier):
+                # As above, the larger source remains authoritative for the entire group.
+                base[binding] = [line for line in base[binding] if line not in present] + earlier
+                retained = True
+        fields = []
+        if retained and refreshed(previous[binding]) > refreshed(incoming[binding]):
+            fields += ['balances', 'refreshed_at']
+        if binding in skipped:
+            # The last usable read still supplies these rows. Keep its time as well.
+            fields += [k for k in ('direct', 'available', 'available_at') if k in published]
+        if fields:
+            imported.update({k: published[k] for k in fields})
+            accounts[accounts.index(incoming[binding])] = encode(imported) + '\n'
     rows[:] = [line for items in base.values() for line in items]
     return categories
 
@@ -905,7 +1046,7 @@ def statement_balances(accounts):
         return
     path = site.INVENTORY.with_name('positions.json')
     try:
-        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK))
+        stream = os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8')
     except FileNotFoundError:
         return
     with stream:
@@ -940,6 +1081,57 @@ def statement_balances(accounts):
         accounts[i] = encode(account) + '\n'
 
 
+def retain_payments(records, published, snapshot, bindings):
+    """Restore PayPal links that the payment window no longer lists.
+
+    Imports and direct rows do not know them. Without its funding leg an expense would count
+    twice, so restore a payment only if each of its original bookings is still present.
+    An import can supply the wallet's own booking later. It then takes over the link.
+    """
+    def value(row):
+        return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
+    def key(row):
+        return *value(row), type(row['id']), row['id']
+    def is_derived(row):
+        return str(row['id']).startswith(('paypal:', 'paypal-funding:'))
+    archived = banking_ledger.paypal_archive(snapshot, published)
+    payments, present = defaultdict(list), defaultdict(list)
+    for row in published:
+        if id(row) in archived and (event := row.get('paypal_payment') or row.get('paypal_event')):
+            payments[event].append(row)
+    if not payments:
+        return
+    own = defaultdict(list)
+    for row in records:
+        present[key(row)].append(row)
+        if row['booked'] and not is_derived(row):
+            own[value(row)].append(row)
+    claims = Counter(value(row) for rows in payments.values() for row in rows)
+    for rows in payments.values():
+        derived = [row for row in rows if is_derived(row)]
+        legs = [(row, present[key(row)]) for row in rows if row not in derived]
+        supplied = [(row, own[value(row)]) for row in derived if own[value(row)]]
+        if (any(len(found) != 1 for _, found in legs)
+                or any((row['account'], row['account_number']) not in bindings for row in derived)
+                or any(len(found) != 1 or claims[value(row)] != 1 or found[0].get('source_conflict')
+                       or found[0].get('booking_text') not in (
+                           ('Payment', 'Purchase') if row.get('paypal_payment') else ('Transfer',))
+                       for row, found in supplied)):
+            continue
+        replaced = {}
+        for row, (current,) in legs + supplied:
+            if not current.get('paypal_status'):
+                current['paypal_original'] = current.get('original_category', current['category'])
+                current.update({k: v for k, v in row.items()
+                                if k in ('category', 'pair', 'pair_key') or k.startswith('paypal_') and k != 'paypal_original'})
+            replaced[banking_ledger.identity(row)] = banking_ledger.identity(current)
+        for _, (current,) in legs + supplied:
+            if current.get('pair_key') in replaced:
+                current['pair_key'] = replaced[current['pair_key']]
+        taken = [row for row, _ in supplied]
+        records.extend(row for row in derived if row not in taken and not present[key(row)])
+
+
 def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | None = None, *,
             deferred: list[str] | None = None) -> dict[str, str]:
     """The folder's files from MoneyMoney's `files` and the FinTS store.
@@ -948,11 +1140,11 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     folder holds them (`existing`) and the reason is added to `notes`, so MoneyMoney's other accounts
     still arrive; fints-transactions' own check reports the cause. Without, the error is raised.
     With `deferred` only, a writer.json name that the export does not hold yet for a single
-    MoneyMoney account (a rename the next export brings) keeps that account as published and adds
-    a note to `deferred`; every other error is still raised.
+    MoneyMoney account (a rename the next export brings) or an unusable PSD2 snapshot keeps that
+    account as published and adds a note to `deferred`; every other error is still raised.
     """
     try:
-        with os.fdopen(os.open(CONFIG['choices'], os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+        with os.fdopen(os.open(CONFIG['choices'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
             choices = json.load(stream)
     except FileNotFoundError:
         choices = {}
@@ -974,6 +1166,11 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         elif account.name == old[0]:
             files = _relabel(files, new, old[0])
             accounts = lines(files[ACCOUNTS])
+    # Every other account takes the export's name. Its history, keys and decisions follow.
+    for number in {json.loads(line).get('number') for line in accounts} - FINTS.keys() - {None, ''}:
+        if ACCOUNTS in files and (rename := _verified_rename(number, accounts, existing)):
+            old, new = rename
+            existing = _relabel(existing, old, new[0], choices)
     published = year_lines(existing or files)
     base = year_lines(files)
     previous, incoming, ambiguous, _ = _account_bindings(accounts, existing)
@@ -1055,6 +1252,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         except (OSError, RuntimeError, ValueError, KeyError, TypeError, ArithmeticError) as error:
             if notes is None:
                 raise
+            # The path of a FinTS file contains the account number.
+            error = error.strerror if isinstance(error, OSError) else error
             if binding in previous:
                 notes.append(f'FinTS skipped, keeping published account: {error}')
                 balances[binding] = previous[binding]
@@ -1081,7 +1280,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     # A verified rename is one binding in both indexes by now and never retired. An
     # unverified one keeps its published binding: never retire a configured binding.
     retired -= bindings.keys()
-    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired)
+    categories = merge_linked(rows, accounts, existing, choices, excluded=kept | renamed | retired,
+                              notes=deferred if notes is None else notes)
     for key in renamed:
         accounts.remove(incoming[key])
     for binding, line in balances.items():
@@ -1109,6 +1309,12 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
                 for row in group:
                     row.update(category=category, source_conflict=True, enriched_by=['MoneyMoney'])
     last_publication = published if existing else ()
+    snapshot = None
+    if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
+        with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
+            snapshot = json.load(stream)
+        retain_payments(records, [json.loads(line, parse_float=Number) for line in last_publication], snapshot,
+                        {(account['name'], account['number']) for account in map(json.loads, accounts)})
     carried = link_decisions(records, last_publication, choices)
     historical_evidence.annotate(records, evidence, booking_links)
     cf.reset(records)
@@ -1130,9 +1336,8 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             accounts[i] = encode(account) + '\n'
     metadata = [json.loads(line, parse_float=Number) for line in accounts]
     renamed_accounts = banking_ledger.previous_names(metadata)
-    if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
-        with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW)) as stream:
-            banking_ledger.project_paypal(json.load(stream), metadata, records, choices, aliases=aliases)
+    if snapshot:
+        banking_ledger.project_paypal(snapshot, metadata, records, choices, aliases=aliases)
         accounts = [encode(a) + '\n' if a.get('type') == 'PayPal' else line
                     for a, line in zip(metadata, accounts)]
     years: dict[str, list[tuple[tuple, str]]] = {}
@@ -1166,14 +1371,27 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     return composed
 
 
-def write(path: Path, data: bytes, mode: int = 0o644) -> None:
-    handle, temporary = tempfile.mkstemp(prefix=TEMPORARY, dir=path.parent)
+def stage(folder: Path, data: bytes, mode: int, owner: pwd.struct_passwd | None = None) -> str:
+    """A complete temporary file. Its owner and mode are set on the descriptor, never through a path
+    that the folder's owner could replace."""
+    handle, temporary = tempfile.mkstemp(prefix=TEMPORARY, dir=folder)
     try:
         with os.fdopen(handle, 'wb') as file:
             file.write(data)
             file.flush()
+            if owner:
+                os.fchown(file.fileno(), owner.pw_uid, owner.pw_gid)
+            os.fchmod(file.fileno(), mode)
             os.fsync(file.fileno())
-        os.chmod(temporary, mode)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    return temporary
+
+
+def write(path: Path, data: bytes, mode: int = 0o644, owner: pwd.struct_passwd | None = None) -> None:
+    temporary = stage(path.parent, data, mode, owner)
+    try:
         os.replace(temporary, path)
     except BaseException:
         os.unlink(temporary)
@@ -1200,7 +1418,7 @@ def publish_cards(target, accounts):
             continue
         card = Account(f'{site.CARD_LABEL} · {number[-4:]}', date.min, 'Kreditkarte')
         cards.append(json.loads(balance_line(number, card, None, stored), parse_float=str))
-        with (target / f'{number}.jsonl').open() as stream:
+        with (target / f'{number}.jsonl').open(encoding='utf-8') as stream:
             for line in stream:
                 rows.append(json.loads(converted(json.loads(line), number, card), parse_float=str))
     if len(cards) != len(selected) or len({a['name'] for a in cards}) != len(cards):
@@ -1228,8 +1446,7 @@ def publish_company(ibans: tuple[str, ...], owner: pwd.struct_passwd) -> list[st
         path = target / name
         if not path.is_symlink() and path.is_file() and path.read_bytes() == content:
             continue
-        write(path, content, mode=0o640)
-        os.lchown(path, owner.pw_uid, owner.pw_gid)
+        write(path, content, mode=0o640, owner=owner)
         changes.append(f'{target.name}/{name}')
     publish_cards(target, accounts)
     return changes
@@ -1240,7 +1457,7 @@ def record_valuations(composed, imported=None):
     import positions
     path = site.VALUATIONS
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as stream:
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), encoding='utf-8') as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
                 raise PermissionError('Untrusted valuation file')
@@ -1266,38 +1483,86 @@ def record_valuations(composed, imported=None):
 
 def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> str:
     """Compose and write the folder from MoneyMoney's `files`, or from the files it holds when None
-    (a new FinTS fetch); returns what changed."""
+    (a new FinTS fetch); returns what changed.
+
+    The lock file is empty unless a run still owes the steps after the replacement: valuations, the
+    company export and `after_write`. The next run then repeats them, even without a change."""
     os.umask(0o022)
     changes = []
     account = pwd.getpwnam(CONFIG['owner']) if CONFIG.get('owner') else pwd.getpwuid(os.getuid())
-    with LOCK.open('a') as lock:
+    failure = None
+
+    def attempt(step, *args):
+        """One failed step must not keep the others from running."""
+        nonlocal failure
+        try:
+            return step(*args)
+        except Exception as error:
+            failure = failure or error
+
+    with LOCK.open('a+', encoding='utf-8', errors='replace') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        lock.seek(0)
+        owed = due = lock.read()
+        if 'company' in owed and not company:
+            company = (*(iban for iban, item in FINTS.items() if item.company), *CONFIG.get('company_only', []))
         existing = current()
-        if files is None and not any(YEAR_FILE.fullmatch(name) for name in existing):
-            raise RuntimeError(f'{TARGET} holds no year file yet; MoneyMoney\'s first export writes them')
+        if files is None and (ACCOUNTS not in existing or not year_lines(existing)):
+            raise RuntimeError(f'{TARGET} holds no complete export yet; MoneyMoney\'s first export writes it')
+        if files is not None and not year_lines(files):
+            raise ValueError('The import holds no bookings; publishing it would remove every year file')
         notes: list[str] = []
         composed = (compose(existing, existing, deferred=notes) if files is None
                     else compose(files, existing, notes))
-        TARGET.mkdir(parents=True, exist_ok=True)
-        for name, content in sorted(composed.items()):
-            data = content.encode()
-            path = TARGET / name
-            if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
-                continue
-            write(path, data)
-            changes.append(name)
-        for path in sorted(TARGET.iterdir()):
-            if YEAR_FILE.fullmatch(path.name) and path.name not in composed and not path.is_dir():
-                path.unlink()
-                changes.append(f'{path.name} (removed)')
+        TARGET.mkdir(parents=True, exist_ok=True, mode=0o750)
+        for path in TARGET.glob(TEMPORARY + '*'):
+            path.unlink()  # A killed run left it behind. The lock excludes a concurrent one.
+        owner = account if os.getuid() != account.pw_uid else None
+        staged = []
+        try:
+            # Finish every file before replacing the first, so that a full disk changes none.
+            for name, content in sorted(composed.items()):
+                data = content.encode()
+                path = TARGET / name
+                if path.is_file() and not path.is_symlink() and path.read_bytes() == data:
+                    continue
+                staged.append((stage(TARGET, data, 0o644, owner), path))
+            removed = [path for path in sorted(TARGET.iterdir())
+                       if YEAR_FILE.fullmatch(path.name) and path.name not in composed and not path.is_dir()]
+            if staged or removed or company:
+                # Append, so that an interrupted write keeps what an earlier run owes.
+                due += f"{time.time_ns()}{' company' if company else ''}\n"
+                lock.write(due[len(owed):])
+                lock.flush()
+                os.fsync(lock.fileno())
+            while staged:
+                os.replace(*staged[0])
+                changes.append(staged.pop(0)[1].name)
+        except BaseException:
+            for temporary, _ in staged:
+                Path(temporary).unlink(missing_ok=True)
+            raise
+        for path in removed:
+            path.unlink()
+            changes.append(f'{path.name} (removed)')
         for path in [TARGET, *(TARGET / name for name in composed)]:
             if os.getuid() != account.pw_uid:
                 os.lchown(path, account.pw_uid, account.pw_gid)
         if site.VALUATIONS:
-            record_valuations(composed, files.get(ACCOUNTS) if files is not None else None)
+            attempt(record_valuations, composed, files.get(ACCOUNTS) if files is not None else None)
         if company:
-            changes.extend(publish_company(company, account))
-    if changes and CONFIG.get('after_write'):
-        subprocess.run(CONFIG['after_write'], check=True)
+            changes.extend(attempt(publish_company, company, account) or ())
+    if (changes or owed) and CONFIG.get('after_write'):
+        attempt(lambda: subprocess.run(CONFIG['after_write'], check=True))
+    if failure:
+        raise failure
+    if due:
+        with LOCK.open('a+', encoding='utf-8', errors='replace') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            lock.seek(0)
+            if lock.read() == due:  # Otherwise a later run owes its own steps.
+                lock.truncate(0)
+    if owed:
+        notes.append('repeated the unfinished steps of an earlier run')
     return (f'Export changed: {", ".join(changes) or "nothing"}'
             + ''.join(f'; {note}' for note in notes))

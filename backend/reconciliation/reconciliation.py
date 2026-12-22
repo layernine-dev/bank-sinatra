@@ -282,6 +282,7 @@ def source_windows(config, attempt):
     """Read only the writer's local data files. Never import collector settings or run commands."""
     import historical_evidence
     windows = defaultdict(list)
+    snapshots = defaultdict(list)
 
     def load(path):
         return json.loads(read(path, {}, 'window'), parse_float=Decimal)
@@ -294,7 +295,8 @@ def source_windows(config, attempt):
             raise ValueError('Inconsistent account')
         windows[a['number']].append(dict(name=a['name'], bic=a['bank_code'], at=a['refreshed_at'],
             method='FinTS' if path.parent.name == 'miles' else 'Portal',
-            balances=balances(a), rows=data['transactions'], rolling=path.parent.name == 'miles',
+            # The card reader requests local calendar days. Its first one can be a day later in UTC.
+            balances=balances(a), rows=data['transactions'], rolling=88 if path.parent.name == 'miles' else None,
             issuer=path.parent.name))
 
     def fints(number, settings, accounts):
@@ -303,7 +305,7 @@ def source_windows(config, attempt):
         a, = [a for a in accounts if a.get('iban') == number]
         balance = a['balance']
         rows = []
-        for line in read(store / (number + '.jsonl'), {}, 'window').splitlines():
+        for line in read(store / (number + '.jsonl'), {}, 'window').split('\n'):
             if not line.strip():
                 continue
             row = json.loads(line, parse_float=Decimal)
@@ -324,21 +326,42 @@ def source_windows(config, attempt):
                                     purpose) == purpose):
                     rows[-1]['card_fields'] = historical_evidence.card_fields(purpose.strip())
         windows[number].append(dict(name=settings['name'], bic=a.get('bic'), at=balance['fetched_at'], configured=True,
-            method='FinTS', balances=balances(dict(balances=[balance])), rows=rows))
+            since=settings['since'], method='FinTS', balances=balances(dict(balances=[balance])), rows=rows))
 
     def ais(path, bic, issuer):
         data = load(path)
-        number = data['account']['account_id']['iban']
+        number = (data['account'].get('account_id') or {}).get('iban')
+        if not number:
+            return  # The writer cannot bind it either.
+        if datetime.fromisoformat(data['fetched_at']).tzinfo is None:
+            raise ValueError('Missing AIS timezone')
+        window = dict(bic=bic, at=data['fetched_at'], method='PSD2', rolling=89, issuer=issuer)
+        snapshots[number, bic].append(window)
+        try:
+            window.update(contents(data, number, issuer))
+        except (ValueError, KeyError, TypeError, ArithmeticError):
+            # The writer skips the account too and keeps its last publication.
+            window['skipped'] = True
+
+    def contents(data, number, issuer):
         rows = []
-        counts = Counter(t.get('entry_reference') for t in data['transactions'])
-        for t in data['transactions']:
+        # Like the writer: Trade Republic supplies booked rows only. Elsewhere cancelled and
+        # rejected transactions are not bookings, and any other unexpected state is refused.
+        booked_only = issuer == 'Trade Republic'
+        entries = [t for t in data['transactions']
+                   if (t['status'] == 'BOOK' if booked_only else t['status'] not in ('CNCL', 'RJCT'))]
+        counts = Counter(t.get('entry_reference') for t in entries)
+        for t in entries:
             side = t['credit_debit_indicator']
             if t['status'] not in ('BOOK', 'PDNG') or side not in ('DBIT', 'CRDT'):
                 raise ValueError('Unexpected AIS status')
+            if not booked_only and not t['entry_reference']:
+                raise ValueError('Missing booking reference')
             value = t['transaction_amount']
             party = t.get('creditor' if side == 'DBIT' else 'debtor') or {}
-            rows.append(dict(booking_date=t['booking_date'], currency=value['currency'], name=party.get('name'),
-                account_number=number, value_date=t.get('value_date') if counts[t.get('entry_reference')] == 1 else None,
+            rows.append(dict(booking_date=date.fromisoformat(t['booking_date']).isoformat(), currency=value['currency'],
+                name=party.get('name'), account_number=number,
+                value_date=t.get('value_date') if counts[t.get('entry_reference')] == 1 else None,
                 id='ais:' + t['entry_reference'] if t.get('entry_reference') else None,
                 purpose=' '.join(t.get('remittance_information') or []),
                 counterparty_account=(t.get('creditor_account' if side == 'DBIT' else 'debtor_account') or {}).get('iban'),
@@ -347,8 +370,9 @@ def source_windows(config, attempt):
         closing = [b['balance_amount'] for b in data['balances']['balances'] if b['balance_type'] == 'CLBD']
         available = [b['balance_amount'] for b in data['balances']['balances']
                      if b.get('name') == 'Balance of type "AVAILABLE"' and b['balance_amount']['currency'] == 'EUR']
-        windows[number].append(dict(available=balances(dict(balances=available)), bic=bic, at=data['fetched_at'], method='PSD2', rolling=True, issuer=issuer,
-                                    balances=balances(dict(balances=closing)), rows=rows))
+        if len(available) != 1 if booked_only else not closing:
+            raise ValueError('Missing balance')
+        return dict(available=balances(dict(balances=available)), balances=balances(dict(balances=closing)), rows=rows)
 
     store = Path(config['store'])
     for folder in ('miles', 'amazon', 'amex', 'schwaebisch', 'sutor', 'advanzia', 'raisin'):
@@ -363,6 +387,10 @@ def source_windows(config, attempt):
     for issuer, bic in [('DKB', 'BYLADEM1001'), ('FYRST', 'PBNKDEFF'), ('Trade Republic', 'TRBKDEBB')]:
         for path in Path(config['ais']).glob(issuer + '-*.json'):
             attempt('Bankabruf (PSD2)', lambda: ais(path, bic, issuer))
+    # A renewed consent leaves the previous snapshot behind. Like the writer, use the newest one.
+    for (number, _), found in snapshots.items():
+        latest = max(datetime.fromisoformat(w['at']) for w in found)
+        windows[number].extend(w for w in found if datetime.fromisoformat(w['at']) == latest)
     return windows
 
 
@@ -510,16 +538,18 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
         check('holdings_age', status, 'Depotbestand · ' + age_detail(status, snapshot['as_of'], maximum, now))
         lots = snapshot['positions']
         dates = [date.fromisoformat(r['quote_date']) for r in lots]
-        if any(not 0 <= (now.date() - day).days <= monthly for day in dates):
+        # Portals record local calendar days. Shortly after midnight they are ahead of UTC.
+        today = now.astimezone().date()
+        if any(not 0 <= (today - day).days <= monthly for day in dates):
             details = []
-            if max(dates) > now.date():
+            if max(dates) > today:
                 details.append('Mindestens ein Kursdatum liegt in der Zukunft.')
-            if (now.date() - min(dates)).days > monthly:
+            if (today - min(dates)).days > monthly:
                 details.append(f"Mindestens ein Kurs ist älter als {quantity(monthly, 'Tag', 'Tage')}.")
             check('quote_age', 'warning', ' '.join(details))
         total = sum(Decimal(str(r['value'])) for r in lots).quantize(Decimal('.01'), ROUND_HALF_UP)
         priced = all(r['currency'] == r['value_currency'] == 'EUR' and
-            date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).date() and
+            date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).astimezone().date() and
             (Decimal(str(r['price'])) * Decimal(str(r['quantity']))).quantize(Decimal('.01'), ROUND_HALF_UP)
             == Decimal(str(r['value'])).quantize(Decimal('.01'), ROUND_HALF_UP) for r in lots)
         comparable = datetime.fromisoformat(a['refreshed_at']) == datetime.fromisoformat(snapshot['as_of'])
@@ -529,9 +559,14 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
         if not all(r.get('isin') for r in lots) or len({r.get('isin') for r in lots}) != len(lots):
             check('holdings_identity', 'unknown', 'Wertpapierkennung fehlt oder ist mehrdeutig.')
         return evidence
+    if method in (None, 'PSD2') and any(w.get('skipped') and w['bic'] == a.get('bank_code')
+                                        for w in windows.get(key[1], [])):
+        check('direct_skipped', 'warning', 'Der letzte Bankabruf ist nicht auswertbar. '
+              'Bank Sinatra zeigt den Stand davor.')
+        return evidence
     candidates = [w for w in windows.get(key[1], []) if key[1] and w['method'] == method
                   and w.get('name', key[0]) == key[0]
-                  and (w['bic'] == a.get('bank_code') or (w.get('configured') and not a.get('bank_code')))]
+                  and (w['bic'] == a.get('bank_code') or w.get('configured') and not (w['bic'] and a.get('bank_code')))]
     if len(candidates) != 1:
         check('direct_identity', 'unknown', 'Dem Konto lässt sich kein Bankabruf eindeutig zuordnen.')
         return evidence
@@ -539,50 +574,65 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
     if (not stamp or datetime.fromisoformat(source['at']).replace(microsecond=0)
             != datetime.fromisoformat(stamp).replace(microsecond=0)):
         check('direct_version', 'warning', 'Der Abrufzeitpunkt in Bank Sinatra fehlt oder weicht von den Bankdaten ab.')
+    # An import can be newer than the direct read. It then supplies the balance and later bookings.
+    read_at = datetime.fromisoformat(source['at'])
+    imported = bool(a.get('refreshed_at')) and datetime.fromisoformat(a['refreshed_at']) > read_at
     if 'available' in caps:
         same = bool(source.get('available')) and source['available'] == Counter([('EUR', a.get('available'))])
         check('direct_available', 'ok' if same else 'warning',
               'Verfügbarer Betrag stimmt überein.' if same else 'Verfügbarer Betrag fehlt oder weicht ab.')
     elif 'balance' in caps and source['balances']:
         same = source['balances'] == balances(a)
-        check('direct_balance', 'ok' if same else 'warning',
-              'Kontostand und Währung stimmen überein.' if same else 'Kontostand oder Währung weicht ab.')
+        check('direct_balance', 'ok' if same or imported else 'warning',
+              'Kontostand und Währung stimmen überein.' if same else
+              'Der Kontostand stammt aus einem neueren Import.' if imported else 'Kontostand oder Währung weicht ab.')
     else:
         check('direct_balance', 'unknown', 'Kein vergleichbarer Kontostand im Bankabruf')
-    observed = Counter(map(booking, source['rows']))
+    # A feed without pending entries can neither confirm nor refute an imported one.
+    # Pending entries come from the newest source.
+    direct_rows = [r for r in source['rows'] if r['booked'] or 'pending' in caps]
+    observed = Counter(map(booking, direct_rows))
     days = [date.fromisoformat(k[0]) for k in observed if k[-1]]
     if 'bookings' not in caps:
         check('direct_bookings', 'unknown', 'Der Abruf enthält keine Umsatzdaten.')
         return evidence
+    # A requested range is known for AIS and the FinTS card. Else compare the observed span.
+    # The day of the read stays open if an import could have added later bookings.
+    end = read_at.date() - timedelta(days=int(imported))
+    if source.get('rolling'):
+        start = read_at.date() - timedelta(days=source['rolling'])
+    elif days:
+        start, end = min(days), min(max(days), end)
     if not days:
-        if source.get('rolling'):
-            end = datetime.fromisoformat(source['at']).date()
-            if any(r['booked'] and end - timedelta(days=89) <= date.fromisoformat(r['booking_date']) <= end
+        if source.get('since'):
+            start = date.fromisoformat(source['since'])
+        if source.get('rolling') or source.get('since'):
+            if any(r['booked'] and start <= date.fromisoformat(r['booking_date']) <= end
                    for r in published[1][key] if not closing_summary(r)):
                 check('direct_window_gap', 'warning', 'Der Bankabruf enthält keine Buchungen für den Zeitraum.')
-        if observed - Counter(map(booking, published[1][key])):
+        if not imported and observed - Counter(map(booking, published[1][key])):
             check('direct_published', 'warning', 'Vorgemerkte Umsätze fehlen in Bank Sinatra.')
         return evidence
     evidence['observed_days_span'] = (max(days) - min(days)).days + 1
-    # A requested range is known for AIS and the FinTS card. Else compare the observed span.
-    if source.get('rolling'):
-        end = datetime.fromisoformat(source['at']).date()
-        start = end - timedelta(days=89)
-    else:
-        start, end = min(days), max(days)
     evidence['window'] = 'rolling_90d' if source.get('rolling') else 'observed'
     rows = [r for r in published[1][key] if not closing_summary(r)]
     expected = Counter(map(booking, rows))
     missing, extra = expected - observed, observed - expected
+    if imported:
+        # It can also have settled an entry that was still pending in the direct read.
+        missing -= Counter((*k[:-1], True) for k in observed.elements() if not k[-1])
     inside = sum(n for k, n in missing.items() if k[-1] and start <= date.fromisoformat(k[0]) <= end)
     pending = sum(n for k, n in missing.items() if not k[-1])
-    unclear = identity_gaps(source['rows'], rows, source.get('issuer'))
+    unclear = identity_gaps(direct_rows, rows, source.get('issuer'))
     evidence['published'] = dict(outside_direct=missing.total(), only_direct=extra.total(),
                                  missing_in_window=inside, missing_pending=pending, identity_unverified=unclear)
-    status = 'warning' if extra or inside or pending else 'ok'
+    comparable = 'pending' in caps and not imported
+    unmatched = pending if comparable else 0
+    only_direct = sum(n for k, n in extra.items() if k[-1] or comparable)
+    status = 'warning' if only_direct or inside or unmatched else 'ok'
     check('direct_published', status,
-          f'Im Abrufzeitraum fehlen {inside} gebuchte und {pending} vorgemerkte Umsätze im Bankabruf · '
-          f'{extra.total()} nur im Bankabruf')
+          f'Im Abrufzeitraum fehlen {inside} gebuchte und {unmatched} vorgemerkte Umsätze im Bankabruf · '
+          f'{only_direct} nur im Bankabruf')
     return evidence
 
 
@@ -678,7 +728,7 @@ def main():
     now = datetime.now(timezone.utc)
     schedule = {}
     if os.getenv('BANK_SCHEDULE'):
-        schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_text())) or {}
+        schedule = attempt('Abrufplan', lambda: json.loads(Path(os.environ['BANK_SCHEDULE']).read_bytes())) or {}
     monthly = args.quote_max_age_days
     after = published[0] if published else {}
     keys = sorted(after, key=lambda k: (str(k[0]), str(k[1])))

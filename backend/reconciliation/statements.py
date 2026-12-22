@@ -26,7 +26,7 @@ if __name__ == '__main__' and (sys.flags.isolated or 'BANK_LIB' in os.environ):
 import provider_settings as site
 
 ROOT = site.ARCHIVE
-EUR = r'([\d.]+,\d{2})'
+EUR = r'(-?[\d.]+,\d{2})'
 
 
 def value(text):

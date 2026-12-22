@@ -25,9 +25,8 @@ window.openRuleImport = function(){
   let conflictRows=0, ambiguousRows=0
   const scope='Alle Jahre'
   const conditions='Händlerregeln gelten für jeden Betrag und jeden Verwendungszweck. Für genauere Vorgaben kannst du stattdessen eine Bedingungsregel anlegen.'
-  const limits='Regeln gelten rückwirkend und für künftige Buchungen in allen Jahren. Sie haben Vorrang vor Bedingungsregeln. Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'
-  const count=(n,one,many)=>n+' '+(n===1?one:many)
-  const numberOfRules=n=>count(n,'Regel','Regeln')
+  const limits='Regeln gelten rückwirkend und für künftige Buchungen in allen Jahren. Sie haben Vorrang vor Konto- und Bedingungsregeln. Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'
+  const numberOfRules=n=>counted(n,'Regel','Regeln')
 
   // Match Decimal(amount) < 0, including signed zero and decimal exponents.
   function debit(amount){
@@ -72,7 +71,8 @@ window.openRuleImport = function(){
         g.issues.add('Mögliche Umbuchung')
       if(r.filter_protected&&!r.category.length)g.issues.add('Geschützte Buchung ohne Kategorie, z. B. mögliche Umbuchung')
       if(r.rule)g.issues.add('Regel vorhanden für „'+path(r.rule)+'“')
-      if(r.automatic||r.filter_id)g.issues.add('Bereits automatisch zugeordnet')
+      // A merchant rule also outranks an account rule unless a source category exists.
+      if(r.automatic||r.filter_id||r.owner_rule&&!r.original_category?.length)g.issues.add('Bereits automatisch zugeordnet')
       if(r.filter_conflict)g.issues.add('Widersprüchliche Bedingungsregeln')
       if(r.original_category?.length&&JSON.stringify(r.original_category)!==JSON.stringify(r.category))
         g.issues.add('Abweichung von der importierten Kategorie „'+path(r.original_category)+'“')
@@ -120,7 +120,7 @@ window.openRuleImport = function(){
   function entry(item,review){
     const {g,category,n,reasons}=item
     const r=g.anchor
-    const block=node('div'), label=node('label')
+    const block=node('div','','catBooking'), label=node('label')
     const title=r.name+' → '+path(category)
     if(!review&&!reasons.length){
       const check=node('input')
@@ -134,12 +134,12 @@ window.openRuleImport = function(){
       label.append(check)
     }
     label.append(node('strong',title))
-    label.append(node('small',context(r)+' · '+count(n,'Buchung','Buchungen')))
+    label.append(node('small',context(r)+' · '+counted(n,'Buchung','Buchungen')))
     block.append(label,node('p',reasons.length?'Nicht auswählbar · '+reasons.join(' · '):
-      g.open?count(g.open,'Buchung erhält','Buchungen erhalten')+' die Kategorie.':'Alle bisherigen Buchungen haben eine Kategorie. Die Regel gilt für künftige Buchungen.'))
-    block.append(disclosure('Buchungen prüfen ('+g.rows.length+')',d=>{
+      g.open?counted(g.open,'Buchung erhält','Buchungen erhalten')+' die Kategorie.':'Alle bisherigen Buchungen haben eine Kategorie. Die Regel gilt für künftige Buchungen.'))
+    block.append(disclosure('Buchungen prüfen ('+whole(g.rows.length)+')',d=>{
       for(const row of g.rows){
-        const status=row.filter_id?'Bedingungsregel':row.automatic?'Händlerregel':row.manual?'Manuell':''
+        const status=row.filter_id?'Bedingungsregel':row.owner_rule?'Kontoregel':row.automatic?'Händlerregel':row.manual?'Manuell':''
         const text=[date(row.booking_date+'T12:00:00'),row.name,euros(row.amount,r.currency),
           path(row.category)||(reasons.length?'Ohne Kategorie':'Neu → '+path(category)),status].filter(Boolean)
         const line=node('p',text.join(' · '))
@@ -173,7 +173,9 @@ window.openRuleImport = function(){
         if(!items.length)section.append(node('p','Keine geeigneten Buchungen mit dieser Kategorie gefunden.'))
         for(const item of items)section.append(entry(item,false))
       })
-      d.firstChild.append(node('small',available+' auswählbar · '+(items.length-available)+' nicht auswählbar'))
+      const blocked=items.length-available
+      d.firstChild.append(node('small',[available&&whole(available)+' auswählbar',blocked&&whole(blocked)+' nicht auswählbar']
+        .filter(Boolean).join(' · ')||'Keine Vorschläge'))
       list.append(d)
     }
     if(!list.childElementCount)list.append(node('p','Keine Treffer.'))
@@ -203,14 +205,15 @@ window.openRuleImport = function(){
       available+=n
       blocked+=t.items.length-n
     }
-    box.append(node('strong','Geprüfte Buchungen · '+scope),
-      node('p',count(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+' · '+
-        count(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar')),
-      node('small','Für Kategorien aus importierten Regelvorlagen werden wiederkehrende Empfänger und Auftraggeber vorgeschlagen. '+conditions))
-    if(conflictRows)box.append(node('p',count(conflictRows,'Buchung','Buchungen')+
-      ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.'))
-    if(ambiguousRows)box.append(node('p',count(ambiguousRows,'Buchung','Buchungen')+
-      ' ohne eindeutiges Konto ausgeschlossen.'))
+    box.append(node('p','Vorschläge für Empfänger und Auftraggeber, die in deinen Buchungen immer wieder vorkommen.'),
+      node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+
+        (blocked?' · '+counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar'):'')))
+    const notes=['Vorgeschlagen werden Kategorien aus importierten Regelvorlagen. Dafür braucht es mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.',
+      limits,conditions]
+    if(conflictRows)notes.push(counted(conflictRows,'Buchung','Buchungen')+
+      ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.')
+    if(ambiguousRows)notes.push(counted(ambiguousRows,'Buchung','Buchungen')+' ohne eindeutiges Konto ausgeschlossen.')
+    box.append(explain(...notes))
     return box
   }
 
@@ -218,9 +221,7 @@ window.openRuleImport = function(){
     const actions=node('div','','catBar')
     actions.append(previews[0],clear)
     panel.replaceChildren(summary())
-    panel.append(node('p',limits),
-      node('small','Mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.'),
-      search,actions,list,previews[1])
+    panel.append(search,actions,list,previews[1])
     updateSelection()
     draw()
     dialog.scrollTop=0
@@ -237,7 +238,7 @@ window.openRuleImport = function(){
     const affected=items.reduce((sum,i)=>sum+i.g.open,0)
     const back=button('Auswahl ändern',show)
     panel.replaceChildren(node('h2','Vorschau · '+numberOfRules(items.length)),
-      node('p','Geprüft · '+scope+' · '+count(affected,'neue Zuordnung','neue Zuordnungen')),
+      node('p','Geprüft · '+scope+' · '+counted(affected,'neue Zuordnung','neue Zuordnungen')),
       node('p',limits),
       node('small',conditions),back)
     for(const item of items)panel.append(entry(item,true))

@@ -6,7 +6,9 @@ import math
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import sys
+import tempfile
 
 ACCOUNTS = 'Konten.jsonl'
 # Wire format shared with the publisher.
@@ -53,7 +55,8 @@ def money(value, key):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
         raise TypeError(f'MoneyMoney field {key} is {type(value).__name__}, expected a number')
     number = f'{value:.2f}'
-    if abs(float(number) - value) > 5e-7:
+    # Drop only the noise of binary arithmetic. One satoshi (1e-8) is an amount.
+    if abs(float(number) - value) > max(5e-9, 8 * math.ulp(value)):
         number = repr(float(value))
     return Number('0.00' if number == '-0.00' else number)
 
@@ -120,9 +123,17 @@ def transaction_rows(transactions, accounts):
         yield (row['booking_date'], account, number or '', identifier), encode(row) + '\n'
 
 
-def read_records(path, key=None):
+def load(path):
     with path.open('rb') as stream:
-        data = plistlib.load(stream)
+        try:
+            return plistlib.load(stream)
+        # plistlib passes on whatever its XML and date parsers raise.
+        except Exception as error:
+            raise ValueError(f'{path} is not a valid plist ({type(error).__name__})') from error
+
+
+def read_records(path, key=None):
+    data = load(path)
     if key and isinstance(data, dict):
         data = data.get(key)
     if not isinstance(data, list) or not data or not all(isinstance(item, dict) for item in data):
@@ -140,11 +151,27 @@ def import_files(accounts_path, transactions_path):
     if unknown:
         print(f'Warning: ignored {len(unknown)} unrecognized transaction fields', file=sys.stderr)
     files = {ACCOUNTS: ''.join(account_lines(accounts))}
+    rows = sorted(transaction_rows(transactions, accounts))
+    repeated = len(rows) - len({key[3] for key, _ in rows})
+    if repeated:
+        print(f'Warning: {repeated} transactions repeat the id of another one', file=sys.stderr)
     years = {}
-    for key, line in sorted(transaction_rows(transactions, accounts)):
+    for key, line in rows:
         years.setdefault(key[0][:4], []).append(line)
     files.update({f'{year}.jsonl': ''.join(lines) for year, lines in years.items()})
     return files
+
+
+def check_reference(extra, accounts):
+    """Read categories and holdings the way the viewer will, from their JSON text."""
+    from reference import catalog, portfolios
+    extra = json.loads(json.dumps(extra, allow_nan=False, default=str), parse_float=str)
+    try:
+        catalog(extra.get('categories', []))
+        # Bank text may hold Unicode line separators, which str.splitlines would split on.
+        portfolios(extra.get('portfolio', {}), map(json.loads, accounts.split('\n')[:-1]))
+    except (AttributeError, KeyError, TypeError, ValueError) as error:
+        raise ValueError(f'Unsupported category or portfolio export: {error!r}') from error
 
 
 def main():
@@ -159,34 +186,31 @@ def main():
         files = import_files(args.accounts, args.transactions)
         # Preserve the original JSONL text before the publisher can change the ledger.
         reference = {'files': files}
-        if args.categories or args.portfolio:
-            from reference import catalog, portfolios
-            if args.categories:
-                reference['categories'] = read_records(args.categories)
-                catalog(reference['categories'])
-            if args.portfolio:
-                reference['portfolio'] = plistlib.loads(args.portfolio.read_bytes())
-                portfolios(reference['portfolio'], map(json.loads, files[ACCOUNTS].splitlines()))
-        args.output.mkdir(mode=0o700)
-        written = []
+        if args.categories:
+            reference['categories'] = read_records(args.categories)
+        if args.portfolio:
+            reference['portfolio'] = load(args.portfolio)
+        if len(reference) > 1:
+            check_reference({key: value for key, value in reference.items() if key != 'files'}, files[ACCOUNTS])
+        if os.path.lexists(args.output):
+            raise FileExistsError(f'Choose a new output directory instead of {args.output}')
+        # The name appears only once the snapshot is complete.
+        staging = Path(tempfile.mkdtemp(prefix=f'.{args.output.name}-', dir=args.output.parent))
         try:
             for name in (*files, 'reference.json'):
-                path = args.output / name
-                fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                written.append(path)
+                fd = os.open(staging / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
                 with os.fdopen(fd, 'w', encoding='utf-8', newline='') as stream:
                     if name == 'reference.json':
-                        json.dump(reference, stream, ensure_ascii=False, default=str)
+                        json.dump(reference, stream, ensure_ascii=False, allow_nan=False, default=str)
                     else:
                         stream.write(files[name])
+            staging.rename(args.output)
         except BaseException:
-            for path in written:
-                path.unlink()
-            args.output.rmdir()
+            shutil.rmtree(staging)
             raise
-    except (OSError, ValueError, TypeError, RuntimeError, OverflowError, plistlib.InvalidFileException) as error:
+    except (OSError, ValueError, TypeError, RuntimeError, OverflowError) as error:
         parser.error(str(error))
-    print(f'Wrote {len(written)} files')
+    print(f'Wrote {len(files) + 1} files')
 
 
 if __name__ == '__main__':

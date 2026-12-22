@@ -31,13 +31,16 @@ Install `category_filters.py` alongside the ledger
 on both the server and publisher. Run `reset(rows)` after merging saved rows
 and before settlement and PayPal.
 Then resolve PayPal, manual decisions and existing merchant rules as usual.
+The viewer also applies its private [account rules](RULES.md#ordered-account-rules)
+before filters. The publisher does not know them, so Budget can receive a
+filter's category for a booking that an account rule assigns in the viewer.
 Run `apply(rows, accounts, choices)` once over all years before serializing.
 For the ledger, always pass `summaries` as a set of confirmed row object IDs
 (empty if none). Copy `filter_protected`, `filter_conflict`, `filter_ids` and
 `filter_id` into API rows when present. Only empty protected rows need the flag.
 
 - Filters only fill empty booked rows. Source categories, manual assignments,
-  merchant rules, source conflicts and ambiguous accounts stay untouched.
+  merchant rules, account rules, source conflicts and ambiguous accounts stay untouched.
   A manual decision sets a nonempty category. Clearing it deletes the decision
   and makes an otherwise eligible row available to filters again.
 - Exclude synthetic PayPal observations (`observation_only`) and confirmed
@@ -55,7 +58,8 @@ For the ledger, always pass `summaries` as a set of confirmed row object IDs
   transactions are absent from the ledger view.
 - Protect PayPal funding, transfers and unresolved observations. This includes
   ordinary bank rows mentioning PayPal in name or purpose. An uncategorized
-  matched purchase or an unpaired wallet Payment or Purchase can qualify.
+  matched purchase or an unpaired wallet Payment or Purchase can qualify. A booked
+  purchase whose funding is still unmatched stays protected.
 - If all matching filters agree, the first supplies `filter_id`. Different
   targets leave the row empty with `filter_conflict: true`. Only these conflicts
   carry `filter_ids`, listing every matching UUID in storage order. The original

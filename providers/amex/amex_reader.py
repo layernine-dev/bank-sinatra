@@ -9,10 +9,11 @@ import os
 import random
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
-from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 
@@ -25,6 +26,7 @@ DOWNLOADS = Path.home() / '.local/share/banking-amex/statements'
 SESSION = DOWNLOADS.with_name('session.json')
 VISION = 'https://api.openai.com/v1/chat/completions'
 MODEL = 'gpt-6-luna'
+unconfirmed_login = False
 QUESTION = ('This screenshot shows a Google reCAPTCHA image challenge: a {rows}x{cols} grid of equal tiles. '
             'A tile is addressed as [row, column], both 0-based from the top left.\n'
             'Task: "{task}"\n'
@@ -71,11 +73,11 @@ def browse(*args, script=None):
     if p.returncode:
         code = 'exit ' + str(p.returncode)
         try:
-            code = json.loads(p.stdout.strip().splitlines()[-1]).get('code') or code
+            code = json.loads(p.stdout.strip().split('\n')[-1]).get('code') or code
         except (ValueError, IndexError):
             pass
         raise RuntimeError(f'Ardia failed during {args[0]} ({code})')
-    return json.loads(p.stdout.strip().splitlines()[-1])['data']
+    return json.loads(p.stdout.strip().split('\n')[-1])['data']
 
 
 def run(source):
@@ -143,10 +145,12 @@ def login_trace():
 
 
 def login(credentials):
+    global unconfirmed_login
     trace = dict(start=datetime.now(timezone.utc).isoformat(), outcome='interrupted', requests=[])
     try:
         browse('cdp', 'Network.enable', '--param', 'maxPostDataSize:=0')
         sign_in(credentials, trace)
+        unconfirmed_login = False
     finally:
         print('Amex login ' + json.dumps(trace), file=sys.stderr)
         try:
@@ -168,6 +172,7 @@ def consent():
 
 
 def sign_in(credentials, trace):
+    global unconfirmed_login
     wait("document.querySelector('#eliloPassword')")
     consent()
     run(f"""
@@ -177,32 +182,38 @@ def sign_in(credentials, trace):
       await page.fill('#eliloPassword',{json.dumps(credentials['amex_password'])})
       if(!await page.evaluate(()=>document.querySelector('#rememberMe').checked))
         await page.click('label[for=rememberMe]')
-      await page.click('#loginSubmit')
+      if(!await page.evaluate(()=>!!document.querySelector('#loginSubmit')))throw Error('button')
       return true
     """)
+    unconfirmed_login = True
+    run(f"""if(await page.url()!=={json.dumps(LOGIN)})throw Error('Unexpected origin')
+      await page.click('#loginSubmit');return true""")
     captcha_since = None
     challenges = 0
     deadline = time.monotonic() + 240
     while time.monotonic() < deadline:
-        status = run("""
-          return await page.evaluate(()=>{
-            if(location.origin==='https://global.americanexpress.com' &&
-               document.querySelector('a[href*="/activity/statements"]'))return 'ready'
-            if(location.origin==='https://www.americanexpress.com' &&
-               location.pathname==='/de-de/account/two-step-verification/verify' &&
-               document.querySelector('#trustDevice') && document.querySelector('#device-name-input'))return 'trust'
-            if(location.href!=='https://www.americanexpress.com/de-de/account/login')return 'waiting'
-            if(document.querySelector('textarea[name="g-recaptcha-response"]')?.value)return 'verified'
-            const challenge=document.querySelector('iframe[src*="/recaptcha/"][src*="/bframe"]')
-            const opened=challenge?.getBoundingClientRect()
-            if(opened?.width && opened.bottom>0 && opened.top<innerHeight &&
-               challenge.checkVisibility({visibilityProperty:true}))return 'challenge'
-            const captcha=document.querySelector('iframe[title="reCAPTCHA"]')
-            if(captcha?.offsetWidth && captcha.offsetHeight && captcha.checkVisibility({visibilityProperty:true}))
-              return 'captcha'
-            return 'waiting'
-          })
-        """)
+        try:
+            status = run("""
+              return await page.evaluate(()=>{
+                if(location.origin==='https://global.americanexpress.com' &&
+                   document.querySelector('a[href*="/activity/statements"]'))return 'ready'
+                if(location.origin==='https://www.americanexpress.com' &&
+                   location.pathname==='/de-de/account/two-step-verification/verify' &&
+                   document.querySelector('#trustDevice') && document.querySelector('#device-name-input'))return 'trust'
+                if(location.href!=='https://www.americanexpress.com/de-de/account/login')return 'waiting'
+                if(document.querySelector('textarea[name="g-recaptcha-response"]')?.value)return 'verified'
+                const challenge=document.querySelector('iframe[src*="/recaptcha/"][src*="/bframe"]')
+                const opened=challenge?.getBoundingClientRect()
+                if(opened?.width && opened.bottom>0 && opened.top<innerHeight &&
+                   challenge.checkVisibility({visibilityProperty:true}))return 'challenge'
+                const captcha=document.querySelector('iframe[title="reCAPTCHA"]')
+                if(captcha?.offsetWidth && captcha.offsetHeight && captcha.checkVisibility({visibilityProperty:true}))
+                  return 'captcha'
+                return 'waiting'
+              })
+            """)
+        except RuntimeError:
+            status = 'waiting'  # the page is navigating
         try:
             requests = login_trace()
         except (RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired):
@@ -241,7 +252,7 @@ def sign_in(credentials, trace):
             try:
                 if challenges > 2:
                     raise RuntimeError('challenge-unsolved')
-                trace['challenge'] = solve(credentials)
+                trace['challenge'] = solve(credentials, deadline)
             except RuntimeError as error:
                 trace['outcome'] = str(error) or 'interactive-challenge'
                 print('Amex CAPTCHA not solved: ' + trace['outcome'], file=sys.stderr)
@@ -275,7 +286,7 @@ def sign_in(credentials, trace):
     raise SystemExit(75)
 
 
-def solve(credentials):
+def solve(credentials, deadline):
     """Click through the image challenge with answers from OpenAI vision.
 
     Returns once the token exists, with the number of vision calls and verify attempts. Without a
@@ -304,7 +315,8 @@ def solve(credentials):
         chosen = set()
         for _ in range(6):
             # New images keep appearing in the clicked tiles of some challenges.
-            if calls == 8 or not state['prompt'] or len(state['tiles']) != state['size'] ** 2:
+            if (calls == 8 or time.monotonic() >= deadline or not state['prompt']
+                    or len(state['tiles']) != state['size'] ** 2):
                 raise RuntimeError('challenge-unsolved')
             calls += 1
             answer = ask(key, model, *snapshot(state, hint))
@@ -344,7 +356,11 @@ def snapshot(state, hint):
     size = state['size']
     if len(state['tiles']) != size * size:
         raise RuntimeError('challenge-grid')
-    left, top, boxes = state['outer'][0], state['outer'][1], [t['box'] for t in state['tiles']]
+    # The boxes refer to the visible part, the clip to the whole document. Without the
+    # scroll offset the screenshot shows the login page instead of the grid.
+    offset = run('return await page.evaluate(()=>[visualViewport.pageLeft,visualViewport.pageTop])')
+    left, top = state['outer'][0] + offset[0], state['outer'][1] + offset[1]
+    boxes = [t['box'] for t in state['tiles']]
     clip = dict(x=left + min(b[0] for b in boxes), y=top + min(b[1] for b in boxes), scale=1,
                 width=max(b[0] + b[2] for b in boxes) - min(b[0] for b in boxes),
                 height=max(b[1] + b[3] for b in boxes) - min(b[1] for b in boxes))
@@ -365,7 +381,7 @@ def ask(key, model, png, question):
         with urlopen(request, timeout=90) as response:
             content = json.load(response)['choices'][0]['message']['content']
         return json.loads(content[content.index('{'):content.rindex('}') + 1])['tiles']
-    except (URLError, TimeoutError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         raise RuntimeError('vision-unavailable') from None
 
 
@@ -428,7 +444,8 @@ def load_session():
         browse('cdp', 'Network.deleteCookies', '--param', 'name=' + cookie['name'],
                '--param', 'domain=' + cookie['domain'], '--param', 'path=' + cookie['path'])
     # any() alone would stop at the first cookie that was set.
-    return any([browse('cdp', 'Network.setCookie', '--params', json.dumps(cookie))['result']['success']
+    # Other local users can read command arguments, so the values go through stdin.
+    return any([browse('cdp', 'Network.setCookie', '--params', '-', script=json.dumps(cookie))['result']['success']
                 for cookie in cookies])
 
 
@@ -449,6 +466,10 @@ def member():
     return False
 
 
+def close(target):
+    browse('cdp', 'Target.closeTarget', '--target', 'browser', '--param', 'targetId:=' + json.dumps(target))
+
+
 def open_page(url):
     """Open url in a visible tab, as input needs one, enlarge its window for a challenge; return its target."""
     before = {t['tabId'] for t in browse('tab', 'list')['tabs']}
@@ -460,16 +481,25 @@ def open_page(url):
             break
         time.sleep(.5)
     else:
+        # A redirect to another host still leaves a tab behind.
+        fresh = [t for t in browse('tab', 'list')['tabs'] if t['tabId'] not in before]
+        if len(fresh) == 1:
+            close(fresh[0]['targetId'])
         raise RuntimeError('No unique Amex tab')
-    browse('tab', fresh[0]['tabId'])
-    # A challenge with four rows is 579 px tall; the small window of the desktop session cuts it off.
-    window = browse('cdp', 'Browser.getWindowForTarget')['result']['windowId']
-    browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
-           '--param', 'bounds:={"windowState":"normal"}')
-    browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
-           '--param', 'bounds:={"left":10,"top":0,"width":1300,"height":870}')
-    wait('innerHeight>=800', 10)
-    return fresh[0]['targetId']
+    target = fresh[0]['targetId']
+    try:
+        browse('tab', fresh[0]['tabId'])
+        # A challenge with four rows is 579 px tall; the small window of the desktop session cuts it off.
+        window = browse('cdp', 'Browser.getWindowForTarget')['result']['windowId']
+        browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
+               '--param', 'bounds:={"windowState":"normal"}')
+        browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',
+               '--param', 'bounds:={"left":10,"top":0,"width":1300,"height":870}')
+        wait('innerHeight>=800', 10)
+    except BaseException:
+        close(target)
+        raise
+    return target
 
 
 def collect(transactions_only=False):
@@ -527,23 +557,52 @@ def read(credentials, *, transactions_only):
         save_session()  # Amex rotates cookies during the visit; keep the newest ones.
         return data
     finally:
-        browse('cdp', 'Target.closeTarget', '--target', 'browser', '--param', 'targetId:=' + json.dumps(tab))
+        close(tab)
+
+
+def stop(*_):
+    # Close the tab first. A repeated request must not interrupt that.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise SystemExit('Amex read terminated')
+
+
+def watch_input():
+    """Stop when amex.py closes the input or no longer exists. End hard if the cleanup hangs."""
+    # sys.stdin would hold a lock that the interpreter needs on exit.
+    while os.read(0, 1):
+        pass
+    # A signal to the process may miss the main thread and leave its browser command running.
+    signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
+    time.sleep(45)  # statement_batch.py kills amex.py after 60 seconds
+    try:
+        os.write(1, json.dumps(dict(unconfirmed_login=unconfirmed_login)).encode())
+    finally:
+        os._exit(1)
 
 
 def main():
+    signal.signal(signal.SIGTERM, stop)
     args = sys.argv[1:]
     if args not in (['--transactions'], ['--statements']):
         raise SystemExit('Expected an explicit Amex reader mode from amex.py')
     transactions_only = args == ['--transactions']
-    credentials = json.load(sys.stdin)
+    credentials = json.loads(sys.stdin.readline())
+    threading.Thread(target=watch_input, daemon=True).start()
     if transactions_only:
-        if credentials != {} and not (site.CARD_LOGIN and credentials.get('start') in ('automatic', 'batch')):
+        if credentials != {} and credentials.get('start') != 'batch' and not (
+                site.CARD_LOGIN and credentials.get('start') == 'automatic'):
             raise SystemExit('Unexpected credentials for Amex session read')
     elif (not isinstance(credentials, dict) or credentials.get('start') not in ('batch', 'setup')
           or not all(isinstance(credentials.get(key), str) and credentials[key]
                      for key in ('amex_user', 'amex_password'))):
         raise SystemExit('Amex statements require an authorized wrapper request')
-    print(json.dumps(read(credentials, transactions_only=transactions_only)))
+    try:
+        data = read(credentials, transactions_only=transactions_only)
+    except BaseException:
+        # The wrapper keeps automatic reads paused unless this rules out an open login.
+        print(json.dumps(dict(unconfirmed_login=unconfirmed_login)))
+        raise
+    print(json.dumps(data))
 
 
 if __name__ == '__main__':

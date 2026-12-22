@@ -22,7 +22,7 @@
   <div class="brand"><img src="/logo.svg" width="30" height="30" alt=""><strong>Bank Sinatra</strong></div>
   <div class="modes bs-join" role="group" aria-label="Ansicht">
     <button class="bs-join-item bs-btn bs-btn-sm" id="transactions">Umsätze</button>
-    <button class="bs-join-item bs-btn bs-btn-sm" id="trend">Verlauf</button>
+    <button class="bs-join-item bs-btn bs-btn-sm" id="trend" hidden>Verlauf</button>
     <button class="bs-join-item bs-btn bs-btn-sm" id="breakdown">Auswertung</button>
   </div>
   <label class="bs-input bs-input-sm search">
@@ -37,6 +37,7 @@
     <option value="auto">System</option><option value="light">Hell</option><option value="dark">Dunkel</option>
   </select></div>
 </header>
+<div id="failed" role="alert" hidden><strong></strong><button id="retry">Erneut versuchen</button></div>
 <main inert>
 <aside>
   <nav id="profiles" aria-label="Profile" hidden></nav>
@@ -50,7 +51,6 @@
     <div class="line"><span id="caption"></span><span id="available"></span></div>
     <div id="chart"></div>
   </div>
-  <div id="portfolio" hidden></div>
   <div class="toolbar">
     <div class="line">
       <div class="filters" role="group" aria-label="Buchungsfilter">
@@ -66,16 +66,19 @@
       <div id="advancedFilters"></div>
       <button id="clear" hidden></button>
     </div>
+    <div class="line" id="drill" hidden><button title="Zurück zur Auswertung">← Auswertung</button><strong></strong><b></b></div>
   </div>
+  <div id="portfolio" hidden></div>
   <div id="list" tabindex="0" role="grid" aria-label="Umsatzliste" aria-multiselectable="true">
     <table role="presentation"><thead id="head" role="rowgroup"></thead><tbody id="rows" role="rowgroup"></tbody></table>
   </div>
+  <div id="empty" hidden></div>
   <div class="line footer"><span id="info" role="status">Konten werden geladen …</span></div>
   <div id="inspector" hidden></div>
 </section>
 </main>
 <dialog id="popup" aria-labelledby="heading">
-  <div class="line"><h2 id="heading"></h2><form method="dialog"><button>Schließen</button></form></div>
+  <div class="line"><h2 id="heading" tabindex="-1"></h2><form method="dialog"><button>Schließen</button></form></div>
   <div id="content"></div>
 </dialog>
 </html>
