@@ -217,7 +217,7 @@ def paypal(add, snapshot, published):
     for r in rows:
         if r.get('paypal_payment'):
             purchases[r['paypal_payment']].append(r)
-    events = list(ledger.paypal_candidates(snapshot, rows, wallet))
+    events = list(ledger.paypal_candidates(snapshot, rows, wallet, ledger.published_debits(rows, wallet)))
     ids = Counter(p.get('id') for p, *_ in events)
     amounts = Counter((p['day'], p['currency'], v) for p, v, *_ in events)
     claimed = set()
