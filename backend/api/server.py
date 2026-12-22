@@ -134,8 +134,6 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         if not all(valid(c) and len(c) > 1 for c in merged):
             raise ValueError('Invalid merged category')
         parents = {tuple(c): c[:-1] for c in merged}
-        if snapshot_cache:
-            snapshot_cache.merged_categories = parents
         ordered = settings.get('rules', [])
         profiles = settings.get('profiles', [])
         if not all(valid(r['category']) for r in ordered):
@@ -144,9 +142,12 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         if not all(valid(path) for path in retired):
             raise ValueError('Invalid retired category')
         retired = {tuple(path) for path in retired}
+        if snapshot_cache:
+            snapshot_cache.unavailable_categories = retired.union(parents)
         rules = [r for r in rules if tuple(r['category']) not in retired]
-        paths = [path for path in paths if tuple(path) not in retired] + [r['category'] for r in ordered]
-        paths = [parents.get(tuple(c), c) for c in index.categories(db) + paths]
+        # Refresh can rediscover retired paths in historical source records.
+        paths = [path for path in index.categories(db) + paths if tuple(path) not in retired] + [r['category'] for r in ordered]
+        paths = [parents.get(tuple(c), c) for c in paths]
         cards = report('BANK_CARDS', None)
         data = load(folder, year, current, extra_categories=paths, reader=index.reader(db),
                     cards=cards, owner_rules=ordered, profiles=profiles, retired_categories=retired, merged_categories=parents,
@@ -460,7 +461,7 @@ class Snapshot:
         return list(updates.values())
 
     def add_category(self, path):
-        if tuple(path) in self.merged_categories:
+        if tuple(path) in self.unavailable_categories:
             raise ValueError
         with index.open() as db:
             if not self.valid():
