@@ -206,20 +206,26 @@ def spending(add, data, published, config):
 
 
 def paypal(add, snapshot, published):
-    """Verify the published graph against the entire observation window, including unpublished rows."""
+    """Verify the published graph against the entire observation window, including unpublished rows.
+
+    A matched payment is verified by its own links. Equal payments of one day do not disturb each other.
+    """
     import ledger
     accounts, groups = published
     wallet, = [k for k, a in accounts.items() if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']]
     rows = [r for group in groups.values() for r in group]
     archived = ledger.paypal_archive(snapshot, rows)
     rows = [r for r in rows if id(r) not in archived]
-    purchases = defaultdict(list)
+    purchases, fundings = defaultdict(list), defaultdict(list)
     for r in rows:
         if r.get('paypal_payment'):
             purchases[r['paypal_payment']].append(r)
+        elif r.get('paypal_event') and (r['account'], r['account_number']) == wallet:
+            fundings[r['paypal_event']].append(r)
     events = list(ledger.paypal_candidates(snapshot, rows, wallet, ledger.published_debits(rows, wallet)))
     ids = Counter(p.get('id') for p, *_ in events)
     amounts = Counter((p['day'], p['currency'], v) for p, v, *_ in events)
+    booked = Counter(booking(r) for r in rows if (r['account'], r['account_number']) == wallet)
     claimed = set()
     unresolved = refunds = invalid = 0
     for p, value, debit, status in events:
@@ -237,24 +243,28 @@ def paypal(add, snapshot, published):
                          and r.get('booking_text') == 'Transfer' and not r.get('source_conflict')]
             if len(transfers) == 1 and transfers[0].get('paypal_status') == 'unmatched':
                 continue
-        if (status != 'matched' or ids[key] != 1 or amounts[payment] != 1 or len(linked) != 1
+        if (status != 'matched' or ids[key] != 1 or len(linked) != 1
                 or linked[0].get('paypal_status') != 'matched'):
             unresolved += 1
             continue
         purchase, = linked
-        def wallet_rows(v):
-            return [r for r in groups[wallet] if booking(r) == (p['day'], p['currency'], v, True)]
-        transfers = wallet_rows(-value)
+        transfers = fundings[key]
+        inflow = p['day'], p['currency'], -value
         legs = [debit, *transfers]
         # With a wallet transfer the debit points to that transfer, otherwise to the purchase.
         opposite = transfers[0] if transfers else purchase
-        if (wallet_rows(value) != [purchase] or purchase.get('booking_text') not in ('Payment', 'Purchase')
+        if (booking(purchase) != (*payment, True) or purchase.get('booking_text') not in ('Payment', 'Purchase')
+                or (purchase['account'], purchase['account_number']) != wallet
                 or purchase['category'][:1] == ['Umbuchungen']
-                or len(transfers) > 1 or (transfers and opposite.get('booking_text') != 'Transfer')
+                or len(transfers) > 1 or any(booking(r) != (*inflow, True)
+                                             or r.get('booking_text') != 'Transfer' for r in transfers)
+                # A booking beyond the known payments and credits would count twice.
+                or booked[*payment, True] > amounts[payment]
+                or booked[*inflow, True] > amounts[payment] + amounts[inflow]
                 or any(r.get('paypal_status') != 'matched' or r['category'] != ['Umbuchungen']
                        or id(r) in claimed for r in legs)
-                or any(r.get('source_conflict') for r in [purchase, *legs])
-                or debit.get('pair_key') != ledger.identity(opposite)
+                or any(r.get('source_conflict') for r in [purchase, *transfers])
+                or debit.get('paypal_event') != key or debit.get('pair_key') != ledger.identity(opposite)
                 or any(r.get('pair_key') != ledger.identity(debit) for r in [purchase, *transfers])):
             unresolved += 1
             invalid += 1
