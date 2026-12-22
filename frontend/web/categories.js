@@ -89,27 +89,51 @@ window.bankCategories=(()=>{
     }
     const head=bar(item('Alle Kategorien',[]),button('Sortieren',sortDialog))
     tree.replaceChildren(head)
-    function add(parent,branch){
-      for(const child of branch.items||[]){
-        const b=item(child.name,child.parts)
-        b.dataset.tone=tone(child.parts)
-        const line=bar(b)
-        if(child.target&&eligible(child.parts)){
-          const n=counts.get(child.key)
-          const editButton=action(n===1?'Regel · 1':n?'Regeln · '+n:'Regel','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
-          editButton.className=n?'catEdit used':'catEdit'
-          line.append(editButton)
-        }
-        parent.append(line)
-        if(child.items){
-          const group=node('div','','catGroup')
-          add(group,child)
-          parent.append(group)
-        }
+    branches(tree,root,categoryFolds.closed,(line,child)=>{
+      const b=item(child.name,child.parts)
+      b.dataset.tone=tone(child.parts)
+      line.append(b)
+      if(child.target&&eligible(child.parts)){
+        const n=counts.get(child.key)
+        const editButton=action(n===1?'Regel · 1':n?'Regeln · '+n:'Regel','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
+        editButton.className=n?'catEdit used':'catEdit'
+        line.append(editButton)
       }
-    }
-    add(tree,root)
+    },categoryFolds.save)
     tree.append(button('+ Neue Kategorie',()=>createCategory()))
+  }
+
+  function branches(parent,branch,closed,fill,save){
+    for(const child of branch.items||[]){
+      const line=bar()
+      parent.append(line)
+      if(child.items){
+        const group=node('div','','catGroup')
+        const toggle=action('▾',path(child.parts),()=>{
+          if(group.hidden)closed.delete(child.key)
+          else closed.add(child.key)
+          update()
+          save?.()
+        })
+        function update(){
+          group.hidden=closed.has(child.key)
+          toggle.firstChild.textContent=group.hidden?'▸':'▾'
+          toggle.setAttribute('aria-expanded',String(!group.hidden))
+        }
+        toggle.className='catToggle'
+        update()
+        line.append(toggle)
+        branches(group,child,closed,fill,save)
+        parent.append(group)
+      }
+      fill(line,child)
+    }
+  }
+  function picker(list,choices,closed,choice){
+    branches(list,catalog(choices).root,closed,(line,child)=>{
+      if(child.target)line.append(choice(child.target,child.name))
+      else line.firstChild.append(node('span',child.name))
+    })
   }
 
   function sortDialog(){
@@ -659,5 +683,5 @@ window.bankCategories=(()=>{
     rendered=null
     cache=new WeakMap()
   }
-  return {render:showTree,dispose,ordered,eligible,merchantReviewCurrent,manageRules:()=>manageRules(),edit,settings,merchant,conflicts:()=>manageRules('conflicts')}
+  return {render:showTree,picker,dispose,ordered,eligible,merchantReviewCurrent,manageRules:()=>manageRules(),edit,settings,merchant,conflicts:()=>manageRules('conflicts')}
 })()

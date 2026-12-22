@@ -82,7 +82,7 @@ nav button.active:not(.bs-btn){background:light-dark(#d1e3fa,#324d6d);color:var(
 nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650;color:var(--muted)}
 #tree{padding:.3rem 0;border-top:1px solid var(--divider);margin-top:.7rem}
 #tree>summary{margin-top:0}
-#tree #categories .catBar button+button{font-size:.94rem}
+#tree #categories .catBar button:last-child:not([data-category]){font-size:.94rem}
 @media(width>790px){
  aside{display:flex;flex-direction:column;min-height:0}
  #accounts,#tree[open]{min-height:0;overflow:auto;scrollbar-width:thin}
@@ -101,6 +101,9 @@ nav h2,#tree>summary{margin:.85rem .55rem .2rem;font-size:.95rem;font-weight:650
 @media(width>790px){
  #accounts:has(.customSection) button span:nth-child(2){white-space:normal;overflow-wrap:anywhere}
 }
+#accounts .accountItems{display:contents}
+#accounts .accountGroup{margin-top:.5rem;color:var(--muted);font-weight:650;font-size:.95rem}
+#accounts .accountGroup b{font-weight:650}
 #accounts b{font-size:.92rem;font-weight:540;display:block;text-align:right}
 #accounts .negative{color:var(--debit)}
 .accountIcon{display:block;width:1.1rem;height:.85rem;background:#4986b5;border-radius:.2rem;position:relative}
@@ -265,7 +268,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
  main{display:flex;flex-direction:column;overflow:auto}
  aside{padding:.3rem;border:0;flex:none;display:flex;align-items:center;gap:.3rem;flex-wrap:wrap}
  #accounts{display:flex;gap:.3rem;overflow:auto;scrollbar-width:thin;flex:0 0 100%}
- #accounts h2:not(.customSection){display:none}
+ #accounts .accountGroup{margin-top:0}
  #accounts .customSection{align-self:center;margin:0 .4rem;white-space:nowrap}
  #accounts button{width:auto;flex:none;gap:.1rem .4rem}
  #accounts button span:nth-child(2){max-width:13rem}

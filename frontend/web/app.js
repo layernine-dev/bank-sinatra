@@ -633,6 +633,16 @@ function sidebar(){
   keepFocus(el('accounts'),accountList)
   categoryTree()
 }
+function foldedGroups(name){
+  const key='bank-sinatra.folded.'+name
+  let closed=new Set()
+  try{closed=new Set(JSON.parse(localStorage.getItem(key)))}catch{}
+  return {closed,save(){
+    try{localStorage.setItem(key,JSON.stringify([...closed]))}catch{}
+  }}
+}
+const accountFolds=foldedGroups('accounts')
+const categoryFolds=foldedGroups('categories')
 function categoryTree(){
   keepFocus(el('categories'),()=>bankCategories.render(el('categories')))
 }
@@ -643,7 +653,7 @@ function setCurrent(b,on){
 function accountList(){
   const nav=el('accounts')
   nav.replaceChildren()
-  function add(name,balances=[],updated,key='',label=name){
+  function add(parent,name,balances=[],updated,key='',label=name){
     const depot=data.holdings?.some(d=>matchesDepot(d,name,key,false))
     const b=button('',()=>{
       if(accountKey!==key)leaveAccount()
@@ -651,7 +661,7 @@ function accountList(){
       account=name
       accountKey=key
       mode=depot?'trend':'transactions'
-      for(const entry of nav.querySelectorAll('button'))setCurrent(entry,entry===b)
+      for(const entry of nav.querySelectorAll('button:not(.accountGroup)'))setCurrent(entry,entry===b)
       render()
     })
     setCurrent(b,!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
@@ -664,14 +674,47 @@ function accountList(){
     const totals=node('span')
     for(const x of balances)totals.append(node('b',euros(x.amount,x.currency),Number(x.amount)<0?'negative':''))
     b.append(totals)
-    nav.append(b)
+    parent.append(b)
   }
-  add('')
-  let group
+  add(nav,'')
+  const groups=new Map()
   for(const a of profileAccounts()){
-    const fullPath=a.display_group||path(a.group_path||[a.group])
-    if(group!==fullPath)nav.append(node('h2',group=fullPath,a.display_group?'customSection':''))
-    add(a.name,a.balances,a.updated,a.account_key,accountLabel(a))
+    const label=a.display_group||path(a.group_path||[a.group])
+    if(!groups.has(label))groups.set(label,[])
+    groups.get(label).push(a)
+  }
+  for(const [label,accounts] of groups){
+    const key=JSON.stringify([profile?.name,label])
+    const body=node('div','','accountItems')
+    const arrow=node('span')
+    const heading=button('',()=>{
+      if(body.hidden)accountFolds.closed.delete(key)
+      else accountFolds.closed.add(key)
+      accountFolds.save()
+      update()
+    })
+    function update(){
+      body.hidden=accountFolds.closed.has(key)
+      arrow.textContent=body.hidden?'▸':'▾'
+      heading.setAttribute('aria-expanded',String(!body.hidden))
+    }
+    const sums=node('span')
+    const balances=new Map()
+    for(const a of accounts){
+      add(body,a.name,a.balances,a.updated,a.account_key,accountLabel(a))
+      for(const entry of a.balances){
+        if(!balances.has(entry.currency))balances.set(entry.currency,[])
+        balances.get(entry.currency).push(entry)
+      }
+    }
+    for(const [currency,entries] of balances){
+      const amount=decimalSum(entries)
+      sums.append(node('b',euros(amount,currency),Number(amount)<0?'negative':''))
+    }
+    heading.className='accountGroup'+(accounts[0].display_group?' customSection':'')
+    heading.append(arrow,node('span',label),sums)
+    update()
+    nav.append(heading,body)
   }
 }
 function createCategory(assign){
@@ -1448,16 +1491,18 @@ function pickCategory(explicit){
   const choices=bankCategories.ordered(data.categories)
   const suggested=rows.length===1&&!rows[0].pair&&rows[0].suggestion
   if(suggested?.length&&!choices.some(c=>path(c)===path(suggested)))choices.unshift(suggested)
+  const closed=new Set(categoryFolds.closed)
+  function choice(c,label){
+    const b=button(label,()=>apply(c))
+    b.dataset.tone=tone(c)
+    if(rows.every(r=>path(r.category)===path(c)))b.append(node('span','✓'))
+    return b
+  }
   function draw(){
     list.replaceChildren()
     const q=search.value.toLowerCase().trim()
-    for(const c of choices){
-      if(!path(c).toLowerCase().includes(q))continue
-      const b=button(path(c),()=>apply(c))
-      b.dataset.tone=tone(c)
-      if(rows.every(r=>path(r.category)===path(c)))b.append(node('span','✓'))
-      list.append(b)
-    }
+    if(!q)return bankCategories.picker(list,choices,closed,choice)
+    for(const c of choices)if(path(c).toLowerCase().includes(q))list.append(choice(c,path(c)))
     if(!list.childElementCount)list.append(node('p','Keine passende Kategorie'))
   }
   search.oninput=draw
@@ -1472,8 +1517,10 @@ function pickCategory(explicit){
   list.onkeydown=e=>{
     if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return
     e.preventDefault()
-    if(e.key==='ArrowDown')e.target.nextElementSibling?.focus()
-    else (e.target.previousElementSibling||search).focus()
+    const buttons=[...list.querySelectorAll('button')].filter(b=>!b.closest('[hidden]'))
+    const index=buttons.indexOf(e.target)
+    if(e.key==='ArrowDown')buttons[index+1]?.focus()
+    else (buttons[index-1]||search).focus()
   }
   panel.append(search,list)
   if(rows.every(r=>r.manual))panel.append(button('Manuelle Kategorie entfernen',()=>apply(null)))

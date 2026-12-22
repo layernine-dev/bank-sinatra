@@ -1,9 +1,13 @@
 .catBar{display:flex;align-items:center;gap:.45rem;flex-wrap:wrap}
 #categories .catBar{flex-wrap:nowrap;margin:0;gap:.2rem}
 #categories .catBar button{width:auto;overflow-wrap:anywhere;min-width:0}
-#categories .catBar button:first-child{flex:1}
-#categories .catBar button+button{flex:none;color:var(--green);font-size:.84rem;min-height:1.9rem}
-#categories .catGroup{margin-left:min(.85rem,5%);padding:0}
+#categories .catBar button[data-category]{flex:1}
+#categories .catBar button:last-child:not([data-category]){flex:none;color:var(--green);font-size:.84rem;min-height:1.9rem}
+.pickList .catBar{flex-wrap:nowrap;gap:.2rem}
+.pickList .catBar button{min-width:0;overflow-wrap:anywhere}
+.pickList .catToggle span{margin-left:0}
+#categories .catBar .catToggle,.pickList .catBar .catToggle:not(:only-child){flex:none;width:1.9rem;justify-content:center;padding-inline:0}
+.pickList .catGroup,#categories .catGroup{margin-left:min(.85rem,5%);padding:0}
 #categories .catEdit{font-weight:550}
 /* Rows with rules always keep the link. */
 @media(hover:hover){
