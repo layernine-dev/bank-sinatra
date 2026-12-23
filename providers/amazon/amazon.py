@@ -264,7 +264,8 @@ def collect(with_statement):
         page = wait_read(session, 'session')
         if page == 'login':
             if not with_statement and not site.CARD_LOGIN:
-                raise SystemExit('Amazon Visa session expired')
+                print('Amazon Visa session expired', file=sys.stderr)
+                raise SystemExit(75)
             login()
             page = wait_read(session, 'dashboard')
         PAUSED.unlink(missing_ok=True)
@@ -297,5 +298,12 @@ if __name__ == '__main__':
     with site.STATE.with_name('amazon.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if scheduled and PAUSED.exists():
-            raise SystemExit('Amazon Visa paused until an owner-started read signs in')
-        collect(with_statement=not scheduled)
+            print('Amazon Visa paused until an owner-started read signs in', file=sys.stderr)
+            raise SystemExit(75)
+        try:
+            collect(with_statement=not scheduled)
+        except BaseException as error:
+            if scheduled and PAUSED.exists():
+                print(f'Amazon Visa login not confirmed, paused until an owner-started read ({error})', file=sys.stderr)
+                raise SystemExit(75) from None
+            raise

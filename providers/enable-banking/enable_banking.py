@@ -10,9 +10,11 @@ import os
 from pathlib import Path
 import secrets
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -427,11 +429,23 @@ def paypal_window(window_start):
     os.replace(f.name, target)
 
 
-def fetch(bank):
+def recent(bank):
+    """Whether every account of the bank was read within the last two hours."""
+    try:
+        accounts = json.loads((STORE / (bank + '.session')).read_text())['accounts']
+        stamps = [datetime.fromisoformat(json.loads((STORE / f"{bank}-{account['uid']}.json").read_text())['fetched_at'])
+                  for account in accounts]
+        return bool(stamps) and timedelta() <= datetime.now(timezone.utc) - min(stamps) < timedelta(hours=2)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def fetch(bank, *, repeated=False):
     session = json.loads((STORE / (bank + '.session')).read_text())
     today = datetime.now(timezone.utc).date()
     start = (today - timedelta(days=89)).isoformat()
-    for account in session['accounts']:
+    # A repeated run only reads what the previous one missed. Banks limit background reads per day.
+    for account in [] if repeated and recent(bank) else session['accounts']:
         uid = account['uid']
         prefix = f'accounts/{uid}/'
         balances = api(prefix + 'balances')
@@ -448,18 +462,6 @@ def fetch(bank):
         print(bank, len(rows), 'transactions')
     if bank == 'PayPal':
         paypal_window(start)
-
-
-def deferred(bank):
-    """Whether a failed read can wait for the next slot. Report it once the last snapshots are too old."""
-    limit = timedelta(hours=site.ACCOUNT_MAX_HOURS + site.READ_GRACE_HOURS)
-    try:
-        accounts = json.loads((STORE / (bank + '.session')).read_text())['accounts']
-        stamps = [datetime.fromisoformat(json.loads((STORE / f"{bank}-{account['uid']}.json").read_text())['fetched_at'])
-                  for account in accounts]
-        return bool(stamps) and datetime.now(timezone.utc) - min(stamps) <= limit
-    except (OSError, ValueError, KeyError):
-        return False
 
 
 def main():
@@ -481,14 +483,14 @@ def main():
         for bank in BANKS:
             if (STORE / (bank + '.session')).exists():
                 try:
-                    fetch(bank)
+                    fetch(bank, repeated=True)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-                    if deferred(bank):
-                        print(f'{bank}: read deferred ({error}), last snapshot still current')
-                    else:
-                        failures.append(f'{bank}: {error}')
+                    print(f'{bank}: {error}', file=sys.stderr)
+                    failures.append(error)
         if failures:
-            raise SystemExit('\n'.join(failures))
+            # Only a new consent or another day helps against a refused access.
+            refused = all(isinstance(e, HTTPError) and e.code in (401, 403, 429) for e in failures)
+            raise SystemExit(75 if refused else 1)
     elif not args.bank:
         parser.error('Bank required')
     elif args.action == 'authorize':

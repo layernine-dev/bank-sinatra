@@ -27,6 +27,7 @@ SESSION = DOWNLOADS.with_name('session.json')
 VISION = 'https://api.openai.com/v1/chat/completions'
 MODEL = 'gpt-6-luna'
 unconfirmed_login = False
+unsolved = False
 QUESTION = ('This screenshot shows a Google reCAPTCHA image challenge: a {rows}x{cols} grid of equal tiles. '
             'A tile is addressed as [row, column], both 0-based from the top left.\n'
             'Task: "{task}"\n'
@@ -101,20 +102,35 @@ def go(url):
     run(f"await page.evaluate(()=>location.assign({json.dumps(url)}));return true")
 
 
-def rows():
-    wait("document.body.innerText.match(/Alle [0-9]+ Transaktionen auswählen/)")
-    return run(r"""
-      return await page.evaluate(()=>{
-        const text=document.body.innerText
-        const rows=[...document.querySelectorAll('tr')]
-          .filter(x=>x.cells.length===5&&x.cells[0].innerText.includes('Select '))
-          .map(({cells})=>[cells[0].innerText.trim().split('\n').at(-1),cells[1].innerText.trim(),
-                         cells[2].innerText.trim().split('\n')[0],cells[4].innerText.trim().split('\n')[0]])
-        const count=Number(text.match(/Alle ([0-9]+) Transaktionen auswählen/)[1])
-        if(rows.length!==count)throw Error('Incomplete period')
-        return {rows,balance:text.match(/Gesamtsaldo\s+([-0-9.,]+\s*€)/)?.[1]}
-      })
-    """)
+def rows(*, balance=False):
+    """Transactions of the open period once the page shows all of them, and its balance if required."""
+    for last in (False, True):
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            try:
+                data = run(r"""
+                  return await page.evaluate(()=>{
+                    const text=document.body.innerText
+                    const count=text.match(/Alle ([0-9]+) Transaktionen auswählen/)
+                    const rows=[...document.querySelectorAll('tr')]
+                      .filter(x=>x.cells.length===5&&x.cells[0].innerText.includes('Select '))
+                      .map(({cells})=>[cells[0].innerText.trim().split('\n').at(-1),cells[1].innerText.trim(),
+                                     cells[2].innerText.trim().split('\n')[0],cells[4].innerText.trim().split('\n')[0]])
+                    if(!count||rows.length!==Number(count[1]))return null
+                    return {rows,balance:text.match(/Gesamtsaldo\s+([-0-9.,]+\s*€)/)?.[1]}
+                  })
+                """)
+            except RuntimeError:
+                data = None  # the page is navigating
+            if data and (data.get('balance') or not balance):
+                return data
+            time.sleep(1)
+        # The balance loads separately and can stay away. A reload keeps the current period and the login,
+        # but not necessarily an earlier period.
+        if last or not balance:
+            break
+        run("await page.evaluate(()=>location.reload());return true")
+    raise RuntimeError('Timed out waiting for Amex transactions' + (' and balance' if balance else ''))
 
 
 def login_trace():
@@ -172,7 +188,7 @@ def consent():
 
 
 def sign_in(credentials, trace):
-    global unconfirmed_login
+    global unconfirmed_login, unsolved
     wait("document.querySelector('#eliloPassword')")
     consent()
     run(f"""
@@ -255,6 +271,8 @@ def sign_in(credentials, trace):
                 trace['challenge'] = solve(credentials, deadline)
             except RuntimeError as error:
                 trace['outcome'] = str(error) or 'interactive-challenge'
+                # Without a key or after a refusal by reCAPTCHA another attempt cannot help.
+                unsolved = trace['outcome'] not in ('interactive-challenge', 'challenge-blocked')
                 print('Amex CAPTCHA not solved: ' + trace['outcome'], file=sys.stderr)
                 raise SystemExit(75)
         # Allow a transient verification frame to disappear during navigation.
@@ -273,12 +291,14 @@ def sign_in(credentials, trace):
             })""")
             if not point:
                 trace['outcome'] = 'checkbox-unavailable'
+                unsolved = True
                 raise SystemExit(75)
             browse('mouse', 'click', *map(str, point))
             trace['checkbox'] = True
         elif time.monotonic() - captcha_since >= 20:
             trace['outcome'] = 'captcha'
-            print('Amex requires a CAPTCHA. Automatic retries suspended.', file=sys.stderr)
+            unsolved = True
+            print('Amex CAPTCHA did not open', file=sys.stderr)
             raise SystemExit(75)
         time.sleep(1)
     trace['outcome'] = 'timeout'
@@ -507,7 +527,7 @@ def collect(transactions_only=False):
     wait("document.body.innerText.includes('Abrechnungen bis')")
     run("""await page.evaluate(()=>[...document.links].find(x=>x.innerText==='Aktuelle Transaktionen').click());return true""")
     wait("location.pathname==='/activity/recent'")
-    current = rows()
+    current = rows(balance=True)
     run("""await page.click('text=Vorherige Abrechnungszeiträume')
            await page.evaluate(()=>[...document.links].find(x=>x.pathname==='/activity/statement').click())
            return true""")
@@ -575,7 +595,7 @@ def watch_input():
     signal.pthread_kill(threading.main_thread().ident, signal.SIGTERM)
     time.sleep(45)  # statement_batch.py kills amex.py after 60 seconds
     try:
-        os.write(1, json.dumps(dict(unconfirmed_login=unconfirmed_login)).encode())
+        os.write(1, json.dumps(dict(unconfirmed_login=unconfirmed_login, unsolved=unsolved)).encode())
     finally:
         os._exit(1)
 
@@ -600,7 +620,7 @@ def main():
         data = read(credentials, transactions_only=transactions_only)
     except BaseException:
         # The wrapper keeps automatic reads paused unless this rules out an open login.
-        print(json.dumps(dict(unconfirmed_login=unconfirmed_login)))
+        print(json.dumps(dict(unconfirmed_login=unconfirmed_login, unsolved=unsolved)))
         raise
     print(json.dumps(data))
 

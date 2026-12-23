@@ -40,7 +40,8 @@ if __name__ == '__main__':
         fcntl.flock(lock, fcntl.LOCK_EX)
         if scheduled and session.unconfirmed_logins() >= 2:
             # One slow page may be retried. More unattended logins could lock the account.
-            raise SystemExit(f'{provider} paused until an owner-started read signs in')
+            print(f'{provider} paused until an owner-started read signs in', file=sys.stderr)
+            raise SystemExit(75)
         try:
             if scheduled:
                 readers[provider](documents=False)
