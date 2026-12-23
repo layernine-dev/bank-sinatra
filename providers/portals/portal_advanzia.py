@@ -35,7 +35,7 @@ def advanzia_data(data, pdf, month):
 
 def advanzia():
     origin = 'https://id.gebuhrenfrei.com'
-    open_page('https://mein.gebuhrenfrei.com/')
+    open_page('https://mein.gebuhrenfrei.com/', origin)
     wait("document.querySelector('#username')")
     submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
     try:

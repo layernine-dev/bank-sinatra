@@ -209,7 +209,8 @@ nor a dry run prevents the first request.
   app notifications, set `SCHEDULED_ACCOUNT_HKTAN` alongside `RECENT_CAMT`
   to offer the saved decoupled method (process 4) at login and on account
   reads. The default is off. Scheduled reads never send a TAN or poll
-  a challenge. A challenge pauses the reader. The card is unaffected.
+  a challenge. A challenge pauses the reader. `SCHEDULED_CARD_HKTAN` does the
+  same for the card, whose saved state must come from an owner-started read.
 * An explicit HKTAN requirement with a saved decoupled method allows the hourly
   check to report a skip without contacting the bank. This requires a verified
   direct read within the source age limit plus `READ_GRACE_HOURS`, including matching

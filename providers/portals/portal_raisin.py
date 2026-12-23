@@ -42,6 +42,22 @@ def mtan():
     raise RuntimeError('Raisin approval expired')
 
 
+def decline_cookies():
+    """Without a stored choice the banner covers the login form. Keep to the necessary cookies."""
+    declined = run("""for(let i=0;i<10;i++){
+      if(await page.evaluate(()=>{
+        const button=document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')
+        if(!button?.offsetWidth)return false
+        button.click()
+        return true
+      }))return true
+      await sleep(500)
+    }
+    return false""")
+    if declined:
+        wait("!document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')?.offsetWidth", 10)
+
+
 def raisin():
     origin = 'https://www.raisin.com'
     site.batch_step('openPortal')
@@ -64,7 +80,7 @@ def raisin():
     try:
         wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
         if run(f"return await page.evaluate({inspect})") == 'form':
-            site.batch_step('raisinLogin')
+            decline_cookies()
             submit(origin, """await page.fill('#username',$user);await page.fill('#password',$password)
               await page.evaluate(()=>{
                 const field=document.querySelector('#password')
@@ -74,6 +90,7 @@ def raisin():
                 else if(form)form.requestSubmit()
                 else throw Error('Login form unavailable')
               })""")
+            site.batch_step('raisinLogin')
             try:
                 wait(f"['dashboard','sms','rejected'].includes(({inspect})())", 90)
             except RuntimeError:
