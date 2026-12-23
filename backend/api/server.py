@@ -91,7 +91,7 @@ def audit_report():
 
 
 def public_audit(audit):
-    return {key: audit[key] for key in ('generated_at', 'modified', 'checks', 'coverage', 'paypal', 'cutover')
+    return {key: audit[key] for key in ('generated_at', 'modified', 'checks', 'coverage', 'cutover')
             if key in audit}
 
 
@@ -286,15 +286,8 @@ def input_stamps():
 
 def attach_read_state(db, rows, metadata, pending, duplicates=()):
     def predecessors(raw):
-        # A category may move to a PayPal purchase. Read state follows
-        # the bank booking independently through its own reference.
-        chain = {k for k in (raw.get('previous_key'), *raw.get('previous_keys', ()), raw.get('decision_origin'))
-                 if k and k not in metadata}
-        if raw.get('paypal_payment') and type(raw['id']) is int:
-            prior = identity(dict(raw, paypal_payment=None))
-            if prior not in metadata:
-                chain.add(prior)
-        return chain
+        return {k for k in (raw.get('previous_key'), *raw.get('previous_keys', ()), raw.get('decision_origin'))
+                if k and k not in metadata}
 
     origins = defaultdict(set)
     for row in rows:

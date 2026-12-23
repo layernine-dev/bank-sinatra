@@ -139,7 +139,7 @@ window.createBankFilters = function(root, onChange){
       if(c.transfer&&transfer!==(c.transfer==='only'))return false
       if(!category.every((name,i)=>row.category[i]===name))return false
       switch(c.assignment){
-        case 'none':if(row.category.length)return false;break
+        case 'none':if(!lacksCategory(row))return false;break
         case 'assigned':if(!row.category.length)return false;break
         case 'manual':if(!row.manual)return false;break
         case 'rule':if(!row.automatic&&!row.filter_id&&!row.owner_rule)return false;break

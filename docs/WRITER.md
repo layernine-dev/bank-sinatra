@@ -117,31 +117,19 @@ and portal readers use separate inputs. PayPal follows the path below.
 
 For PayPal, point `paypal` at the reduced `PAYPAL_WINDOW` file produced by
 the collector. The publisher never merges raw PayPal AIS snapshots.
-One active PayPal account is required. The reduced PSD2 feed includes purchases,
-credits and expected balances. A unique EUR purchase can be attributed to a single
-booked PayPal debit of the same amount on another account within the following seven
-days, including the purchase day. The match must also be unique in reverse.
-The purchase inherits the spending category unless explicitly categorized. The
-funding debit and an observed matching wallet transfer become Umbuchungen. The
-writer preserves their previous categories in paypal_original. It never fabricates
-a missing transfer. A payment that has left the reduced window keeps its links after an
-import as long as all of its original bookings are still present. A wallet booking that
-an import supplies later takes over the link instead of counting twice. Per-purchase choices
-use the provider reference across later imports. A manual funding decision takes precedence and breaks the automatic match.
+One active PayPal account is required.
 
-A published match stays when another equal payment, debit or refund appears within the seven
-days, and when sources disagree about the number of equal debits. The new purchase stays under
-review until exactly one free debit remains for it. Purchases that become known together
-before the first match stay under review, too. A match ends when
+The wallet is evidence that a payment went through PayPal, and shows its balance.
+The debit on the bank account or card remains the expense and carries the category.
+The publisher does not match payments with debits and derives no counter bookings.
+Each payment in the window becomes a plain wallet row with `booking_text` Payment
+or Refund. Payments that have left the window stay listed until an import holds
+the same day, amount and currency. Wallet rows are published without a category.
+An imported one stays in `original_category` for reference.
 
-- its payment or debit disappears, or the debit no longer fits the amount or the seven days
-- the bank's text of the debit names the merchant of another equal payment instead
-- the owner decides on the debit or its imported transfer, or sets a rule for that merchant.
-  Use this to separate a match that was wrong from the start
-- an import supplies the wallet's own bookings only after the match, on a day with several
-  equal payments. They cannot be assigned
+The next publication undoes links from earlier versions: it removes derived
+`paypal-funding` rows and restores the categories kept in `paypal_original`.
 
-Review credits, other currencies, balance activity, duplicate amounts and unresolved
-funding separately. A provider observation without verified funding is available
-for review but adds no spending to the shared export. The published wallet balance
-comes from the provider, never from summing this incomplete payment feed.
+A purchase paid from the wallet's own balance has no bank debit and therefore
+appears in no total. The published wallet balance comes from the provider,
+never from summing this incomplete payment feed.

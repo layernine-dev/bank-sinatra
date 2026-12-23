@@ -108,7 +108,7 @@ def _resolve(rules, values):
 
 
 def reset(rows):
-    """Undo the last publication before PayPal can inherit a funding category."""
+    """Undo the last publication."""
     for row in rows:
         if 'filter_id' in row:
             if 'original_category' not in row:
@@ -144,22 +144,15 @@ def _informational(row):
     return row.get('observation_only') or row.get('statement_summary')
 
 
-def _protected(row, wallet):
+def _protected(row):
     if (not row['booked'] or row.get('manual') or row['category']
-            or row.get('original_category') or row.get('paypal_original')
-            or row.get('source_conflict')):
+            or row.get('original_category') or row.get('source_conflict')):
         return True
-    if row.get('paypal_status'):
-        return row['paypal_status'] != 'matched' or not row.get('paypal_payment')
-    if row.get('pair') or row.get('pair_key'):
-        return True
-    if wallet:
-        return row.get('booking_text') not in ('Payment', 'Purchase')
-    return 'paypal' in _text(row['name']) or 'paypal' in _text(row['purpose'])
+    return bool(row.get('pair') or row.get('pair_key'))
 
 
 def apply(rows, accounts, choices, summaries=None):
-    """Run after settlement, PayPal and ordinary ledger decisions on all years."""
+    """Run after settlement and ordinary ledger decisions on all years."""
     rules = [(rule, _compile(rule)) for rule in filters(choices)]
     if any('filter_id' in r or 'filter_ids' in r or 'filter_conflict' in r or 'filter_protected' in r
            for r in rows):
@@ -179,7 +172,6 @@ def apply(rows, accounts, choices, summaries=None):
     keys = dict(bindings)
     identities = Counter(account for account, _ in bindings)
     references = Counter(key for _, key in bindings)
-    wallets = {(a['name'], a['number']) for a in active if a.get('type') == 'PayPal'}
     # The publisher has no proof index. Keep even possible closing credits
     # out of transfer evidence on both paths. Preserve the ledger's delta guard.
     protected = set(summaries or ())
@@ -189,7 +181,7 @@ def apply(rows, accounts, choices, summaries=None):
     for row in rows:
         account = row['account'], row['account_number']
         if (identities[account] != 1 or references[keys[account]] != 1
-                or id(row) in protected or _protected(row, account in wallets)):
+                or id(row) in protected or _protected(row)):
             if summaries is not None and not row['category']:
                 row['filter_protected'] = True
             continue
@@ -277,7 +269,7 @@ def update(change, current, view, save_choices, Conflict, *, cache=None):
     rules[index:index + 1] = [proposed] if proposed else []
     if len(rules) > 100:
         raise ValueError
-    # Settlement and PayPal only add or remove top-level aliases. Nested values are read-only.
+    # Settlement only adds or removes top-level aliases. Nested values are read-only.
     data = view(year, current.copy(), year_range=(1, 9999))
     if data['loaded_years'] != data['years']:
         raise Conflict
@@ -302,53 +294,75 @@ def update(change, current, view, save_choices, Conflict, *, cache=None):
     return {}
 
 
-def owner_rules(rules, rows, choices, keys, summaries):
-    """Apply reviewed, ordered alternatives. Never parse imported expressions."""
-
-    def compile_term(field, pattern):
-        if field == 'amount':
-            return {'>0': lambda v: v[field] > 0, '<0': lambda v: v[field] < 0,
-                    '<=0': lambda v: v[field] <= 0, '>=0': lambda v: v[field] >= 0}[pattern]
-        if field not in ('local_account', 'remote_account', 'text', 'name', 'purpose', 'booking_text'):
-            raise ValueError('Unknown rule field')
-        account = field.endswith('_account')
-        pattern = _text(pattern)
-        if not pattern:
-            raise ValueError('Empty rule term')
+def _term(field, pattern):
+    if field == 'amount':
+        return {'>0': lambda v: v[field] > 0, '<0': lambda v: v[field] < 0,
+                '<=0': lambda v: v[field] <= 0, '>=0': lambda v: v[field] >= 0}[pattern]
+    if field not in ('local_account', 'remote_account', 'text', 'name', 'purpose', 'booking_text'):
+        raise ValueError('Unknown rule field')
+    account = field.endswith('_account')
+    pattern = _text(pattern)
+    if not pattern:
+        raise ValueError('Empty rule term')
+    if account:
+        pattern = pattern.replace(' ', '')
+    if '*' not in pattern:
         if account:
-            pattern = pattern.replace(' ', '')
-        if '*' not in pattern:
-            if account:
-                return lambda v: pattern == v[field]
-            return lambda v: pattern in v[field]
-        glob = pattern if account else '*' + pattern + '*'
-        match = re.compile(translate(glob.replace('[', '[[]').replace('?', '[?]'))).match
-        return lambda v: match(v[field])
+            return lambda v: pattern == v[field]
+        return lambda v: pattern in v[field]
+    glob = pattern if account else '*' + pattern + '*'
+    match = re.compile(translate(glob.replace('[', '[[]').replace('?', '[?]'))).match
+    return lambda v: match(v[field])
 
+
+def _alternatives(rule):
+    """A predicate over _rule_values: any group whose terms all match."""
+    groups = [[_term(*term) for term in group] for group in rule['any']]
+    if not groups or not all(groups):
+        raise ValueError('Empty rule group')
+    return lambda values: any(all(term(values) for term in group) for group in groups)
+
+
+def _rule_values(row):
+    values = {k: _text(row.get(k)) for k in ('name', 'purpose', 'booking_text')}
+    values['text'] = ' '.join(values.values())
+    values.update(amount=Decimal(str(row['amount'])),
+                  local_account=''.join(str(row['account_number']).casefold().split()),
+                  remote_account=''.join((row.get('counterparty_account') or '').casefold().split()))
+    return values
+
+
+def optional(rules):
+    """Whether a booking may stay uncategorized. Each rule has inclusive booking days, alternatives or both."""
     compiled = []
     for rule in rules:
-        groups = [[compile_term(*term) for term in group] for group in rule['any']]
-        if not groups or not all(groups):
-            raise ValueError('Empty rule group')
-        compiled.append((rule, groups))
+        if not rule or rule.keys() - {'from', 'until', 'any'}:
+            raise ValueError('Invalid optional category rule')
+        first, last = (date.fromisoformat(rule[k]).isoformat() if k in rule else None for k in ('from', 'until'))
+        compiled.append((first, last, _alternatives(rule) if 'any' in rule else None))
+
+    def matches(row):
+        day = row['booking_date']
+        return any((first is None or first <= day) and (last is None or day <= last)
+                   and (terms is None or terms(_rule_values(row))) for first, last, terms in compiled)
+    return matches
+
+
+def owner_rules(rules, rows, choices, keys, summaries):
+    """Apply reviewed, ordered alternatives. Never parse imported expressions."""
+    compiled = [(rule, _alternatives(rule)) for rule in rules]
     review = {tuple(rule['category']) for rule in rules if rule.get('recheck')}
     for row in rows:
         if (id(row) in summaries or keys[id(row)] in choices
-                or row.get('source_conflict') or row.get('observation_only')
-                or row.get('paypal_status') == 'matched' and row['category'] == ['Umbuchungen']):
+                or row.get('source_conflict') or row.get('observation_only')):
             continue
         if row['category']:
             if not row['booked'] or tuple(row['category']) not in review or 'original_category' in row:
                 continue
             row['original_category'], row['category'] = row['category'], []
-        values = {k: _text(row.get(k))
-                  for k in ('name', 'purpose', 'booking_text')}
-        values['text'] = ' '.join(values.values())
-        values.update(amount=Decimal(str(row['amount'])),
-                      local_account=''.join(str(row['account_number']).casefold().split()),
-                      remote_account=''.join((row.get('counterparty_account') or '').casefold().split()))
-        for i, (rule, groups) in enumerate(compiled):
-            if any(all(term(values) for term in group) for group in groups):
+        values = _rule_values(row)
+        for i, (rule, matches) in enumerate(compiled):
+            if matches(values):
                 row['category'] = rule['category']
                 row['owner_rule'] = i + 1
                 break

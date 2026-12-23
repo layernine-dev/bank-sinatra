@@ -56,6 +56,9 @@ function euros(v,c){
 function informational(row){
   return !!row?.statement_summary||row?.observation_only===true
 }
+function lacksCategory(row){
+  return !row.category.length&&!row.category_optional&&row.categorization!==false&&!informational(row)
+}
 // Do not attach BigInts to the serializable ledger. A replacement row can be
 // collected independently, and mutable subtotal objects may change amount.
 const decimals=new WeakMap()
@@ -396,7 +399,6 @@ function mergeDelta(base,result){
     if(!original||changes.has(row.key)||!Array.isArray(row.category)||row.read!==original.read||
        row.account!==original.account||row.source!==original.source||typeof row.manual!=='boolean'||
        row.observation_only!==original.observation_only||row.statement_summary!==original.statement_summary||
-       row.paypal_status!==original.paypal_status||row.paypal_payment!==original.paypal_payment||
        row.account_key!==original.account_key||row.booking_date!==original.booking_date||
        row.currency!==original.currency||row.amount!==original.amount||row.booked!==original.booked)return
     changes.set(row.key,row)
@@ -571,7 +573,7 @@ function resolveProfile(){
   for(const a of data.accounts)accountsByKey.set(a.account_key,a)
   profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
   members=profile?new Set(profile.accounts):null
-  for(const id of ['tree','rules','breakdown'])el(id).hidden=!categoriesEnabled()
+  for(const id of ['tree','rules','breakdown','categoryCheck'])el(id).hidden=!categoriesEnabled()
   if(!categoriesEnabled()){
     category=[]
     if(['open','pairs'].includes(filter))filter='all'
@@ -645,6 +647,39 @@ const accountFolds=foldedGroups('accounts')
 const categoryFolds=foldedGroups('categories')
 function categoryTree(){
   keepFocus(el('categories'),()=>bankCategories.render(el('categories')))
+  categoryCheck()
+}
+// Covers every account and year of the profile, independently of the list and its filters.
+function categoryCheck(){
+  if(!categoriesEnabled())return
+  const rows=data.rows.filter(inProfile)
+  const missing=rows.filter(lacksCategory).length
+  const optional=rows.filter(r=>r.category_optional&&!informational(r)).length
+  const b=el('categoryCheck')
+  b.textContent=missing?whole(missing)+' ohne Kategorie':'✓ Alles kategorisiert'
+  b.classList.toggle('missing',!!missing)
+  b.title=(missing?'Diese Buchungen anzeigen':'Alle nötigen Kategorien sind gesetzt')+
+    (optional?' · '+counted(optional,'Buchung braucht','Buchungen brauchen')+' laut Profil keine Kategorie':'')
+  b.onclick=()=>{
+    if(!missing){
+      const panel=popup('Kategorien')
+      panel.append(node('p',(optional?'Alle Buchungen, die eine Kategorie brauchen,':'Alle Buchungen')+' sind zugeordnet'+(profile?' (Profil „'+profile.name+'“, alle Jahre)':'')+'.'))
+      if(optional)panel.append(node('p',counted(optional,'Buchung hat','Buchungen haben')+' keine Kategorie, weil laut Profil keine nötig ist.'))
+      return
+    }
+    if(accountKey)leaveAccount()
+    advanced.reset(false)
+    yearOptions()
+    mode='transactions'
+    drill=null
+    unboundDepot=false
+    account=accountKey=''
+    category=[]
+    filter='open'
+    el('search').value=''
+    sidebar()
+    render()
+  }
 }
 function setCurrent(b,on){
   b.classList.toggle('active',on)
@@ -760,14 +795,14 @@ function value(r,k){
     case 'purpose':return r.purpose==='Trade Republic · Buchung ohne Verwendungszweck'?
       'Kein Verwendungszweck von der Bank übermittelt':r.purpose||''
     case 'booking_text':return r.booking_text==='Payment'?'Zahlung':r.booking_text==='Purchase'?'Kauf':
-      r.booking_text==='Transfer'?'Übertragung':r.booking_text||''
+      r.booking_text==='Transfer'?'Übertragung':r.booking_text==='Refund'?'Erstattung':r.booking_text||''
     case 'party':case 'name':return r.name||value(r,'booking_text')||'–'
     case 'category':return path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
-    case 'status':return r.observation_only?'PayPal-Hinweis':r.booked?'Gebucht':'Vorgemerkt'
-    case 'assignment':return r.categorization===false?'':r.observation_only?'Nicht mitgezählt':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+    case 'status':return r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
+    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
-      r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':'Ohne Kategorie'
+      r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
     default:return r[k]||''
   }
 }
@@ -777,7 +812,7 @@ function transferActions(panel,row,other){
     row.pair===other.account&&other.pair===row.account&&
     (row.account_key||row.account)!==(other.account_key||other.account)&&
     byKey.get(row.key)===row&&
-    pair.every(r=>r.booked&&!r.source_conflict&&!r.paypal_status&&!informational(r))&&
+    pair.every(r=>r.booked&&!r.source_conflict&&!informational(r))&&
     row.currency===other.currency&&Number(row.amount)!==0&&Number(row.amount)===-Number(other.amount)
   if(!valid){
     panel.append(node('small','Keine eindeutige Gegenbuchung gefunden. Beide Buchungen können nicht gemeinsam zugeordnet werden.'))
@@ -807,11 +842,6 @@ function transferActions(panel,row,other){
       refresh({endpoint:'category',body:{year,changes}})
     },true))
   }))
-}
-const paypalReasons={
-  matched:'Abbuchung zugeordnet',ambiguous:'Mehrere mögliche Abbuchungen',refund:'Erstattung',
-  currency:'Währungswechsel prüfen',unmatched:'Passende Abbuchung noch offen',
-  balance:'Möglicherweise aus PayPal-Guthaben bezahlt',review:'Prüfung erforderlich'
 }
 // A read mark or a background refresh rebuilds the panel for the same booking.
 // Keep its open details and scroll position then.
@@ -850,7 +880,7 @@ function describeSelection(panel){
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
   panel.scrollTop=0
-  if(r.observation_only)panel.append(node('p','PayPal meldet diese Zahlung. Eine eindeutige Buchung fehlt. Der Betrag zählt nicht in Summen und Auswertungen mit.'))
+  if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
   else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))
   if(single){
     panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
@@ -858,7 +888,7 @@ function describeSelection(panel){
     if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
     if(r.pair&&!summary){
       const other=byKey.get(r.pair_key)
-      const title=(r.category[0]==='Umbuchungen'||r.paypal_status==='matched'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
+      const title=(r.category[0]==='Umbuchungen'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
       panel.append(other?button(title,()=>{
         advanced.reset(false)
         yearOptions()
@@ -877,9 +907,8 @@ function describeSelection(panel){
         lastTop=list.scrollTop
         el('list').focus({preventScroll:true})
       }):node('p',title))
-      if(!r.paypal_status)transferActions(panel,r,other)
+      transferActions(panel,r,other)
     }
-    if(r.paypal_status)panel.append(node('p','PayPal · '+(paypalReasons[r.paypal_status]||'Zuordnung prüfen')))
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
     fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
@@ -1023,25 +1052,6 @@ function reports(){
     panel.append(group)
   }
   sources(panel)
-  if(unboundDepot)return
-  if(data.paypal?.payments?.length){
-    const payments=data.paypal.payments
-    const details=node('details','')
-    const debits=payments.filter(p=>!p.credit&&p.status!=='refund')
-    const matched=debits.filter(p=>p.source).length
-    details.append(node('summary','PayPal-Abgleich · '+(debits.length?
-      matched+' von '+debits.length+' mit passender Abbuchung':'Nur Gutschriften')))
-    details.append(node('small','PayPal-Abruf bis '+date(data.paypal.as_of)+' · Zahlungen und zugeordnete Abbuchungen.'))
-    if(data.paypal.balances?.length)details.append(node('small','Voraussichtlicher Kontostand · '+data.paypal.balances.map(x=>euros(x.amount,x.currency)).join(' · ')))
-    for(const p of payments){
-      const line=node('p',date(p.day+'T12:00:00')+(p.credit?' · Gutschrift · ':' · ')+p.merchant+' · '+euros(p.amount,p.currency))
-      const reason=p.source?'Passende Buchung auf '+p.source:paypalReasons[p.status]||
-        (p.ambiguous?paypalReasons.ambiguous:'Zuordnung prüfen')
-      line.append(node('small',p.observation_only?'PayPal-Hinweis · Nicht mitgezählt · '+reason:reason))
-      details.append(line)
-    }
-    panel.append(details)
-  }
 }
 
 // Loads the ledger of this server again. It never starts a bank refresh.

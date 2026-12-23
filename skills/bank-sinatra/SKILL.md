@@ -195,12 +195,30 @@ rules, suggestions and category reports are disabled for that profile.
 Existing choices and source categories remain stored. Verify that every
 account intended for this mode belongs to the profile, including new cards.
 
-PayPal funding must belong to the wallet's profile, independently of
-categorization. Keep `preferences.json` beside the writer's `choices.json`
-and verify the writer can read it. After membership changes, republish
-from local inputs under the writer lock without starting collectors.
-Verify both the export and the viewer for stale cross-profile links.
-An imported wallet transfer can remain without a linked funding account.
+The PayPal wallet is evidence only. Its rows have no category and count in no
+total in any profile. The debit on the bank account or card is the expense.
+Keep `preferences.json` beside the writer's `choices.json` and verify the
+writer can read it. After membership changes, republish from local inputs
+under the writer lock without starting collectors.
+
+The sidebar shows whether every booking of the profile has a category, across all
+accounts and years. Use the optional `categoryOptional` array of a profile to define
+which bookings need none:
+
+```json
+"categoryOptional": [
+  {"until": "2020-12-31"},
+  {"from": "2023-01-01", "any": [[["text", "example cashback"], ["amount", ">0"]]]}
+]
+```
+
+A booking needs no category if any entry matches. Each entry has at least one of
+`from` and `until` (inclusive booking days) and `any` (alternatives with the same
+terms as the account rules). All parts of an entry must match. An entry never
+assigns or removes a category. Matching bookings remain uncategorized in reports
+and in the export. They only stop counting as open. An invalid entry makes the
+whole settings file invalid. Ask the owner which bookings may stay
+uncategorized instead of deriving entries from the current gaps.
 
 To retire an imported category, review its usage across all years and
 profiles first. Remove obsolete ordered rules and add the exact path to

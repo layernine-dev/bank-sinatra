@@ -225,7 +225,7 @@ function filterRows(held){
       }
       continue
     }
-    const open=!r.category.length,pairs=r.category[0]==='Umbuchungen'
+    const open=lacksCategory(r),pairs=r.category[0]==='Umbuchungen'
     const state=r.read?'read':'unread'
     filteredKeys.add(r.key)
     counts.all++
@@ -244,9 +244,9 @@ function filterRows(held){
   }
   selectable=result.length-summaries-observations
   noMatch=!standalone&&!result.length&&(!!drill||isFiltered())
-  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?counted(selectable,'Buchung','Buchungen')+
+  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?(selectable||!observations?counted(selectable,'Buchung','Buchungen'):'Keine gezählten Buchungen')+
     (proposals?' · '+counted(proposals,'Vorschlag','Vorschläge'):'')+
-    (observations?' · '+counted(observations,'PayPal-Hinweis','PayPal-Hinweise')+' nicht mitgezählt':'')+
+    (observations?' · '+counted(observations,'PayPal-Nachweis','PayPal-Nachweise'):'')+
     (summaries?' · '+counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt':''):noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
   filterCounts()
   orders.clear()
@@ -533,7 +533,7 @@ function mount(i){
     td.setAttribute('role','gridcell')
     td.title=text
     if(k==='category'&&!informational(r)){
-      const tag=button(r.category.at(-1)||'Zuordnen …',e=>{
+      const tag=button(r.category.at(-1)||(r.category_optional?'Nicht nötig':'Zuordnen …'),e=>{
         e.stopPropagation()
         if(!selected.has(i))choose(i)
         pickCategory()
@@ -542,7 +542,7 @@ function mount(i){
       tag.dataset.tone=tone(r.category)
       // Enter opens it from the grid. A tab stop per row would never end.
       tag.tabIndex=-1
-      tag.title=r.category.length?text:'Kategorie zuordnen'
+      tag.title=r.category.length?text:r.category_optional?'Laut Profil ist keine Kategorie nötig':'Kategorie zuordnen'
       td.replaceChildren(tag)
     }
     if(k==='party'&&r.purpose){
@@ -552,7 +552,7 @@ function mount(i){
     if(k==='amount'){
       if(r.observation_only){
         td.classList.add('noticeAmount')
-        td.append(node('small','PayPal-Hinweis'))
+        td.append(node('small','PayPal-Nachweis'))
         td.title+=' · Nicht mitgezählt'
       }else if(!r.booked&&!columns.includes('status'))td.append(node('small','Vorgemerkt','reserved'))
       if(r.source_conflict){
