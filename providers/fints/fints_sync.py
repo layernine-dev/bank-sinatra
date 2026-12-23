@@ -275,8 +275,12 @@ def inspect_state(card, *, scheduled=False):
         policy = blocker or ('saved HKTAN process 4, stop on challenge' if offer_account_method(card)
                              else 'plain read candidate')
         print(f"{label}: paused={marker.exists()} policy={policy}", flush=True)
-        if (scheduled and not marker.exists() and not blocker
-                and datetime.now().hour in (site.CARD_HOURS if card else site.ACCOUNT_HOURS)):
+        hours = site.CARD_HOURS if card else site.ACCOUNT_HOURS
+        hour = datetime.now().hour
+        # One more attempt in the hour after a slot. An initialization refusal waits for the next slot.
+        repeat = ((hour - 1) % 24 in hours and marker.with_name('read-incomplete').exists()
+                  and not marker.with_name('dialog-refused').exists())
+        if scheduled and not marker.exists() and not blocker and (hour in hours or repeat):
             return SCHEDULED_READ
         else:
             reason = 'missing, unreadable or empty login file'
