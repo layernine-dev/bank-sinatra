@@ -75,11 +75,7 @@ window.bankCategories=(()=>{
     if(rendered===data&&tree.firstChild)return
     rendered=data
     const {root}=catalog(data.categories)
-    const counts=new Map()
-    for(const f of data.filters||[]){
-      const key=id(f.category)
-      counts.set(key,(counts.get(key)||0)+1)
-    }
+    const rules=categoryRules()
     const choose=c=>{category=c;mode='transactions';render()}
     function item(label,c){
       const b=button(label,()=>choose(c),id(category)===id(c))
@@ -93,9 +89,9 @@ window.bankCategories=(()=>{
       const b=item(child.name,child.parts)
       b.dataset.tone=tone(child.parts)
       line.append(b)
-      if(child.target&&eligible(child.parts)){
-        const n=counts.get(child.key)
-        const editButton=action(n===1?'Regel · 1':n?'Regeln · '+n:'Regel','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
+      const n=rules.get(child.key)?.length||0
+      if(n||child.target&&eligible(child.parts)){
+        const editButton=action(n?'Regeln · '+n:'Regeln','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
         editButton.className=n?'catEdit used':'catEdit'
         line.append(editButton)
       }
@@ -274,14 +270,62 @@ window.bankCategories=(()=>{
     b.append(node('strong',path(rule.category)),node('small',describe(rule,labels)))
     return b
   }
+  function categoryRules(){
+    const groups=new Map()
+    function add(category,entry){
+      const key=id(category)
+      if(!groups.has(key))groups.set(key,[])
+      groups.get(key).push(entry)
+    }
+    for(const rule of data.filters||[])add(rule.category,{type:'filter',rule})
+    data.ownerRules?.forEach((rule,i)=>add(rule.category,{type:'owner',rule,i}))
+    for(const [r] of merchantGroups().groups.values())if(r.rule)add(r.rule,{type:'merchant',r})
+    return groups
+  }
+  function ownerList(box,entries,expanded){
+    const counts=new Map()
+    for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
+    const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
+      name:'Name',amount:'Betrag',booking_text:'Buchungstext'}
+    for(const {rule,i} of entries){
+      const detail=node('details')
+      const count=counts.get(i+1)||0
+      detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+whole(count)))
+      for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
+      if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
+      detail.open=expanded
+      box.append(detail)
+    }
+  }
   function edit(c){
-    const existing=data.filters?.filter(f=>id(f.category)===id(c))||[]
-    if(!existing.length)return editor(c)
-    const box=view('Regeln für '+path(c)), labels=accounts()
-    if(data.filters.length<100)box.append(button('+ Weitere Regel anlegen',()=>editor(c),true))
-    box.append(node('small','Wähle eine Regel zum Bearbeiten oder Löschen.'))
-    for(const f of existing)box.append(ruleButton(f,labels))
-    box.append(button('Alle Regeln',()=>manageRules()))
+    const entries=categoryRules().get(id(c))||[]
+    const box=view('Regeln für '+path(c))
+    if(!entries.length)box.append(node('p','Für diese Kategorie gibt es noch keine Regeln.'))
+    const owners=entries.filter(e=>e.type==='owner')
+    if(owners.length){
+      box.append(node('strong','Kontoregeln'),node('small','Die erste passende Regel gilt. Änderungen übernimmt der Agent.'))
+      ownerList(box,owners,true)
+    }
+    const filters=entries.filter(e=>e.type==='filter')
+    if(filters.length){
+      const labels=accounts()
+      box.append(node('strong','Bedingungsregeln'))
+      for(const {rule} of filters)box.append(ruleButton(rule,labels))
+    }
+    if(eligible(c)&&data.categories.some(parts=>id(parts)===id(c))){
+      if((data.filters?.length||0)<100)box.append(button('+ Bedingungsregel anlegen',()=>editor(c),true))
+      else box.append(node('small','Das Limit von 100 Bedingungsregeln ist erreicht.'))
+    }
+    const merchants=entries.filter(e=>e.type==='merchant').sort((a,b)=>compare(a.r.name,b.r.name))
+    if(merchants.length){
+      box.append(node('strong','Händlerregeln'))
+      moreRows(box,merchants,({r})=>{
+        const b=button('',()=>merchant(r))
+        b.className='catRule'
+        b.append(node('strong',r.name),node('small',merchantText(r)))
+        return b
+      })
+    }
   }
 
   function conditionRow(condition,labels,remove,changed){
@@ -606,18 +650,7 @@ window.bankCategories=(()=>{
       box.append(node('p','Die erste passende Regel gilt. Änderungen übernimmt der Agent.'),
         explain('Jede Zeile einer Regel ist eine Alternative. Die Zahl nennt die automatischen Zuordnungen über alle Profile und Jahre.',
           'Bereits importierte Kategorien bleiben in der Regel erhalten.'))
-      const counts=new Map()
-      for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
-      const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
-        name:'Name',amount:'Betrag',booking_text:'Buchungstext'}
-      data.ownerRules.forEach((rule,i)=>{
-        const detail=node('details')
-        const count=counts.get(i+1)||0
-        detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+whole(count)))
-        for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
-        if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
-        box.append(detail)
-      })
+      ownerList(box,data.ownerRules.map((rule,i)=>({rule,i})),false)
       return
     }
     if(tab==='merchant')return merchantList(box)

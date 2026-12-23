@@ -19,6 +19,38 @@ tree.addEventListener('toggle',()=>{
     try{localStorage.setItem(treeKey,tree.open?'open':'closed')}catch{}
   }
 })
+function setupSplit(){
+  const panes=document.getElementById('panes'), split=document.getElementById('split')
+  const key='bank-sinatra.account-height'
+  function set(value){
+    const percent=Math.max(15,Math.min(85,Math.round(value)))
+    panes.style.setProperty('--accounts-height',percent+'%')
+    split.setAttribute('aria-valuenow',percent)
+  }
+  function save(){
+    try{localStorage.setItem(key,split.getAttribute('aria-valuenow'))}catch{}
+  }
+  try{set(Number(localStorage.getItem(key))||53)}catch{}
+  split.onpointerdown=e=>{
+    if(e.button!==0||!e.isPrimary)return
+    split.setPointerCapture(e.pointerId)
+  }
+  split.onpointermove=e=>{
+    if(!split.hasPointerCapture(e.pointerId))return
+    const bounds=panes.getBoundingClientRect()
+    set(100*(e.clientY-bounds.top-split.offsetHeight/2)/bounds.height)
+  }
+  split.onlostpointercapture=save
+  split.onkeydown=e=>{
+    const current=Number(split.getAttribute('aria-valuenow'))
+    const next={ArrowUp:current-5,ArrowDown:current+5,Home:15,End:85}[e.key]
+    if(typeof next!=='number')return
+    e.preventDefault()
+    set(next)
+    save()
+  }
+}
+setupSplit()
 let desktopTreeOpen=tree.open
 function fitTree(){
   if(mobileRail.matches){
@@ -165,6 +197,7 @@ function filterCounts(){
   for(const [i,b] of filterButtons.entries()){
     const f=b.dataset.filter
     b.classList.toggle('active',filter===f)
+    b.classList.toggle('missing',f==='open'&&counts[f]>0)
     b.setAttribute('aria-pressed',String(filter===f))
     b.dataset.label??=b.textContent
     b.replaceChildren(b.dataset.label+' ',node('span',whole(counts[f])))
@@ -172,6 +205,7 @@ function filterCounts(){
     b.onclick=()=>{filter=f;render()}
   }
   quickFilter.value=filter
+  quickFilter.classList.toggle('missing',filter==='open'&&counts.open>0)
 }
 // The bookings behind one row of the evaluation. It has checked their kind and
 // amount, and its categories do not include the bookings of subcategories.

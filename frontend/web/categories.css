@@ -7,7 +7,8 @@
 .pickList .catBar button{min-width:0;overflow-wrap:anywhere}
 .pickList .catToggle span{margin-left:0}
 #categories .catBar .catToggle,.pickList .catBar .catToggle:not(:only-child){flex:none;width:1.9rem;justify-content:center;padding-inline:0}
-.pickList .catGroup,#categories .catGroup{margin-left:min(.85rem,5%);padding:0}
+.pickList .catGroup,#categories .catGroup{margin-left:min(1.35rem,8%);padding:0}
+#categories .catBar>[data-tone]:first-child,.pickList .catBar>button:first-child:not(.catToggle){margin-inline-start:2.1rem}
 #categories .catEdit{font-weight:550}
 /* Rows with rules always keep the link. */
 @media(hover:hover){
