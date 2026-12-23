@@ -52,7 +52,7 @@ def assemble(destination):
     files = {}
     for entry in (ROOT / 'distribution.txt').read_text().splitlines():
         source = ROOT / entry
-        target = Path(entry) if entry.startswith(('skills/', 'docs/', 'providers/dkb/')) else Path(entry).name
+        target = Path(entry) if entry.startswith(('skills/', 'docs/')) else Path(entry).name
         if (Path(entry).is_absolute() or '..' in Path(entry).parts or not source.resolve().is_relative_to(ROOT) or source.resolve() != source
                 or not source.is_file() or source.name == 'banking_site.py' or target in files):
             raise SystemExit('Invalid or duplicate distribution entry')

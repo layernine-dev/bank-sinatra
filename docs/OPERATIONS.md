@@ -89,7 +89,7 @@ Cash balances and bookings remain independent.
 
 Preserve `.dkb-kontoauszug.json` across upgrades. The reader understands
 the previous receipt ledger and maintains its own `.dkb-client-state`.
-The legacy passport is separate. Never run two receipt senders. Explain
+Never run two receipt senders. Explain
 to the owner that each new PDF is stored, synced and verified before its
 receipt is sent. Keep `.dkb-pending` and `.dkb-sending` after interruptions.
 If the receipt outcome is uncertain, reconcile the bank's delivery status
