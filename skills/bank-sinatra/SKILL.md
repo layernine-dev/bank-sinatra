@@ -82,6 +82,8 @@ Compare sources and downstream consumers using the offline audit.
 Report stale sources, missing evidence and blocked permissions separately.
 Keep the previous source active until the owner accepts the migration.
 
+When the owner selects Trade Republic, follow the [Trade Republic setup skill](../bank-sinatra-trade-republic/SKILL.md) for the portal board and cash booking review.
+
 ### Statement directories
 
 Before the first batch, resolve the paths in the trusted provider settings.

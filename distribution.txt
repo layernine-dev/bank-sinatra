@@ -55,3 +55,4 @@ setup_local.py
 README.md
 LICENSE
 skills/bank-sinatra/SKILL.md
+skills/bank-sinatra-trade-republic/SKILL.md
