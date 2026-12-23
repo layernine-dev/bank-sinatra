@@ -53,10 +53,12 @@ def new_tab(existing, prefix):
         for key, url in tabs().items():
             if key not in existing and url.startswith(prefix):
                 browse('tab', key)
+                # Another reader's window may cover this one. Input needs a page that counts as visible.
+                browse('cdp', 'Emulation.setFocusEmulationEnabled', '--param', 'enabled:=true')
                 return key
         time.sleep(.25)
     # A redirect to another host still leaves a tab behind.
-    fresh = [key for key in tabs() if key not in existing]
+    fresh = [t['tabId'] for t in browse('tab', 'list')['tabs'] if t['tabId'] not in existing and not t.get('usedBy')]
     if len(fresh) == 1:
         close(fresh[0])
     raise RuntimeError('Expected Openbank Pay tab did not appear')

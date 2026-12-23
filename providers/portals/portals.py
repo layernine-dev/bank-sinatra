@@ -36,7 +36,7 @@ if __name__ == '__main__':
         sys.exit(0)
     session.provider = provider
     signal.signal(signal.SIGTERM, stop)
-    with site.STATE.with_name('amazon.lock').open('a') as lock:
+    with site.STATE.with_name(provider + '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if scheduled and session.unconfirmed_logins() >= 2:
             # One slow page may be retried. More unattended logins could lock the account.

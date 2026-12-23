@@ -524,7 +524,7 @@ def miles(tan: bool, batch: bool) -> None:
         'FINTS_USER_ID': credentials['FINTS_USER_ID'], 'FINTS_PIN': credentials['FINTS_PIN'],
         'FINTS_PRODUCT_ID': login()['FINTS_PRODUCT_ID'],
     }
-    for key in ('BANK_LIB', 'BANK_WRITER_CONFIG'):
+    for key in ('BANK_LIB', 'BANK_WRITER_CONFIG', 'BANK_BATCH_SLOT'):
         if key in os.environ:
             environment[key] = os.environ[key]
     command = MILES_COMMAND
@@ -558,8 +558,9 @@ def accounts(tan: bool, batch: bool) -> None:
         command = [TOOL, 'sync']
     else:
         environment['BANK_LIB'] = os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent))
-        if 'BANK_WRITER_CONFIG' in os.environ:
-            environment['BANK_WRITER_CONFIG'] = os.environ['BANK_WRITER_CONFIG']
+        for key in ('BANK_WRITER_CONFIG', 'BANK_BATCH_SLOT'):
+            if key in os.environ:
+                environment[key] = os.environ[key]
         command = [site.FINTS_PYTHON or sys.executable, '-I',
                    str(Path(__file__).absolute()), '--read-accounts']
         if batch:

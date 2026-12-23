@@ -1349,7 +1349,16 @@ el('bankRefresh').onclick=()=>{
   function showBatch(batch,running){
     const pending=batch.pending||[], results=batch.outcomes||{}
     const readers=running?(batch.status==='queued'?pending:batch.readers||pending):batch.next
-    const active=batch.active, phase=steps[batch.step]
+    // Several readers run side by side, each with its own step and prompt.
+    const active=running?batch.running||{}:{}
+    const promptFor=bank=>{
+      const {step,prompt}=active[bank]
+      if(prompt||!['approval','bestSign'].includes(step)&&bank!=='DKB')return prompt||''
+      return bank==='DKB'?'Bitte DKB-App prüfen.':step==='bestSign'||batch.sources?.[bank]==='miles'?'Bitte BestSign prüfen.':
+        'Bitte die Freigabe in der Bank-App prüfen.'
+    }
+    const prompts=Object.keys(active).filter(promptFor)
+      .map(bank=>active[bank].prompt?promptFor(bank):task(bank,batch)[0]+' · '+promptFor(bank))
     const retry=batch.status==='failed'
     const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':
       result==='staged'&&!running?'Noch nicht gespeichert':outcomes[result]
@@ -1358,25 +1367,26 @@ el('bankRefresh').onclick=()=>{
     if(running)message.textContent=''
     start.disabled=working||!readers
     start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
-    const prompt=batch.prompt||(['approval','bestSign'].includes(batch.step)?
-      (batch.step==='bestSign'||batch.sources?.[active]==='miles'?'Bitte BestSign prüfen.':'Bitte die Freigabe in der Bank-App prüfen.'):'')
-    banner.classList.toggle('needsAction',!!prompt)
+    banner.classList.toggle('needsAction',!!prompts.length)
     let title=retry?'Letzter Abruf unvollständig':batch.status==='done'?'Letzter Abruf abgeschlossen':'Manueller Abruf'
-    let hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Zurzeit gibt es nichts abzurufen.'
+    let hints=[],hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Zurzeit gibt es nichts abzurufen.'
     if(running){
-      title=active==='delivery'?'Auszüge speichern':active?task(active,batch)[0]:'Abruf startet …'
-      hint=prompt||phase||(active==='delivery'?'Übertragung läuft …':active==='DKB'?'Bitte DKB-App prüfen.':'Anmeldung und Abruf laufen …')
+      const delivery=batch.active==='delivery'
+      title=prompts.length?'Freigabe nötig':delivery?'Auszüge speichern':Object.keys(active).length?'Abruf läuft':'Abruf startet …'
+      hint=delivery?'Übertragung läuft …':'Anmeldung und Abruf laufen …'
+      hints=prompts
     }else if(retry&&readers?.length===0)hint='Die Bankabrufe sind beendet. Nur die Speicherung ist noch offen.'
     else if(retry)hint='Nur die offenen Aufgaben werden wiederholt.'
     if(!running&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
-    if(status.dataset.title!==title+hint){
-      status.replaceChildren(node('strong',title),node('div',hint))
-      status.dataset.title=title+hint
+    if(!hints.length)hints=[hint]
+    if(status.dataset.title!==title+hints.join()){
+      status.replaceChildren(node('strong',title),...hints.map(text=>node('div',text)))
+      status.dataset.title=title+hints.join()
     }
     queue.replaceChildren()
     for(const bank of readers||[]){
       const [name,what]=task(bank,batch)
-      const current=running&&bank===active
+      const current=bank in active, prompt=current&&promptFor(bank), phase=current&&steps[active[bank].step]
       const result=batch.status==='queued'?null:results[bank]
       const failed=(running||retry)&&['failed','missing','deferred'].includes(result)
       const outcome=resultLabel(bank,result)
@@ -1384,6 +1394,7 @@ el('bankRefresh').onclick=()=>{
       const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
       const row=node('div','','readRow'+(current?' current':''))
       const info=node('div',what)
+      if(phase)info.append(node('small',phase,'readPhase'))
       if(failed){
         const step=batch.failures?.[bank]
         const oldLogin=bank==='Raisin'&&step==='login'?'raisinLogin':bank==='Trade Republic'&&step==='read'?'phone':step

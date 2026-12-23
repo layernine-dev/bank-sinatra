@@ -100,7 +100,7 @@ def main():
                 fcntl.flock(batch, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise SystemExit('Statement batch is busy') from None
-        lock = stack.enter_context(ready.with_name('amazon.lock').open('a'))
+        lock = stack.enter_context(ready.with_name('amex.lock').open('a'))
         fcntl.flock(lock, fcntl.LOCK_EX)
         if start == 'setup' and ready.exists():
             raise SystemExit('Amex already set up. Use the owner-started batch.')

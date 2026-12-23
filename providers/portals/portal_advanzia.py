@@ -3,6 +3,7 @@ import re
 import os
 import json
 import subprocess
+import time
 import provider_settings as site
 from amazon import MONTHS, amount
 from portal_session import BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
@@ -33,6 +34,22 @@ def advanzia_data(data, pdf, month):
     publish(site.ADVANZIA, -amount(data['total'] + '€'), [(day, merchant, value) for day, value, merchant in entries])
 
 
+def balance():
+    """The dashboard loads its amounts after the page itself."""
+    for _ in range(25):
+        text = run("""return await page.evaluate(()=>{
+          if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
+          return document.body.innerText.split('Saldo').slice(1).map(t=>t.slice(0,80))
+        })""")
+        for part in text:
+            if match := re.match(r'[\s€]*(?:EUR)?\s*([+\-−]?[\d.]+,\d{2})(?!\d)', part):
+                return match[1].replace('−', '-')
+        time.sleep(1)
+    # Report the layout only, never amounts or names.
+    shapes = [re.sub(r'\d', '9', re.sub(r'[^\W\d_]', 'a', part)) for part in text]
+    raise ValueError(f'Advanzia balance not recognized: {shapes}')
+
+
 def advanzia():
     origin = 'https://id.gebuhrenfrei.com'
     open_page('https://mein.gebuhrenfrei.com/', origin)
@@ -50,12 +67,7 @@ def advanzia():
         wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
         PROMPT.unlink(missing_ok=True)
         site.batch_step('transactions')
-        run("await sleep(1500);return true")
-        data = run("""return await page.evaluate(()=>{
- if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
- const t=document.body.innerText
- return {total:t.split('Saldo')[1].split('/')[0].trim()}
-})""")
+        data = dict(total=balance())
         run("await page.click('text=Auszüge');return true")
         wait("document.body.innerText.includes('Monatsabrechnung')")
         text = run("return await page.evaluate(()=>document.body.innerText.split('Monatsabrechnung')[0].trim().split('\\n').at(-1))")

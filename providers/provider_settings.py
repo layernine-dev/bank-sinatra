@@ -75,8 +75,20 @@ def public_url():
     return PUBLIC_URL() if callable(PUBLIC_URL) else PUBLIC_URL
 
 
+def batch_slot(bank):
+    import hashlib
+    return hashlib.sha256(bank.encode()).hexdigest()[:12]
+
+
+def batch_file(name, bank=None):
+    """Readers of one batch run side by side. Each keeps its own progress and prompt."""
+    import os
+    slot = batch_slot(bank) if bank else os.getenv('BANK_BATCH_SLOT')
+    return STATE.with_name(f'{name}-{slot}' if slot else name)
+
+
 def batch_step(step):
     """Report only a fixed phase, never page text or credentials."""
     import os
     if os.getenv('BANK_OWNER_STARTED') == '1':
-        STATE.with_name('step').write_text(step)
+        batch_file('step').write_text(step)

@@ -326,8 +326,10 @@ Leave BANK_REFRESH_DIR unset on installations without this integration.
 With `batch_enabled`, GET `/api/v1/fints?batch=1` includes the shared
 collector status, pending readers and any current prompt. The offline
 `next` list describes the next start. During a run, `readers` is the fixed
-scope, `active` and `step` identify progress and `outcomes` and `failures`
-describe results and failure phases. One explicit start click can prepare
+scope and `outcomes` and `failures` describe results and failure phases.
+Readers with separate logins run side by side. `running` maps each of them to
+its `step` and, if needed, its `prompt`. `active` and `step` name the first of
+them, or the delivery that follows. One explicit start click can prepare
 and confirm if the proposed list still matches the displayed scope. POST
 `{"action":"prepare_batch"}` returns the proposed reader list and a short-lived
 nonce. Show the list before sending the existing confirm action. A changed
