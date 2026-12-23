@@ -470,6 +470,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     if year_range is not None:
         selected_years = {y for y in years if year_range[0] <= y <= year_range[1]}
     selected = {f'{int(y):04d}' for y in selected_years} if selected_years is not None else {f'{int(year):04d}'}
+    # Recognize statement summaries from source labels before retiring categories.
     summaries = {id(r) for r in rows if cf.closing_summary(r)}
     keys = {id(r): identity(r) for r in rows}
     managed = [r for r in rows if scope.enabled(r)]
