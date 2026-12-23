@@ -145,6 +145,7 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         if snapshot_cache:
             snapshot_cache.unavailable_categories = retired.union(parents)
         rules = [r for r in rules if tuple(r['category']) not in retired]
+        ordered = [r for r in ordered if tuple(r['category']) not in retired]
         # Refresh can rediscover retired paths in historical source records.
         paths = [path for path in index.categories(db) + paths if tuple(path) not in retired] + [r['category'] for r in ordered]
         paths = [parents.get(tuple(c), c) for c in paths]
