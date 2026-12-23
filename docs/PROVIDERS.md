@@ -225,7 +225,9 @@ nor a dry run prevents the first request.
   Route failures with the service journal to
   operations. For stale data, offer the existing confirmed FinTS start.
 * A real attempt sets `read-incomplete` beside its state until both collection
-  and publication are verified against that attempt's start time. A
+  and publication are verified against that attempt's start time. The hourly
+  timer repeats such a read once, in the hour after its slot in `ACCOUNT_HOURS`
+  or `CARD_HOURS`. A dialog initialization refusal waits for the next slot, and a
   pause prevents retries. It does not change the last successful timestamp.
   A dialog initialization refusal before the first account leaves the old
   window eligible only with consistent cursors, balances, booking files and

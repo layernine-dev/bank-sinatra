@@ -25,8 +25,10 @@ One exception requires the owner's private setting `SCHEDULED_ACCOUNT_HKTAN`:
 scheduled FinTS account reads may use the same login as an owner-started read,
 so the bank may send an app request. They must never confirm or poll it, and
 pause after such a request until an owner starts the next read.
-Do not contact a bank to verify changes. Check syntax and inspect operational
-results. Do not run routine automated tests unless requested.
+Verify a changed reader with one regular read on the owner's installation where
+the owner's private instructions allow it. Otherwise do not contact a bank. Never
+repeat a rejected login, and leave approvals to the owner. Check syntax and
+inspect operational results. Do not run routine automated tests unless requested.
 
 Keep distribution.txt explicit. Assemble releases with build.py outside the
 checkout. It refuses modules and page assets missing from the list. Keep
