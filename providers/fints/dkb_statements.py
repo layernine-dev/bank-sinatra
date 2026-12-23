@@ -201,8 +201,13 @@ def collect():
         state = folder / '.dkb-client-state'
         client = Mailbox('12030000', values['DKB_USER'], values['DKB_PASSWORD'], 'https://fints.dkb.de/fints',
                          product_id=values['FINTS_PRODUCT_ID'], from_data=read_state(state))
-        if not client.get_current_tan_mechanism():
+        selected_method = client.get_current_tan_mechanism()
+        if not selected_method:
             client.fetch_tan_mechanisms()
+        elif selected_method == '940' and not client.allowed_security_functions:
+            # Public client state retains the selection and bank parameters,
+            # but omits the allowed list. Restore only the saved app method.
+            client.allowed_security_functions = [selected_method]
         if '940' not in client.get_tan_mechanisms():
             raise RuntimeError('DKB app approval unavailable')
         client.set_tan_mechanism('940')
