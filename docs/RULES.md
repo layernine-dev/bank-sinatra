@@ -42,7 +42,7 @@ dialog before confirmation cancels the draft. No bank collection is requested.
 by the server's rule ID. Include partners without rules to
 create a rule. The same account, normalized name, currency and direction
 (negative or nonnegative) match across all years. Pending items, possible card
-closing credits, bookings linked to a PayPal payment and names starting with PayPal,
+closing credits, PayPal wallet rows and names starting with PayPal,
 Klarna or SumUp are not eligible. The preview lists potentially
 affected rows from the full snapshot. Deletion can uncover an account or conditional rule, so the
 preview identifies potential changes without predicting a replacement.

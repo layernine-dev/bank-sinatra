@@ -47,7 +47,7 @@ window.openRuleImport = function(){
     for(const r of snapshot.rows){
       if(r.categorization===false)continue
       if(!r.booked||informational(r))continue
-      if(!r.can_rule||r.paypal_status||!r.name||!r.currency||!r.account)continue
+      if(!r.can_rule||!r.name||!r.currency||!r.account)continue
       if(!r.rule_id||!r.account_key||accounts.get(r.account_key)!==r.account){
         ambiguousRows++
         continue

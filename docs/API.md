@@ -63,7 +63,7 @@ remove obsolete parts. Write responses do not include these hashes.
 
 The year is always required and selects bookings and PayPal payments.
 Available years include PayPal payment years even before the first booking
-file for that year exists. Unverified notices remain outside Budget.
+file for that year exists.
 Optional `from_year` and `to_year` override the selection with an inclusive
 range of four-digit booking years. Each omitted boundary defaults to `year`.
 Category suggestions use all available history regardless of the displayed range.
@@ -92,11 +92,11 @@ of year. The response includes these members.
 | version, years | Integer 1 and available integer years in descending order |
 | scope, revision | Authenticated view identifiers as in the version endpoint |
 | filters | Ordered conditional category filters |
-| profiles | Optional ordered groups with name, accounts (account keys in display order) and badge default. Optional categorization defaults to true. PayPal funding stays within the wallet profile. All groups share one authenticated scope |
+| profiles | Optional ordered groups with name, accounts (account keys in display order) and badge default. Optional categorization defaults to true. All groups share one authenticated scope |
 | ownerRules | Optional ordered account rules also apply to uncategorized pending transactions. A row’s owner_rule is the one-based winning index |
 | accounts | Optional display_name and display_group override presentation only. Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
-| rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected, paypal_status and paypal_payment |
-| categories | Ordered arrays of category path components. Empty row path means uncategorized unless the row has categorization set to false. Such rows reject category writes and remain eligible for read state changes |
+| rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected and category_optional |
+| categories | Ordered arrays of category path components. Empty row path means uncategorized unless the row has categorization set to false. A true category_optional marks an uncategorized row that the owner's profile does not expect to have a category. It still accepts one. Rows with categorization set to false reject category writes and remain eligible for read state changes |
 | importedRules | MoneyMoney category paths and expression strings for review. Expressions are never executed |
 | holdings | Per-source account, as_of, source, positions and history. Each position has name, quantity, price, currency and optional isin, quote_date, value and value_currency |
 | statements | Reserved. Always an empty array |
@@ -115,15 +115,14 @@ Legacy exports must uniquely identify each account by its name and number
 even when the number is absent. The computed account_key must also be
 unique among active accounts. Ambiguous imports are rejected.
 
-An `observation_only` entry is a PayPal notice without a verified booking.
-Keep it available for review. Exclude it from both booked and pending items,
-balances, category suggestions, selections and all totals. A category or rule
-write targeting it rejects the entire batch with 409. Actual wallet bookings
-and verified purchases retain their normal booking status.
-By default these notices appear only in paypal.payments. To receive them
-in rows with booked=false, use the query parameter observations=1 consistently
+An `observation_only` row belongs to the PayPal wallet. It proves that a payment
+went through PayPal, while the debit on the bank account or card is the expense.
+Exclude it from booked and pending items, category suggestions, selections and all
+totals. It has no category. A category or rule write targeting it rejects the
+entire batch with 409. Money moved into the wallet is not listed.
+To receive these rows with booked=true, use the query parameter observations=1 consistently
 on version, data, read, category, categories and filters. Without this opt-in
-the read endpoint rejects notice keys. The FinTS endpoints are independent.
+they are omitted and the read endpoint rejects their keys. The FinTS endpoints are independent.
 
 `source` names the primary verified direct method when available and the
 original import otherwise. `sources` lists supporting sources
@@ -163,7 +162,7 @@ from the reported balance using booked entries. It excludes pending transactions
 Only an explicitly configured BANK_AUDIT enables private_diagnostics.
 Otherwise audit contains only an empty checks array. An inaccessible or invalid
 configured report returns a warning with code audit_unavailable. A valid report
-may include generated_at, modified, checks, coverage, paypal and cutover.
+may include generated_at, modified, checks, coverage and cutover.
 
 ### Portfolio valuations
 
@@ -229,8 +228,6 @@ on the current authorization takes precedence over an older link. A standalone v
 consumes published links and keeps original choices on their original keys.
 After a missing or disputed predecessor, verify the booking and apply a new
 choice directly as needed. Changing a filter cannot restore a missing link.
-A category may move to a verified PayPal purchase
-while the bank debit retains the read state of the earlier authorization.
 
 Legacy keys based on placeholder IDs such as NOTPROVIDED can describe
 unrelated payments. Existing choices and read states under those keys remain

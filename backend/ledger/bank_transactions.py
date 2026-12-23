@@ -258,8 +258,7 @@ def combine_evidence(primary, other, *, inherit_category=False):
         if alternatives:
             primary['corroborated_references'] = sorted(alternatives)
     if methods and inherit_category and not primary['category']:
-        # A published funding debit shows Umbuchungen. Only its earlier category is a source value.
-        category = other.get('original_category', other.get('paypal_original', other['category']))
+        category = other.get('original_category', other['category'])
         if category:
             primary['category'] = category
             contributors = ['MoneyMoney'] if type(other['id']) is int else other.get('enriched_by') or []
@@ -267,11 +266,8 @@ def combine_evidence(primary, other, *, inherit_category=False):
                 primary['enriched_by'] = list(dict.fromkeys([*(primary.get('enriched_by') or []), *contributors]))
 
 
-def link_decisions(records, published, choices, payments=()):
+def link_decisions(records, published, choices):
     """Retain a decision across a provider id change only on reciprocal evidence.
-
-    Imports and direct reads do not know the published PayPal matches. Those of `payments`, the ids
-    in the payment window, follow the same links. project_paypal then checks them again.
 
     Returns the ids of rows that carried fields from a publication outside their bucket.
     """
@@ -342,7 +338,6 @@ def link_decisions(records, published, choices, payments=()):
         if (len(old) == 1
                 and alike(old[0], after[bucket(old[0])]) < alike(old[0], before[bucket(old[0])])):
             corrections[id(old[0])] = old[0], new[0]
-    linked, derived = [], {'paypal:' + event for event in payments}
     for key, old in before.items():
         old = [row for row in old if id(row) not in corrections]
         new = after.get(key, [])
@@ -350,7 +345,6 @@ def link_decisions(records, published, choices, payments=()):
             continue
         origins = [origin_of(row) for row in old]
         links = booking_links(old, new)
-        linked.extend((old[i], new[j]) for i, j in links.items())
         # A reciprocal name match can corroborate an observation but cannot
         # move an owner's category to a different booking by itself.
         for i, j in list(links.items()):
@@ -362,13 +356,10 @@ def link_decisions(records, published, choices, payments=()):
             # Only versioned references from corroborated unions count here.
             if not (evidence(a) & evidence(b) or corroborated(a, b)):
                 del links[i]
-        # project_paypal applies a decision on a payment itself, also to an imported wallet booking.
-        disputed = any(origin in choices and i not in links and old[i]['id'] not in derived
-                       for i, origin in enumerate(origins))
+        disputed = any(origin in choices and i not in links for i, origin in enumerate(origins))
         if disputed:
             # Decide the entire bucket before copying any predecessor links.
-            if (len(old) == len(new) and not any(banking_ledger.identity(row) in choices for row in new)
-                    and not any(row.get('paypal_status') for row in old)):
+            if len(old) == len(new) and not any(banking_ledger.identity(row) in choices for row in new):
                 for row, prior in zip(new, old):
                     row.clear()
                     row.update(prior, source_conflict=True)
@@ -380,7 +371,7 @@ def link_decisions(records, published, choices, payments=()):
             if prior.get('source_conflict') or current.get('source_conflict'):
                 continue
             # The viewer may skip several publications. Keep every distinct
-            # reciprocal predecessor, then exclude the final key after PayPal.
+            # reciprocal predecessor, then exclude the final key.
             chain = [banking_ledger.identity(prior), prior.get('previous_key'), *prior.get('previous_keys', [])]
             current['previous_keys'] = list(dict.fromkeys(k for k in chain if k))
             combine_evidence(current, prior)
@@ -409,11 +400,6 @@ def link_decisions(records, published, choices, payments=()):
                 and banking_ledger.identity(current) not in choices):
             current['decision_origin'] = origin
         carried.add(id(current))
-    for prior, current in [*linked, *corrections.values()]:
-        event = prior.get('paypal_payment') or prior.get('paypal_event')
-        if prior.get('paypal_status') == 'matched' and event in payments and not current.get('paypal_status'):
-            current.update({k: prior[k] for k in ('paypal_status', 'paypal_payment', 'paypal_event') if k in prior},
-                           paypal_original=current.get('original_category', current['category']))
     return carried
 
 
@@ -1093,55 +1079,15 @@ def statement_balances(accounts):
         accounts[i] = encode(account) + '\n'
 
 
-def retain_payments(records, published, snapshot, bindings):
-    """Restore PayPal links that the payment window no longer lists.
-
-    Imports and direct rows do not know them. Without its funding leg an expense would count
-    twice, so restore a payment only if each of its original bookings is still present.
-    An import can supply the wallet's own booking later. It then takes over the link.
-    """
-    def value(row):
-        return row['account_number'], row['account'], row['booking_date'], Decimal(row['amount']), row['currency']
-    def key(row):
-        return *value(row), type(row['id']), row['id']
-    def is_derived(row):
-        return str(row['id']).startswith(('paypal:', 'paypal-funding:'))
-    archived = banking_ledger.paypal_archive(snapshot, published)
-    payments, present = defaultdict(list), defaultdict(list)
-    for row in published:
-        if id(row) in archived and (event := row.get('paypal_payment') or row.get('paypal_event')):
-            payments[event].append(row)
-    if not payments:
-        return
-    own = defaultdict(list)
-    for row in records:
-        present[key(row)].append(row)
-        if row['booked'] and not is_derived(row):
-            own[value(row)].append(row)
-    claims = Counter(value(row) for rows in payments.values() for row in rows)
-    for rows in payments.values():
-        derived = [row for row in rows if is_derived(row)]
-        legs = [(row, present[key(row)]) for row in rows if row not in derived]
-        supplied = [(row, own[value(row)]) for row in derived if own[value(row)]]
-        if (any(len(found) != 1 for _, found in legs)
-                or any((row['account'], row['account_number']) not in bindings for row in derived)
-                or any(len(found) != 1 or claims[value(row)] != 1 or found[0].get('source_conflict')
-                       or found[0].get('booking_text') not in (
-                           ('Payment', 'Purchase') if row.get('paypal_payment') else ('Transfer',))
-                       for row, found in supplied)):
-            continue
-        replaced = {}
-        for row, (current,) in legs + supplied:
-            if not current.get('paypal_status'):
-                current['paypal_original'] = current.get('original_category', current['category'])
-                current.update({k: v for k, v in row.items()
-                                if k in ('category', 'pair', 'pair_key') or k.startswith('paypal_') and k != 'paypal_original'})
-            replaced[banking_ledger.identity(row)] = banking_ledger.identity(current)
-        for _, (current,) in legs + supplied:
-            if current.get('pair_key') in replaced:
-                current['pair_key'] = replaced[current['pair_key']]
-        taken = [row for row, _ in supplied]
-        records.extend(row for row in derived if row not in taken and not present[key(row)])
+def without_paypal_links(files: dict[str, str]) -> dict[str, str]:
+    """Year files without what the matching of earlier publications derived."""
+    result = dict(files)
+    for name, text in files.items():
+        if name != ACCOUNTS and ('"paypal_' in text or 'paypal-funding:' in text):
+            rows = [json.loads(line, parse_float=Number) for line in lines(text)]
+            banking_ledger.unlink_paypal(rows)
+            result[name] = ''.join(encode(row) + '\n' for row in rows)
+    return result
 
 
 def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | None = None, *,
@@ -1160,6 +1106,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             choices = json.load(stream)
     except FileNotFoundError:
         choices = {}
+    files, existing = without_paypal_links(files), without_paypal_links(existing)
     # A MoneyMoney rename of a FinTS account (see _verified_rename) is published under the name
     # configured in writer.json, which finanzen's and budget's settings use:
     # - configured old name: the import's rows and account line move back to the old name, so the
@@ -1325,10 +1272,12 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     if CONFIG.get('paypal') and Path(CONFIG['paypal']).is_file():
         with os.fdopen(os.open(CONFIG['paypal'], os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
             snapshot = json.load(stream)
-        retain_payments(records, [json.loads(line, parse_float=Number) for line in last_publication], snapshot,
-                        {(account['name'], account['number']) for account in map(json.loads, accounts)})
-    window = {payment['id'] for payment in snapshot['payments'] if payment.get('id')} if snapshot else ()
-    carried = link_decisions(records, last_publication, choices, window)
+        metadata = [json.loads(line, parse_float=Number) for line in accounts]
+        banking_ledger.record_payments(snapshot, metadata, records,
+                                       [json.loads(line, parse_float=Number) for line in last_publication])
+        accounts = [encode(a) + '\n' if a.get('type') == 'PayPal' else line
+                    for a, line in zip(metadata, accounts)]
+    carried = link_decisions(records, last_publication, choices)
     historical_evidence.annotate(records, evidence, booking_links)
     cf.reset(records)
     previous_rows = (json.loads(line, parse_float=Number) for line in last_publication)
@@ -1355,13 +1304,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     except FileNotFoundError:
         profiles = []
     scope = banking_ledger.ProfileScope(metadata, profiles)
-    funding_rows = scope.paypal_rows(records)
     renamed_accounts = banking_ledger.previous_names(metadata)
-    if snapshot:
-        banking_ledger.project_paypal(snapshot, metadata, records, choices, aliases=aliases,
-                                      funding_rows=funding_rows)
-        accounts = [encode(a) + '\n' if a.get('type') == 'PayPal' else line
-                    for a, line in zip(metadata, accounts)]
     years: dict[str, list[tuple[tuple, str]]] = {}
     for row in records:
         if row.get('previous_keys') or row.get('previous_key'):
@@ -1376,9 +1319,14 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
                 row['previous_keys'] = predecessors
             else:
                 row.pop('previous_keys', None)
-        if not scope.enabled(row):
-            banking_ledger.source_category(row)
-        elif not row.get('paypal_status'):
+        if scope.wallet(row):
+            # The category belongs to the bank's debit. Keep an imported one for reference only.
+            if row['category']:
+                row.update(original_category=row['category'], category=[])
+        elif not scope.enabled(row):
+            if 'original_category' in row:
+                row['category'] = row.pop('original_category')
+        else:
             banking_ledger.apply(row, choices, renamed=renamed_accounts)
         if id(row) in carried:
             # A MoneyMoney import adds these to a carried pending row in this order;

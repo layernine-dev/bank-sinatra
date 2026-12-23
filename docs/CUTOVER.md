@@ -33,6 +33,6 @@ stay available in `coverage` for diagnosis. They do not authorize a merge,
 transfer of decisions or change to a booking.
 
 Inspect `checks` for currency and balance differences, missing transactions,
-inconsistent valuations, unresolved PayPal funding and Budget differences.
+inconsistent valuations and Budget differences.
 The v1 `cutover.reasons` array lists the distinct active issues. The report
 never enables or disables a provider.

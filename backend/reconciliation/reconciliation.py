@@ -205,89 +205,6 @@ def spending(add, data, published, config):
             'budget_spending')
 
 
-def paypal(add, snapshot, published):
-    """Verify the published graph against the entire observation window, including unpublished rows.
-
-    A matched payment is verified by its own links. Equal payments of one day do not disturb each other.
-    """
-    import ledger
-    accounts, groups = published
-    wallet, = [k for k, a in accounts.items() if a.get('type') == 'PayPal' and 'Gelöscht' not in a['group']]
-    rows = [r for group in groups.values() for r in group]
-    archived = ledger.paypal_archive(snapshot, rows)
-    rows = [r for r in rows if id(r) not in archived]
-    purchases, fundings = defaultdict(list), defaultdict(list)
-    for r in rows:
-        if r.get('paypal_payment'):
-            purchases[r['paypal_payment']].append(r)
-        elif r.get('paypal_event') and (r['account'], r['account_number']) == wallet:
-            fundings[r['paypal_event']].append(r)
-    events = list(ledger.paypal_candidates(snapshot, rows, wallet, ledger.published_debits(rows, wallet)))
-    ids = Counter(p.get('id') for p, *_ in events)
-    amounts = Counter((p['day'], p['currency'], v) for p, v, *_ in events)
-    booked = Counter(booking(r) for r in rows if (r['account'], r['account_number']) == wallet)
-    claimed = set()
-    unresolved = refunds = invalid = 0
-    for p, value, debit, status in events:
-        if p.get('credit'):
-            refunds += 1
-            continue
-        key = p.get('id')
-        linked = purchases.get(key, [])
-        payment = (p['day'], p['currency'], value)
-        if (status == 'unmatched' and ids[key] == amounts[payment] == len(linked) == 1
-                and linked[0].get('paypal_status') == 'unmatched'
-                and booking(linked[0]) == (*payment, True)
-                and not linked[0].get('source_conflict')):
-            transfers = [r for r in groups[wallet] if booking(r)[:3] == (p['day'], p['currency'], -value)
-                         and r.get('booking_text') == 'Transfer' and not r.get('source_conflict')]
-            if len(transfers) == 1 and transfers[0].get('paypal_status') == 'unmatched':
-                continue
-        if (status != 'matched' or ids[key] != 1 or len(linked) != 1
-                or linked[0].get('paypal_status') != 'matched'):
-            unresolved += 1
-            continue
-        purchase, = linked
-        transfers = fundings[key]
-        inflow = p['day'], p['currency'], -value
-        legs = [debit, *transfers]
-        # With a wallet transfer the debit points to that transfer, otherwise to the purchase.
-        opposite = transfers[0] if transfers else purchase
-        if (booking(purchase) != (*payment, True) or purchase.get('booking_text') not in ('Payment', 'Purchase')
-                or (purchase['account'], purchase['account_number']) != wallet
-                or purchase['category'][:1] == ['Umbuchungen']
-                or len(transfers) > 1 or any(booking(r) != (*inflow, True)
-                                             or r.get('booking_text') != 'Transfer' for r in transfers)
-                # A booking beyond the known payments and credits would count twice.
-                or booked[*payment, True] > amounts[payment]
-                or booked[*inflow, True] > amounts[payment] + amounts[inflow]
-                or any(r.get('paypal_status') != 'matched' or r['category'] != ['Umbuchungen']
-                       or id(r) in claimed for r in legs)
-                or any(r.get('source_conflict') for r in [purchase, *transfers])
-                or debit.get('paypal_event') != key or debit.get('pair_key') != ledger.identity(opposite)
-                or any(r.get('pair_key') != ledger.identity(debit) for r in [purchase, *transfers])):
-            unresolved += 1
-            invalid += 1
-            continue
-        claimed.update(map(id, legs))
-    orphaned = sum(r.get('paypal_status') == 'matched' and not r.get('paypal_payment')
-                   and id(r) not in claimed for r in rows)
-    extras = sum(len(v) for k, v in purchases.items() if k not in ids)
-    add('PayPal · Abbuchungen', 'warning' if unresolved else 'ok',
-        f'Zahlungen mit ungeklärter Finanzierung · {unresolved} von {len(events) - refunds}',
-        'paypal_funding')
-    add('PayPal · Gegenbuchungen', 'warning' if invalid or orphaned or extras else 'ok',
-        f"{quantity(invalid, 'fehlerhafte Zuordnung', 'fehlerhafte Zuordnungen')} · "
-        f"{quantity(orphaned, 'Gegenbuchung', 'Gegenbuchungen')} ohne bestätigte Zuordnung · "
-        f"{quantity(extras, 'Buchung', 'Buchungen')} mit PayPal-Bezug ohne Eintrag in den PayPal-Daten",
-        'paypal_legs')
-    if refunds:
-        add('PayPal · Gutschriften', 'unknown',
-            f"{quantity(refunds, 'Gutschrift', 'Gutschriften')} gesondert prüfen", 'paypal_refunds')
-    return dict(payments=len(events) - refunds, unresolved=unresolved, refunds=refunds,
-                invalid_links=invalid, orphaned_legs=orphaned, extra_payments=extras)
-
-
 def source_windows(config, attempt):
     """Read only the writer's local data files. Never import collector settings or run commands."""
     import historical_evidence
@@ -765,11 +682,6 @@ def main():
                                                    windows, snapshot, wallet)) or {}
         reasons = sorted({c['code'] for c in checks[start:] if c['blocking']})
         accounts.append(dict(account=label, reasons=reasons, **evidence))
-    funding = None
-    if published and wallet:
-        funding = attempt('PayPal · Abbuchungen', lambda: paypal(add, wallet, published))
-    elif any(a.get('type') == 'PayPal' and 'Gelöscht' not in a['group'] for a in after.values()):
-        add('PayPal · Abbuchungen', 'unknown', 'Zahlungsdaten fehlen', 'paypal_window')
     if published and budget and config:
         attempt('Budget · Kontostände', lambda: budget_balances(add, budget, published, config))
         attempt('Budget · Monatssummen', lambda: spending(add, budget, published, config))
@@ -783,7 +695,7 @@ def main():
     add('Gesamtergebnis', 'warning' if reasons else 'ok',
         'Es gibt Abweichungen oder offene Prüfungen.' if reasons else 'Alle Prüfungen bestanden.', 'cutover')
     report = dict(generated_at=now.isoformat(), modified=modified, checks=checks,
-                  coverage=accounts, paypal=funding, cutover=cutover)
+                  coverage=accounts, cutover=cutover)
     publish(args.output, (json.dumps(report, ensure_ascii=False) + '\n').encode(), local=args.local)
 
 

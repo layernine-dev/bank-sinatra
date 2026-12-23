@@ -719,7 +719,7 @@ window.bankViews=(()=>{
     const filters=section(panel,'Auswertung')
     filters.append(node('p','Suche und Filter grenzen die Auswertung ein. Vorgemerkte Umsätze, Umbuchungen und Abrechnungssummen bleiben außen vor. Beträge werden je Währung getrennt addiert.'),
       node('p','Wähle eine Zeile aus, um ihre Buchungen zu sehen. Mit „← Auswertung“ kommst du zurück.'),
-      node('p','PayPal-Hinweise ohne eigene Buchung zählen weder im Diagramm noch in den Summen mit.'))
+      node('p','Zahlungen im PayPal-Konto sind nur Nachweise. In Diagramm, Summen und Auswertung zählt die Abbuchung auf dem Bankkonto oder der Karte.'))
     panel.append(button('Einstellungen',settings))
   }
   // Release ledger references when the viewer locks.

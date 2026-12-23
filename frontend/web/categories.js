@@ -449,7 +449,7 @@ window.bankCategories=(()=>{
   // A read marker or a new balance must not invalidate an open preview.
   function reviewFacts(r){
     return id([r.rule_id,r.account_key,r.account,r.group_path,r.name,r.booking_date,r.purpose,
-      r.amount,r.currency,r.booked,r.can_rule,informational(r),r.paypal_status,r.category,
+      r.amount,r.currency,r.booked,r.can_rule,informational(r),r.category,
       r.original_category||[],r.owner_rule,r.rule,!!r.manual,!!r.automatic,r.filter_id,r.filter_ids,!!r.filter_conflict,
       !!r.filter_protected,!!r.source_conflict,r.pair,r.pair_key,r.suggestion?.[0]==='Umbuchungen'])
   }
