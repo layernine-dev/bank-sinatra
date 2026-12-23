@@ -18,7 +18,7 @@ from portal_trade_republic import tr
 
 
 def stop(*_):
-    # Sign out and close the tabs first. A repeated request must not interrupt that.
+    # Close only owned tabs and leave the profile signed in. A repeated request must not interrupt that.
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     raise SystemExit('Portal read terminated')
 
@@ -26,27 +26,43 @@ def stop(*_):
 if __name__ == '__main__':
     readers = {'fyrst': fyrst, 'tr': tr, 'miles': miles, 'schwaebisch': hall, 'sutor': sutor, 'advanzia': advanzia, 'raisin': raisin}
     scheduled = sys.argv[1:] in (['sutor', '--transactions'], ['schwaebisch', '--transactions'])
+    reusable = {'advanzia', 'raisin', 'tr'}
+    session_only = len(sys.argv) == 3 and sys.argv[1] in reusable and sys.argv[2] == '--session-only'
+    scheduled = scheduled or session_only
     if not scheduled and (len(sys.argv) != 2 or sys.argv[1] not in readers):
         raise SystemExit('Expected one supported portal')
     if not scheduled and os.environ.get('BANK_OWNER_STARTED') != '1':
         raise SystemExit('Portal collection requires an owner-started batch')
     os.umask(0o077)
     provider = sys.argv[1]
-    if scheduled and provider == 'schwaebisch' and hasattr(site, 'hall_paid') and site.hall_paid():
-        sys.exit(0)
     session.provider = provider
     signal.signal(signal.SIGTERM, stop)
     with site.STATE.with_name(provider + '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        ready = site.STATE.with_name(provider + '-session')
+        if session_only and not ready.exists():
+            sys.exit(0)
         if scheduled and session.unconfirmed_logins() >= 2:
             # One slow page may be retried. More unattended logins could lock the account.
             print(f'{provider} paused until an owner-started read signs in', file=sys.stderr)
             raise SystemExit(75)
         try:
-            if scheduled:
+            if session_only:
+                try:
+                    readers[provider](session_only=True)
+                except session.SessionExpired:
+                    ready.unlink(missing_ok=True)
+                    session.auth('login-required')
+                    sys.exit(0)
+            elif scheduled:
                 readers[provider](documents=False)
             else:
+                if provider in reusable:
+                    ready.unlink(missing_ok=True)
                 readers[provider]()
+                if provider in reusable:
+                    ready.touch(mode=0o600)
+            print(f'{provider} read=complete', flush=True)
         finally:
             for tab in reversed(session.owned):
                 if tab in session.tabs():

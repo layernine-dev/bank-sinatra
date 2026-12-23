@@ -6,7 +6,7 @@ import subprocess
 import time
 import provider_settings as site
 from amazon import MONTHS, amount
-from portal_session import BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
+from portal_session import SessionExpired, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
 
 
 DATA_AUTH = 'App möglich'
@@ -58,14 +58,24 @@ def balance():
     raise ValueError(f'Advanzia balance not recognized: {shapes}')
 
 
-def advanzia():
+def advanzia(*, session_only=False):
     origin = 'https://id.gebuhrenfrei.com'
     open_page('https://mein.gebuhrenfrei.com/', origin)
-    wait("document.querySelector('#username')")
-    submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
+    dashboard = "location.origin==='https://mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')"
+    wait(f"({dashboard})||document.querySelector('#username')")
+    if run(f"return await page.evaluate(()=>!!({dashboard}))"):
+        auth('session')
+    elif session_only:
+        raise SessionExpired
+    else:
+        auth('login')
+        submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
     try:
         wait("document.body.innerText.includes('Authentifizierung über App')||location.hostname==='mein.gebuhrenfrei.com'")
         if run("return await page.evaluate(()=>location.hostname==='id.gebuhrenfrei.com')"):
+            if session_only:
+                raise SessionExpired
+            auth('app-required')
             site.batch_step('approval')
             run("await page.click('text=Authentifizierung über App');return true")
             wait("document.body.innerText.includes('folgenden Code')||location.hostname==='mein.gebuhrenfrei.com'")
@@ -73,7 +83,8 @@ def advanzia():
             if re.fullmatch('[0-9]{3}', code):
                 prompt('Advanzia · Bestätige nur, wenn die App denselben Code zeigt · ' + code)
         wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
-        PROMPT.unlink(missing_ok=True)
+        if not session_only:
+            PROMPT.unlink(missing_ok=True)
         site.batch_step('transactions')
         data = dict(total=balance())
         run("await page.click('text=Auszüge');return true")
@@ -84,7 +95,7 @@ def advanzia():
         # The same closing statement can supply bookings over several balance reads.
         # Read archived files as the archive owner, never as the privileged collector.
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        if targets is not None:
+        if session_only or targets is not None:
             prefix = f'{day} Advanzia Bank DEU-{day:%Y-%m}'
             for folder in (site.INBOX, site.ARCHIVE / str(day.year)):
                 matches = [p for p in folder.glob(prefix + '*_NORMAL.pdf')
@@ -93,6 +104,8 @@ def advanzia():
                     pdf = subprocess.check_output(BOT + ['cat', str(matches[0])], timeout=15)
                     advanzia_data(data, pdf, day)
                     return
+        if session_only:
+            raise RuntimeError('Missing archived statement for session read')
         run("await page.click('text=Monatsabrechnung');return true")
         wait("document.body.innerText.includes('Herunterladen PDF')")
         name = f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf'
@@ -116,10 +129,5 @@ def advanzia():
           })""", validate=validate)
         advanzia_data(data, pdf, day)
     finally:
-        PROMPT.unlink(missing_ok=True)
-        # A timed-out confirmation is still on the identity page. There is no
-        # authenticated dashboard or logout control in that case.
-        if run("return await page.evaluate(()=>location.origin==='https://mein.gebuhrenfrei.com')"):
-            run("""await page.click('button[class*="navigation-sidebar__user"]');await sleep(500)
-              await page.click('text=Ausloggen');return true""")
-            wait("location.origin==='https://id.gebuhrenfrei.com'")
+        if not session_only:
+            PROMPT.unlink(missing_ok=True)

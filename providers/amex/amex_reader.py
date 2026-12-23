@@ -566,15 +566,19 @@ def read(credentials, *, transactions_only):
     tab = open_page(STATEMENTS)
     try:
         signed = member()
+        source = "session"
         if not signed and load_session():
+            source = "restored"
             go(STATEMENTS)
             signed = member()
         if not signed:
             if transactions_only and not credentials:
                 raise SystemExit(75)
             go(LOGIN)
+            source = "login"
             login(credentials)
             save_session()
+        print(f"Amex auth={source}", file=sys.stderr, flush=True)
         data = collect(transactions_only)
         save_session()  # Amex rotates cookies during the visit; keep the newest ones.
         return data

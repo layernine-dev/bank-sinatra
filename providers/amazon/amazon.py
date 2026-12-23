@@ -268,8 +268,12 @@ def collect(with_statement):
             if not with_statement and not site.CARD_LOGIN:
                 print('Amazon Visa session expired', file=sys.stderr)
                 raise SystemExit(75)
+            print('Amazon Visa auth=login', flush=True)
             login()
             page = wait_read(session, 'dashboard')
+            print('Amazon Visa login=confirmed', flush=True)
+        else:
+            print('Amazon Visa auth=session', flush=True)
         PAUSED.unlink(missing_ok=True)
         if page == 'dashboard':
             run("await page.click('text=Alle anzeigen');return true")

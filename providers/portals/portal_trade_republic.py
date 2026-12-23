@@ -8,7 +8,7 @@ import re
 import subprocess
 import provider_settings as site
 import bank_transactions as bank
-from portal_session import BOT, command, open_page, run, save_positions, select, tabs, wait
+from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, select, tabs, wait
 
 
 DATA_AUTH = '2FA · App'
@@ -111,18 +111,18 @@ def tr_click(label):
         return true""")
 
 
-def tr():
+def tr(*, session_only=False):
     origin = 'https://app.traderepublic.com'
     site.batch_step('openPortal')
     tab = open_page(origin + '/login')
-    creds = json.loads(site.TR_LOGIN.read_text())
-    if not re.fullmatch(r'\+49\d+', creds['phone']):
+    creds = {} if session_only else json.loads(site.TR_LOGIN.read_text())
+    if not session_only and not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
-    # A previous interrupted logout can leave a signed-in tab or a PIN-only login.
+    # An existing profile can resume directly or require only the PIN.
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
     pin = 'input[type=password],input[autocomplete=current-password]'
     profile = '.appProfileButton'
-    for stage, selector, value in [('phone', phone, creds['phone'][3:]), ('pin', pin, creds['pin'])]:
+    for stage, selector, value in [('phone', phone, creds.get('phone', '')[3:]), ('pin', pin, creds.get('pin'))]:
         site.batch_step(stage)
         allowed = [profile] + ([phone] if stage == 'phone' else []) + [pin]
         visible = f"""()=>location.origin==={json.dumps(origin)}&&{json.dumps(allowed)}.find(
@@ -130,62 +130,50 @@ def tr():
         wait(f"({visible})()", 45)
         current = run(f"return await page.evaluate({visible})")
         if current == profile:
+            auth('session' if stage == 'phone' else 'login-confirmed')
             break
+        if session_only:
+            raise SessionExpired
         if stage == 'phone' and current == pin:
             continue
         if current != selector:
             raise RuntimeError('Unexpected login transition')
+        auth(stage)
         run(f"""if(await page.evaluate({visible})!=={json.dumps(selector)})throw Error('Login changed')
             await page.fill({json.dumps(selector)},{json.dumps(value)})
             await page.press('Enter')
             return true""")
     else:
+        auth('waiting-for-profile')
         site.batch_step('approval')
         wait("document.querySelector('.appProfileButton')", 180)
-    try:
-        site.batch_step('portfolio')
-        wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
-        run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
-        snapshot = portfolio()
-        save_positions('positions.json', snapshot)
-        if site.TR_CASH:
-            bank.install(None)
-        run("await page.press('Escape');await sleep(650);return true")
-        day = date.today()
-        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT),
-                   ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)]
-        for step, control, label, name in reports:
-            if targets is not None and name not in targets:
-                continue
-            if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
-                site.batch_step('statementMenu')
-                run("await page.click('.appProfileButton');return true")
-                tr_click('Statements')
-            site.batch_step(step)
-            pdf, text = tr_statement(tab, control)
-            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
-                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
-                raise ValueError('Unexpected statement')
-            target = Path(f'{day} Trade Republic {label}.pdf')
-            if target.exists() and target.read_bytes() != pdf:
-                raise ValueError('Conflicting staged Trade Republic statement')
-            bank.write(target, pdf, 0o600)
-        site.batch_step('logout')
-    finally:
-        command('tab', tab)
-        for _ in range(4):
-            if run("""return await page.evaluate(()=>{
-              const visible=el=>el.offsetWidth&&el.offsetHeight
-              if([...document.querySelectorAll('body *')].some(e=>visible(e)&&e.innerText?.trim()==='Settings'))return true
-              const back=[...document.querySelectorAll('[aria-label=Back]')].find(visible)
-              ;(back||document.querySelector('.appProfileButton'))?.click()
-              return false
-            })"""):
-                break
-            run("await sleep(600);return true")
-        wait("document.body.innerText.includes('Settings')")
-        tr_click('Settings')
-        wait("document.body.innerText.includes('Log out')")
-        tr_click('Log out')
-        wait("location.pathname==='/login'")
+    site.batch_step('portfolio')
+    wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
+    run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
+    snapshot = portfolio()
+    save_positions('positions.json', snapshot)
+    if site.TR_CASH:
+        bank.install(None)
+    if session_only:
+        return
+    run("await page.press('Escape');await sleep(650);return true")
+    day = date.today()
+    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+    reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT),
+               ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)]
+    for step, control, label, name in reports:
+        if targets is not None and name not in targets:
+            continue
+        if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
+            site.batch_step('statementMenu')
+            run("await page.click('.appProfileButton');return true")
+            tr_click('Statements')
+        site.batch_step(step)
+        pdf, text = tr_statement(tab, control)
+        if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
+                or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+            raise ValueError('Unexpected statement')
+        target = Path(f'{day} Trade Republic {label}.pdf')
+        if target.exists() and target.read_bytes() != pdf:
+            raise ValueError('Conflicting staged Trade Republic statement')
+        bank.write(target, pdf, 0o600)

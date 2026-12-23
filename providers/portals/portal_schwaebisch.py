@@ -4,7 +4,7 @@ from datetime import date, datetime
 import time
 import provider_settings as site
 from amazon import amount
-from portal_session import command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
+from portal_session import auth, command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
 
 
 HALL = 'https://www.schwaebisch-hall.de'
@@ -31,13 +31,28 @@ def hall_data(data):
 
 def hall(*, documents=True):
     main = open_page(HALL + '/meinkonto/login-mein-konto.html')
-    wait('document.querySelector("button[id^=submit_azure_button]")')
-    before = tabs()
-    run("await page.click('button[id^=submit_azure_button]');return true")
-    popup = select(before, AUTH)
-    wait("document.querySelector('#signInName')")
-    sign_in(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password)", '#next')
-    try:
+    overview = "document.querySelector('.cmp-contract-list__details')"
+    wait(f"({overview})||document.querySelector('button[id^=submit_azure_button]')")
+    if run(f"return await page.evaluate(()=>!!({overview}))"):
+        auth('session')
+    else:
+        before = tabs()
+        run("await page.click('button[id^=submit_azure_button]');return true")
+        popup = select(before, AUTH)
+        for _ in range(25):
+            if popup not in tabs():
+                auth('session')
+                break
+            try:
+                form = run("return await page.evaluate(()=>!!document.querySelector('#signInName'))")
+            except RuntimeError:
+                time.sleep(1)
+                continue
+            if form:
+                auth('login')
+                sign_in(AUTH, "await page.fill('#signInName',$user);await page.fill('#password',$password)", '#next')
+                break
+            time.sleep(1)
         for _ in range(25):
             if popup not in tabs():
                 break
@@ -46,43 +61,40 @@ def hall(*, documents=True):
             except RuntimeError:
                 code = False  # A completed sign-in closes the popup.
             if code:
+                auth('automatic-otp')
                 submit(AUTH, """await page.fill('input[autocomplete=one-time-code],#otpCode',$otp);await page.press('Enter')""")
                 break
             time.sleep(1)
-        command('tab', main)
-        wait("document.querySelector('.cmp-contract-list__details')")
-        login_marker().unlink(missing_ok=True)
-        run("await page.click('.cmp-contract-list__details');return true")
-        wait("document.querySelector('td.month')")
-        hall_data(run("""return await page.evaluate(()=>{
+    command('tab', main)
+    wait("document.querySelector('.cmp-contract-list__details')")
+    login_marker().unlink(missing_ok=True)
+    run("await page.click('.cmp-contract-list__details');return true")
+    wait("document.querySelector('td.month')")
+    hall_data(run("""return await page.evaluate(()=>{
  const tables=[...document.querySelectorAll('table')].filter(e=>e.offsetWidth&&e.querySelector('td.month'))
  if(tables.length!==1||location.pathname!='/mein-konto/vertraege.html')throw Error('Ambiguous contract')
  const t=tables[0]
  return {header:t.parentElement.previousElementSibling.innerText.trim(),rows:[...t.rows].map(r=>[...r.cells].map(c=>c.innerText.trim()))}
 })"""))
-        if not documents:
+    if not documents:
+        return
+    run("await page.evaluate(()=>document.querySelector('.js-mailbox').click());return true")
+    wait("document.querySelector('.messages-list a')")
+    info = run(r"""return await page.evaluate(()=>{
+      const link=[...document.querySelectorAll('.messages-list a')].find(x=>x.innerText.includes('Jahreskontoauszug'))
+      if(!link)return null
+      const text=link.innerText
+      link.click()
+      return text
+    })""")
+    if not info:
+        if os.getenv('BANK_STATEMENT_TARGETS'):
             return
-        run("await page.evaluate(()=>document.querySelector('.js-mailbox').click());return true")
-        wait("document.querySelector('.messages-list a')")
-        info = run(r"""return await page.evaluate(()=>{
-          const link=[...document.querySelectorAll('.messages-list a')].find(x=>x.innerText.includes('Jahreskontoauszug'))
-          if(!link)return null
-          const text=link.innerText
-          link.click()
-          return text
-        })""")
-        if not info:
-            if os.getenv('BANK_STATEMENT_TARGETS'):
-                return
-            raise ValueError('Missing annual statement')
-        day = datetime.strptime(info.split()[0], '%d.%m.%Y').date()
-        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        year = int(info.split()[-1])
-        if targets is not None and targets.get(site.HALL) not in (str(year), day.isoformat()[:7]):
-            return
-        wait("document.querySelector('button.download')")
-        download(f'{day} Schwäbisch Hall Kontoauszug {year}.pdf', "await page.click('button.download')")
-    finally:
-        command('tab', main)
-        run("await page.evaluate(()=>document.querySelector('.js-logout')?.click());return true")
-        wait("location.pathname==='/hinweise/logout.html'")
+        raise ValueError('Missing annual statement')
+    day = datetime.strptime(info.split()[0], '%d.%m.%Y').date()
+    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+    year = int(info.split()[-1])
+    if targets is not None and targets.get(site.HALL) not in (str(year), day.isoformat()[:7]):
+        return
+    wait("document.querySelector('button.download')")
+    download(f'{day} Schwäbisch Hall Kontoauszug {year}.pdf', "await page.click('button.download')")
