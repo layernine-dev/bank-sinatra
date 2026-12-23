@@ -71,22 +71,31 @@ reader. Never poll an unattended challenge or clear a pause by hand.
 
 ## Optional DKB mailbox
 
-For DKB statements only, build the included Java 17 project with Gradle
-in a writable copy of the assembled release. Use a Gradle-compatible JDK, for example JDK 21 with Gradle 8.14:
+Use the [FinTS environment](#fints) with the additional `python-dotenv`
+dependency (`python -m pip install python-dotenv` in that environment).
+Register the Python reader in the private provider settings:
 
-```sh
-gradle -p providers/dkb installDist
+```python
+DKB_ACCOUNTS = {'Example current account'}
+COMMANDS['DKB'] = [FINTS_PYTHON, '-IB', '/opt/example/collectors/dkb_statements.py']
 ```
 
-Install the resulting `build/install/bank-statements` directory in a
-trusted location. Register its `bin/bank-statements` executable as the
-`DKB` command for the owner batch. Keep `DKB_USER`, `DKB_PASSWORD`
-and `FINTS_PRODUCT_ID` in a private .env in the persistent command working
-directory. Restrict access to that directory, the passport and receipt
-state. Preserve them on upgrade. Set `DKB_ACCOUNTS` to the verified account
-labels. The batch supplies the destination and selected IBANs. This reader
-acknowledges document delivery only after verifying the stored PDF. Explain
-that effect to the owner before enabling it. Never run two receipt senders.
+Set the exact account labels and enable the statement planner below. Use
+a persistent private batch directory with an owner-only `.env` containing
+`DKB_USER`, `DKB_PASSWORD` and `FINTS_PRODUCT_ID`. The owner batch supplies
+the selected IBANs and destination. The reader uses DKB app approval (940)
+and PDF mailbox version 2. A first login may require fresh approval.
+Cash balances and bookings remain independent.
+
+Preserve `.dkb-kontoauszug.json` across upgrades. The reader understands
+the previous receipt ledger and maintains its own `.dkb-client-state`.
+The legacy passport is separate. Never run two receipt senders. Explain
+to the owner that each new PDF is stored, synced and verified before its
+receipt is sent. Keep `.dkb-pending` and `.dkb-sending` after interruptions.
+If the receipt outcome is uncertain, reconcile the bank's delivery status
+with the matching ledger entry and PDF before allowing any further send.
+Do not start a second reader as a retry. Verify delivery in the archive and
+the confirmed ledger entry after the first real collection.
 
 ## Scheduling and publication
 

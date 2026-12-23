@@ -53,6 +53,7 @@ providers/dkb/src/main/java/banksinatra/dkb/StatementSelection.java
 providers/dkb/src/main/java/banksinatra/dkb/StatementStore.java
 providers/dkb/src/main/java/banksinatra/dkb/StoredStatement.java
 providers/enable-banking/enable_banking.py
+providers/fints/dkb_statements.py
 providers/fints/fints_backup.py
 providers/fints/fints_sync.py
 providers/fints/vr_statements.py
