@@ -465,6 +465,20 @@ def fetch(bank, *, repeated=False):
         paypal_window(start)
 
 
+def reserve_background_read():
+    """Charge attempts before network access, including partial failures."""
+    import fcntl
+    import bank_planning
+    with (STORE / 'fetch.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        slot = int(time.time() // 60) * 60
+        history = [t for t in bank_planning.ais_history() if t > slot - 86400]
+        if not bank_planning.allowed(history, slot):
+            print('Background read deferred by rolling access limit')
+            raise SystemExit(75)
+        save(STORE / 'fetch-times.json', history + [slot])
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -480,6 +494,7 @@ def main():
         print({k: info.get(k) for k in ('name', 'environment', 'active', 'redirect_urls', 'services')})
         print('Sessions:', [p.stem for p in STORE.glob('*.session')])
     elif args.action == 'fetch' and not args.bank:
+        reserve_background_read()
         failures = []
         for bank in BANKS:
             if (STORE / (bank + '.session')).exists():

@@ -1,0 +1,22 @@
+plugins {
+    id "application"
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation "com.github.hbci4j:hbci4j-core:4.1.11"
+    implementation "io.github.cdimascio:dotenv-java:3.2.0"
+    implementation "com.fasterxml.jackson.core:jackson-databind:2.22.1"
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+application {
+    mainClass = "banksinatra.dkb.Main"
+}

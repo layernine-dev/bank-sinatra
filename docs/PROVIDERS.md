@@ -29,11 +29,11 @@ Account selectors are unset in the distribution.
   banks' limit of background reads per day, usually four.
   For optional renewal reminders set `PUBLIC_URL`, `NOTIFY` (argument list reading a
   message from stdin) and the reminder process's private `STATE_DIRECTORY`.
-* FinTS uses fints-backup. Set `TOOL` to its CLI, `LOGIN` to the FinTS environment
+* FinTS uses the [bundled fints-backup reader](OPERATIONS.md#fints). Set `LOGIN` to the FinTS environment
   file and `FINTS_PYTHON` to the Python interpreter in that installation if it
   differs from the writer's interpreter. For Miles also set `MILES_ENABLED = True`,
   `MILES_LOGIN` (JSON with FINTS_USER_ID, FINTS_PIN and medium) and `MILES_COMMAND`
-  (Python in the fints-backup environment running miles_card.py). Configure the writer
+  (Python in the FinTS environment running miles_card.py). Configure the writer
   before running `python3 fints_sync.py`. Initialize each login with the owner present
   using `--tan` for accounts or `--miles --tan` for the card in a private terminal.
   Never schedule these commands or the owner batch commands below.
@@ -128,7 +128,7 @@ Watch how long a reader has been failing instead of alerting on every failed run
 
 ## Interactive readers and Amex setup
 
-Register `vr_statements.py` without arguments under the fints-backup interpreter.
+Register `vr_statements.py` without arguments under the FinTS interpreter.
 For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
 `schwaebisch`, `sutor`, `advanzia`, `raisin` or `fyrst`. These commands belong in
 `COMMANDS` only. They require the confirmed batch's `BANK_OWNER_STARTED=1`.

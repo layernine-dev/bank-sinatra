@@ -1538,3 +1538,10 @@ def install(files: dict[str, str] | None, *, company: tuple[str, ...] = ()) -> s
         notes.append('repeated the unfinished steps of an earlier run')
     return (f'Export changed: {", ".join(changes) or "nothing"}'
             + ''.join(f'; {note}' for note in notes))
+
+
+if __name__ == '__main__':
+    import sys
+    if sys.argv[1:]:
+        raise SystemExit('Publication takes no arguments')
+    print(install(None))

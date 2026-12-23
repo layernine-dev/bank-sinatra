@@ -10,9 +10,9 @@ import sys
 
 from fints.formals import SegmentHeader
 from fints.segments.base import FinTS3Segment
-from fints_backup_pkg import core
 
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
+import fints_backup as core
 import provider_settings as site
 import bank_transactions as bank
 from fints_sync import CARD_NOTICE, offer_saved_method, private_worker, require_batch, restrict_to_reads, wait_for_app

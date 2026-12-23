@@ -15,9 +15,9 @@ def main():
         raise SystemExit('Volksbank statements require an owner-started batch')
 
     from fints.formals import StatementFormat
-    from fints_backup_pkg import core
 
     sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
+    import fints_backup as core
     import provider_settings as site
     import fints_sync as job
 

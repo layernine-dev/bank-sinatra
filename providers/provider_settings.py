@@ -59,7 +59,18 @@ CARD_LOGIN = False
 MILES_LOGIN = CONFIG / 'miles.json'
 MILES_COMMAND = ['python3', '-I', str(LIB / 'miles_card.py')]
 FINTS_PYTHON = None
-TOOL = 'fints-backup'
+TOOL = None
+DKB_ACCOUNTS = ()
+STATEMENT_MONTHS = {}
+STATEMENT_DAYS = {}
+WEEKLY_HOURS = 168
+WINDOWS = BASE / 'fints'
+ACCOUNT_READER = CARD_READER = None
+SCHEDULE_FILE = BASE / 'schedule.json'
+SCHEDULE_ZONE = 'Europe/Berlin'
+HOURS = {'daytime': list(range(24)), 'minutes': {}}
+DAYTIME = HOURS['daytime']
+WALLET_LABEL = None
 VR_NAME = None
 PDFTEXT = 'pdftotext'
 try:
