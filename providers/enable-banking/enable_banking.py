@@ -429,11 +429,23 @@ def paypal_window(window_start):
     os.replace(f.name, target)
 
 
-def fetch(bank):
+def recent(bank):
+    """Whether every account of the bank was read within the last two hours."""
+    try:
+        accounts = json.loads((STORE / (bank + '.session')).read_text())['accounts']
+        stamps = [datetime.fromisoformat(json.loads((STORE / f"{bank}-{account['uid']}.json").read_text())['fetched_at'])
+                  for account in accounts]
+        return bool(stamps) and timedelta() <= datetime.now(timezone.utc) - min(stamps) < timedelta(hours=2)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
+def fetch(bank, *, repeated=False):
     session = json.loads((STORE / (bank + '.session')).read_text())
     today = datetime.now(timezone.utc).date()
     start = (today - timedelta(days=89)).isoformat()
-    for account in session['accounts']:
+    # A repeated run only reads what the previous one missed. Banks limit background reads per day.
+    for account in [] if repeated and recent(bank) else session['accounts']:
         uid = account['uid']
         prefix = f'accounts/{uid}/'
         balances = api(prefix + 'balances')
@@ -450,17 +462,6 @@ def fetch(bank):
         print(bank, len(rows), 'transactions')
     if bank == 'PayPal':
         paypal_window(start)
-
-
-def recent(bank):
-    """Whether every account of the bank was read within the last two hours."""
-    try:
-        accounts = json.loads((STORE / (bank + '.session')).read_text())['accounts']
-        stamps = [datetime.fromisoformat(json.loads((STORE / f"{bank}-{account['uid']}.json").read_text())['fetched_at'])
-                  for account in accounts]
-        return bool(stamps) and timedelta() <= datetime.now(timezone.utc) - min(stamps) < timedelta(hours=2)
-    except (OSError, ValueError, KeyError):
-        return False
 
 
 def main():
@@ -480,10 +481,9 @@ def main():
     elif args.action == 'fetch' and not args.bank:
         failures = []
         for bank in BANKS:
-            # A repeated run only reads what the previous one missed. Banks limit background reads per day.
-            if (STORE / (bank + '.session')).exists() and not recent(bank):
+            if (STORE / (bank + '.session')).exists():
                 try:
-                    fetch(bank)
+                    fetch(bank, repeated=True)
                 except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
                     print(f'{bank}: {error}', file=sys.stderr)
                     failures.append(error)
