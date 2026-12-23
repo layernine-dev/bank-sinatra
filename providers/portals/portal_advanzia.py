@@ -34,16 +34,24 @@ def advanzia_data(data, pdf, month):
     publish(site.ADVANZIA, -amount(data['total'] + '€'), [(day, merchant, value) for day, value, merchant in entries])
 
 
+def parse_balance(text):
+    """The balance stands before the limit, as in "0 / 1.000,00 €". Whole amounts have no decimals."""
+    match = re.match(r'\s*([+\-−]?)\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*(?:€|EUR)?\s*/\s*[\d.]*[1-9]', text)
+    return match and f"{match[1].replace('−', '-')}{match[2]},{(match[3] or '').ljust(2, '0')}"
+
+
 def balance():
-    """The dashboard loads its amounts after the page itself."""
+    """The dashboard loads its amounts after the page itself. Accept a value once it is stable."""
+    previous = None
     for _ in range(25):
         text = run("""return await page.evaluate(()=>{
           if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
           return document.body.innerText.split('Saldo').slice(1).map(t=>t.slice(0,80))
         })""")
-        for part in text:
-            if match := re.match(r'[\s€]*(?:EUR)?\s*([+\-−]?[\d.]+,\d{2})(?!\d)', part):
-                return match[1].replace('−', '-')
+        found = next(filter(None, map(parse_balance, text)), None)
+        if found and found == previous:
+            return found
+        previous = found
         time.sleep(1)
     # Report the layout only, never amounts or names.
     shapes = [re.sub(r'\d', '9', re.sub(r'[^\W\d_]', 'a', part)) for part in text]
