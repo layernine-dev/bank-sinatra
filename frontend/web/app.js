@@ -39,7 +39,7 @@ function showFailure(text){
   const box=el('failed'),focused=box.contains(document.activeElement)
   box.hidden=!text
   document.querySelector('main').hidden=!!text
-  for(const part of document.querySelectorAll('.modes,.search'))part.inert=!!text
+  for(const part of document.querySelectorAll('.modes,.search,#bankRefresh'))part.inert=!!text
   if(text)announce(text,box.firstChild)
   else if(focused)el('list').focus({preventScroll:true})
 }
@@ -573,14 +573,13 @@ function resolveProfile(){
   for(const a of data.accounts)accountsByKey.set(a.account_key,a)
   profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
   members=profile?new Set(profile.accounts):null
-  for(const id of ['tree','rules','breakdown','categoryCheck'])el(id).hidden=!categoriesEnabled()
+  for(const id of ['tree','breakdown'])el(id).hidden=!categoriesEnabled()
   if(!categoriesEnabled()){
     category=[]
     if(['open','pairs'].includes(filter))filter='all'
     if(mode==='breakdown'||mode==='drill')mode='transactions'
     drill=null
   }
-  el('holdings').hidden=!data.holdings?.some(inProfile)
 }
 function inProfile(item){
   return !members||(item.account_key?members.has(item.account_key):profile===data.profiles[0])
@@ -647,39 +646,6 @@ const accountFolds=foldedGroups('accounts')
 const categoryFolds=foldedGroups('categories')
 function categoryTree(){
   keepFocus(el('categories'),()=>bankCategories.render(el('categories')))
-  categoryCheck()
-}
-// Covers every account and year of the profile, independently of the list and its filters.
-function categoryCheck(){
-  if(!categoriesEnabled())return
-  const rows=data.rows.filter(inProfile)
-  const missing=rows.filter(lacksCategory).length
-  const optional=rows.filter(r=>r.category_optional&&!informational(r)).length
-  const b=el('categoryCheck')
-  b.textContent=missing?whole(missing)+' ohne Kategorie':'✓ Alles kategorisiert'
-  b.classList.toggle('missing',!!missing)
-  b.title=(missing?'Diese Buchungen anzeigen':'Alle nötigen Kategorien sind gesetzt')+
-    (optional?' · '+counted(optional,'Buchung braucht','Buchungen brauchen')+' laut Profil keine Kategorie':'')
-  b.onclick=()=>{
-    if(!missing){
-      const panel=popup('Kategorien')
-      panel.append(node('p',(optional?'Alle Buchungen, die eine Kategorie brauchen,':'Alle Buchungen')+' sind zugeordnet'+(profile?' (Profil „'+profile.name+'“, alle Jahre)':'')+'.'))
-      if(optional)panel.append(node('p',counted(optional,'Buchung hat','Buchungen haben')+' keine Kategorie, weil laut Profil keine nötig ist.'))
-      return
-    }
-    if(accountKey)leaveAccount()
-    advanced.reset(false)
-    yearOptions()
-    mode='transactions'
-    drill=null
-    unboundDepot=false
-    account=accountKey=''
-    category=[]
-    filter='open'
-    el('search').value=''
-    sidebar()
-    render()
-  }
 }
 function setCurrent(b,on){
   b.classList.toggle('active',on)
@@ -688,18 +654,18 @@ function setCurrent(b,on){
 function accountList(){
   const nav=el('accounts')
   nav.replaceChildren()
-  function add(parent,name,balances=[],updated,key='',label=name){
-    const depot=data.holdings?.some(d=>matchesDepot(d,name,key,false))
+  function add(parent,name,balances=[],updated,key='',label=name,unbound=false){
+    const depot=data.holdings?.some(d=>matchesDepot(d,name,key,unbound))
     const b=button('',()=>{
       if(accountKey!==key)leaveAccount()
-      unboundDepot=false
+      unboundDepot=unbound
       account=name
       accountKey=key
       mode=depot?'trend':'transactions'
       for(const entry of nav.querySelectorAll('button:not(.accountGroup)'))setCurrent(entry,entry===b)
       render()
     })
-    setCurrent(b,!unboundDepot&&(accountKey?key===accountKey:account===name&&(!name||data.accounts.filter(a=>a.name===name).length===1)))
+    setCurrent(b,unboundDepot===unbound&&(accountKey?key===accountKey:account===name&&!key))
     b.classList.toggle('depot',!!depot)
     const icon=node('span','','accountIcon')
     icon.classList.add(!name?'all':b.classList.contains('depot')?'securities':/visa|amex|mastercard|credit|advanzia|karte/i.test(name)?'card':/spar|tagesgeld|festgeld/i.test(name)?'saving':'bank')
@@ -713,7 +679,16 @@ function accountList(){
   }
   add(nav,'')
   const groups=new Map()
-  for(const a of profileAccounts()){
+  const accountsInProfile=profileAccounts()
+  const standalone=new Set()
+  for(const d of data.holdings||[]){
+    if(!inProfile(d)||accountsInProfile.some(a=>matchesDepot(d,a.name,a.account_key,false)))continue
+    const key=JSON.stringify([!!d.unbound,d.account_key,d.account])
+    if(standalone.has(key))continue
+    standalone.add(key)
+    add(nav,d.account,[],d.as_of,d.account_key||'',d.account,!!d.unbound)
+  }
+  for(const a of accountsInProfile){
     const label=a.display_group||path(a.group_path||[a.group])
     if(!groups.has(label))groups.set(label,[])
     groups.get(label).push(a)
@@ -966,49 +941,6 @@ function sources(panel){
     details.append(row)
   }
   panel.append(details)
-}
-el('holdings').onclick=()=>{
-  const panel=popup('Depots')
-  panel.append(node('small','Letzter übermittelter Stand, unabhängig vom Buchungsjahr. Fehlende Daten bedeuten keinen Nullbestand.'))
-  if(!data.holdings?.length)panel.append(node('p','Keine Depotdaten übermittelt.'))
-  const validNumber=v=>v!=null&&String(v).trim()!==''&&Number.isFinite(Number(v))
-  for(const depot of data.holdings?.filter(inProfile)||[]){
-    const group=node('details')
-    group.open=true
-    const owner=!depot.unbound&&depot.account_key&&data.accounts.find(a=>a.account_key===depot.account_key)
-    group.append(node('summary',[owner?accountLabel(owner):depot.account,depot.unbound?'Separater Import':'',sourceLabel(depot.source),depot.as_of?date(depot.as_of):'Stand unbekannt'].filter(Boolean).join(' · ')))
-    group.append(button('Depotverlauf',()=>{
-      const matches=(data.holdings||[]).filter(d=>d.source===depot.source&&(d.unbound===true)===(depot.unbound===true)&&
-        (depot.account_key?d.account_key===depot.account_key:!d.account_key&&d.account===depot.account))
-      const dated=matches.filter(d=>d.as_of===depot.as_of)
-      const current=data.holdings?.includes(depot)?depot:dated.length===1?dated[0]:matches.length===1?matches[0]:null
-      if(!current){
-        el('holdings').click()
-        el('content').prepend(node('p','Der Depotbestand hat sich geändert. Bitte wähle das Depot erneut aus.'))
-        return
-      }
-      el('popup').close()
-      if(current.account_key!==accountKey)leaveAccount()
-      unboundDepot=current.unbound===true
-      account=current.account
-      const matching=data.accounts.filter(a=>a.name===account)
-      accountKey=unboundDepot?'':current.account_key||(matching.length===1?matching[0].account_key:'')
-      mode='trend'
-      el('portfolio').dataset.depotIndex=String(data.holdings.indexOf(current))
-      sidebar();render()
-    }))
-    if(!depot.positions?.length)group.append(node('p','Keine Positionen übermittelt.'))
-    for(const entry of depot.positions||[]){
-      const line=node('p',entry.name||entry.isin)
-      const quantity=!validNumber(entry.quantity)?'Stückzahl unbekannt':String(entry.quantity).replace('.',',')+' Stück'
-      const price=validNumber(entry.price)&&entry.currency?'Kurs '+String(entry.price).replace('.',',')+' '+entry.currency:'Kurs unbekannt'
-      const marketValue=validNumber(entry.value)&&entry.value_currency?'Wert '+euros(entry.value,entry.value_currency):''
-      const quoted=entry.quote_date?'Kurs vom '+date(entry.quote_date):''
-      line.append(node('small',[entry.isin,quantity,price,quoted,marketValue].filter(Boolean).join(' · ')))
-      group.append(line)
-    }
-    panel.append(group)
-  }
 }
 function reports(){
   if(data?.private_diagnostics!==true)return
@@ -1553,7 +1485,6 @@ function pickCategory(explicit){
 }
 
 el('settings').onclick=()=>bankViews.settings()
-el('rules').onclick=()=>bankCategories.manageRules()
 for(const id of ['transactions','trend','breakdown']){
   el(id).onclick=()=>{
     if(drill&&id==='breakdown')return bankViews.closeGroup()
