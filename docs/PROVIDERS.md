@@ -22,9 +22,11 @@ Account selectors are unset in the distribution.
   behind a private TLS proxy to loopback port 18444. Links and callbacks carry secrets
   in their path or query. Keep the proxy from logging request lines for this site.
   Use `authorize BANK` only with the owner present. Treat the result as a secret.
-  Schedule `fetch` for existing sessions. A bank that cannot be read fails the run
-  only when its last snapshot is older than `ACCOUNT_MAX_HOURS` plus
-  `READ_GRACE_HOURS`. Until then the journal names the error.
+  Schedule `fetch` for existing sessions, with more than two hours between slots.
+  Any bank that cannot be read fails the run after all others were read. A
+  [repeated run](#repeating-scheduled-reads) skips banks read within the last two
+  hours. Refused access (HTTP 401, 403 or 429) alone exits with 75. Observe the
+  banks' limit of background reads per day, usually four.
   For optional renewal reminders set `PUBLIC_URL`, `NOTIFY` (argument list reading a
   message from stdin) and the reminder process's private `STATE_DIRECTORY`.
 * FinTS uses fints-backup. Set `TOOL` to its CLI, `LOGIN` to the FinTS environment
@@ -91,6 +93,34 @@ Account selectors are unset in the distribution.
   It cannot establish that an issuer offered every document or that a queued
   archive sync finished.
 
+## Repeating scheduled reads
+
+`amazon.py --transactions`, `amex.py --transactions`, `portals.py ... --transactions`
+and `enable_banking.py fetch` exit with 75 if only the owner can help: a login that
+was not confirmed, a requested approval, a refused or expired access. Never repeat
+such a run. Banks lock an account after a few wrong logins. Any other failure, such
+as a timeout or an incomplete page, permits one more attempt after a pause. Example
+for systemd:
+
+```ini
+[Unit]
+StartLimitBurst=2
+StartLimitIntervalSec=3h
+
+[Service]
+Type=oneshot
+Restart=on-failure
+RestartSec=20min
+RestartPreventExitStatus=75
+```
+
+Keep the limit interval below the distance between two slots and above two
+complete runs with two pauses. For `fetch` wait at least an hour. FinTS reads are
+excluded because a repeated login can send another app request. They wait for
+the next slot.
+
+Watch how long a reader has been failing instead of alerting on every failed run.
+
 ## Interactive readers and Amex setup
 
 Register `vr_statements.py` without arguments under the fints-backup interpreter.
@@ -126,7 +156,10 @@ stdin payload. Never invoke or schedule the internal reader directly.
   also sign in again. Without `amex-ready` the device is not registered, so it
   only uses an existing session. It stops at device approval. Submitted
   credentials that Amex does not confirm leave `amex-paused` beside `STATE`.
-  Scheduled reads then stop until an owner-started read succeeds.
+  Scheduled reads then stop until an owner-started read succeeds. The first
+  unsolved CAPTCHA only leaves `amex-captcha` and permits one more login.
+  A second one in a row pauses. If the balance is missing from the page,
+  the reader reloads it once within the same login.
 * The profile stays signed in. Successful reads also save Amex cookies in
   `~/.local/share/banking-amex/session.json` (0600) under the **reader's** home.
   An interactive run can restore these cookies before login. Protect the profile,

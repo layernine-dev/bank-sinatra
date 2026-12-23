@@ -111,7 +111,8 @@ def main():
         payload = {}
         paused = ready.with_name('amex-paused')
         if start is None and paused.exists():
-            raise SystemExit('Amex login paused until a confirmed read succeeds')
+            print('Amex login paused until a confirmed read succeeds', file=sys.stderr)
+            raise SystemExit(75)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         documents = start is not None and (targets is None or site.AMEX in targets)
         # Without a completed setup the device is not registered and a login asks for approval.
@@ -139,15 +140,24 @@ def main():
             output = reader.stdout.read()
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
         result = subprocess.CompletedProcess(reader.args, reader.returncode, output)
-        if start is None and result.returncode and json.loads(output or '{}').get('unconfirmed_login') is False:
-            paused.unlink(missing_ok=True)
-        if result.returncode == 75:
-            if start is None:
-                raise SystemExit('Amex session unavailable')
+        captcha = ready.with_name('amex-captcha')
+        if start is None and result.returncode:
+            report = json.loads(output or '{}')
+            # Amex completes no login behind an open CAPTCHA. Try a new one once, then wait for the owner.
+            again = report.get('unsolved') is True and not captcha.exists()
+            if again:
+                captcha.touch(mode=0o600)
+            if again or report.get('unconfirmed_login') is False:
+                paused.unlink(missing_ok=True)
+            if paused.exists() or result.returncode == 75 and not again:
+                print('Amex needs an owner-started read', file=sys.stderr)
+                raise SystemExit(75)
+        elif result.returncode == 75:
             ready.unlink(missing_ok=True)
             raise SystemExit(75)
         result.check_returncode()
         paused.unlink(missing_ok=True)
+        captcha.unlink(missing_ok=True)
         data = json.loads(result.stdout)
         if not documents:
             snapshot = window(data)
