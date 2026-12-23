@@ -37,24 +37,41 @@ def portfolio():
         if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}\d-brokerage', key) or not value.startswith('€'):
             raise ValueError('Unsupported portfolio entry')
         selector = f'[data-value="{key}"] .portfolioPositionListItem'
+        detail = """[...document.querySelectorAll('.list-row__title')].some(
+          e=>e.offsetWidth&&e.innerText.trim()==='Shares')"""
+        back = """document.querySelector('[aria-label=Back]')?.offsetWidth"""
+        wait(f"!({detail})&&document.querySelector({json.dumps(selector)})?.offsetWidth")
         run(f"await sleep(600);await page.click({json.dumps(selector)});return true")
         try:
-            wait("[...document.querySelectorAll('.list-row__title')].some(e=>e.innerText==='Shares')")
-            shares = run("""return await page.evaluate(()=>{
-              const rows=[...document.querySelectorAll('.list-row')].filter(e=>e.offsetWidth&&
-                e.querySelector('.list-row__title')?.innerText==='Shares')
-              if(rows.length!==1)throw Error('Ambiguous position')
-              return rows[0].innerText.split('\\n').at(-1).trim()
-            })""")
-            quantity = number(shares)
-            amount = number(value[1:])
-            if quantity <= 0:
-                raise ValueError('Missing share quantity')
-            positions.append(dict(isin=key[:12], name=name, quantity=str(quantity),
-                                  price=str(amount / quantity), currency='EUR', value=str(amount),
-                                  value_currency='EUR', quote_date=date.today().isoformat()))
-        finally:
-            run("await sleep(500);await page.click('[aria-label=Back]');return true")
+            wait(detail)
+        except RuntimeError:
+            # Retry a missed click only on the original list, never on a detail screen.
+            retried = run(f"""return await page.evaluate(()=>{{
+              if(location.origin!=='https://app.traderepublic.com'||({detail})||({back}))return false
+              const rows=[...document.querySelectorAll({json.dumps(selector)})].filter(e=>e.offsetWidth)
+              if(rows.length!==1)return false
+              rows[0].click()
+              return true
+            }})""")
+            if retried:
+                print('Portfolio navigation retried from list', flush=True)
+            wait(detail)
+        shares = run("""return await page.evaluate(()=>{
+          const rows=[...document.querySelectorAll('.list-row')].filter(e=>e.offsetWidth&&
+            e.querySelector('.list-row__title')?.innerText.trim()==='Shares')
+          if(rows.length!==1)throw Error('Ambiguous position')
+          return rows[0].innerText.split('\\n').at(-1).trim()
+        })""")
+        quantity = number(shares)
+        amount = number(value[1:])
+        if quantity <= 0:
+            raise ValueError('Missing share quantity')
+        positions.append(dict(isin=key[:12], name=name, quantity=str(quantity),
+                              price=str(amount / quantity), currency='EUR', value=str(amount),
+                              value_currency='EUR', quote_date=date.today().isoformat()))
+        wait(back)
+        run("await page.click('[aria-label=Back]');return true")
+        wait(f"!({detail})")
         if [r[0] for r in listing()['rows']] != [r[0] for r in first['rows']]:
             raise ValueError('Portfolio changed during read')
     if (not positions or len({r['isin'] for r in positions}) != len(positions)
@@ -150,6 +167,10 @@ def tr(*, session_only=False):
     site.batch_step('portfolio')
     wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
     run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
+    if not session_only:
+        # A later position or document error does not invalidate this confirmed login.
+        site.STATE.with_name('tr-session').touch(mode=0o600)
+        auth('profile-confirmed')
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
     if site.TR_CASH:
