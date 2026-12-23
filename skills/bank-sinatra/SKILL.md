@@ -1,6 +1,6 @@
 ---
 name: bank-sinatra
-description: Set up, import, verify or explicitly upgrade a private Bank Sinatra viewer. Use for offline history, optional read-only collectors and migration checks.
+description: Interview the owner and set up or upgrade a local or server-based Bank Sinatra installation. Use for offline history, optional read-only collectors and migration checks.
 ---
 
 # Local setup and upgrades
@@ -10,6 +10,41 @@ Work on the owner's machine from a reviewed distribution. Read README.md and the
 active release, Python installation (3.11+ with SQLite), data paths and
 permissions before changing anything. Do not reveal tokens, credentials, raw responses or personal records
 in chat or logs. Never upload inputs or publish a distribution during setup.
+
+## First installation interview
+
+Act as the installer. Inspect the machine and any existing configuration first.
+Ask in short groups, skip known answers and describe the consequence of each
+choice. Never assume a bank, account, deployment model or permission. Keep
+the resulting plan and secrets outside the checkout. Use a protected secret
+channel or owner-managed files for credentials.
+
+1. Ask where the viewer, collectors and data should live. Offer a local
+   single-user viewer or a private server with browser clients. Identify OS,
+   service users, client devices, access policy, network, TLS, ports, storage
+   and startup preferences. Check access from the intended client.
+2. Ask about existing installations, history, migration cutoff, required
+   years, currencies and reference data. Preserve existing state on upgrades.
+   With no history, agree on the first covered day, obtain verified account
+   metadata and seed the normalized export before starting the viewer.
+   Never invent accounts, balances or historical coverage.
+3. Inventory institutions, accounts, cards, portfolios and shared logins.
+   For each, ask which data and documents are needed. Read the selected
+   [module rows](../../docs/MODULES.md) and their linked procedures. Explain
+   missing capabilities and dependencies. Group shared access methods so
+   the owner only authorizes each necessary login once where supported.
+4. Ask how accounts should be grouped, which profiles need categories,
+   which bookings may stay uncategorized and which historical choices and
+   rules to retain. Ask about refresh frequency, permitted login behavior,
+   document retention, reminders, exports and downstream services.
+5. Summarize selected modules, locations, access, approval steps and recurring
+   jobs. Apply the agreed configuration, starting with the offline viewer.
+   Use [Operations](../../docs/OPERATIONS.md) for server and collector setup.
+   Complete each selected module's checks before enabling its timers.
+6. Verify viewer access and denial, counts, source coverage, read state,
+   categories, document gaps and the next planned reads. Report the client
+   address, installed modules, outstanding owner steps and unsupported data.
+   Routine operation must work without the setup agent.
 
 ## New offline viewer
 
@@ -121,7 +156,7 @@ in one dialog. Record transaction and document approval separately, including
 shared logins. Set `ACCOUNT_HOURS` and `CARD_HOURS` in local time (empty disables
 unattended calls), with independent freshness limits. Only use `RECENT_CAMT`
 for bounded plain reads. Never set the owner flag on a timer.
-For recurring owner reads, map command labels in `WEEKLY` and supply a
+Use the [bundled planner](../../docs/OPERATIONS.md#scheduling-and-publication) or custom callbacks. For recurring owner reads, map command labels in `WEEKLY` and supply a
 `WEEKLY_READS()` callback returning due labels from direct timestamps. Run
 `remind` daily. Configure the private `STATEMENT_PLAN()` per account with
 its reader, period, verified receipt and optional IBAN. Match the statement

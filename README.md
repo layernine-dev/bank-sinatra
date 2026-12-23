@@ -6,6 +6,13 @@ rules and light, dark or system appearance. The standalone viewer works
 offline with Python 3.11+ including SQLite on Linux or macOS. No bank login,
 desktop finance app, background AI agent or private network is required.
 
+## Agent-led setup
+
+Start with the [installation skill](skills/bank-sinatra/SKILL.md). It guides
+the local or server decision, history, [module selection](docs/MODULES.md),
+profiles and [recurring operation](docs/OPERATIONS.md). The agent performs
+setup. The installed services run independently.
+
 ## Assemble a release
 
 From a source checkout, use Python 3.11 or later. No package install, network

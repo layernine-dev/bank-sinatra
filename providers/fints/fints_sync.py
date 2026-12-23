@@ -340,7 +340,7 @@ def wait_for_app(client, response, allow_tan=True):
     """Poll only a requested decoupled approval. Never print the challenge."""
     from fints.camt_parser import camt053_to_dict
     from fints.models import Transaction
-    from fints_backup_pkg import core
+    import fints_backup as core
 
     require_batch()
     method = client.get_tan_mechanisms()[client.get_current_tan_mechanism()]
@@ -475,7 +475,7 @@ def read_accounts(batch):
     # Dedicated fints-backup process. --no-tan alone declines only after sending.
     if not batch and ACCOUNT_PAUSE.exists():
         raise SystemExit(ACCOUNT_NOTICE)
-    from fints_backup_pkg import core
+    import fints_backup as core
 
     def require_owner():
         ACCOUNT_PAUSE.touch(mode=0o600)
@@ -555,7 +555,9 @@ def accounts(tan: bool, batch: bool) -> None:
         'FINTS_SYNC_LOOKBACK_DAYS': '0',
     }
     if tan:
-        command = [TOOL, 'sync']
+        command = ([TOOL] if TOOL else [site.FINTS_PYTHON or sys.executable, '-IB',
+                                       str(Path(__file__).absolute().with_name('fints_backup.py'))])
+        command.append('sync')
     else:
         environment['BANK_LIB'] = os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent))
         for key in ('BANK_WRITER_CONFIG', 'BANK_BATCH_SLOT'):

@@ -74,6 +74,8 @@ def check_index():
                 or path.name in ('banking_site.py', 'access-token') or path.name.startswith('.env')
                 or name not in {'.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.gitignore',
                                 'LICENSE', 'distribution.txt', 'examples/writer.example', '.github/workflows/privacy.yml'}
+                and not (name in {'providers/dkb/build.gradle', 'providers/dkb/settings.gradle'}
+                         or re.fullmatch(r'providers/dkb/src/main/java/banksinatra/dkb/[A-Za-z]+\.java', name))
                 and path.suffix not in {'.py', '.md', '.css', '.js', '.html', '.svg'}):
             raise SystemExit('Unexpected path or file type in the index. Review staged files locally.')
         content = git('cat-file', 'blob', digest)
