@@ -27,7 +27,7 @@ one publisher across readers. Configure [operations](OPERATIONS.md) once.
 
 | Module | Select and configure | Verify |
 | --- | --- | --- |
-| DKB | Enable Banking for cash. Set `DKB_ACCOUNTS` to exact labels. For PDFs configure the [optional Java mailbox](OPERATIONS.md#optional-dkb-mailbox). | Check booked and pending transactions separately, closing balance and statement account suffix. |
+| DKB | Enable Banking for cash. Set `DKB_ACCOUNTS` to exact labels. For PDFs configure the [optional Python mailbox](OPERATIONS.md#optional-dkb-mailbox). | Check booked and pending transactions separately, closing balance and statement account suffix. |
 | FYRST | Enable Banking for cash. Ask whether business access is permitted. For documents set `FYRST`, `FYRST_LOGIN` and portal `fyrst`. | Check the closed month and distinguish the business account from private accounts. |
 | PayPal | Enable Banking plus `PAYPAL_WINDOW` and the writer's `paypal` path. Set `WALLET_LABEL` for schedule display. | Wallet entries are evidence only. Verify the expense appears once on its funding account within the same profile. |
 | Volksbank | FinTS for selected accounts. Set `VR_NAME` and use `vr_statements.py` for requested statements. Configure loan intervals separately. | Check closed-month coverage and the account and closing date of annual reports. |
