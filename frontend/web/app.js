@@ -1354,6 +1354,8 @@ el('bankRefresh').onclick=()=>{
     const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':
       result==='staged'&&!running?'Noch nicht gespeichert':outcomes[result]
     start.hidden=running
+    // An earlier refused start no longer matters once a read is running.
+    if(running)message.textContent=''
     start.disabled=working||!readers
     start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
     const prompt=batch.prompt||(['approval','bestSign'].includes(batch.step)?

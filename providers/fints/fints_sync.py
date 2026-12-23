@@ -40,8 +40,8 @@ DATA_AUTH = 'Automatisch'
 DOCUMENT_AUTH = None
 
 
-def offer_account_method(card):
-    return not card and site.RECENT_CAMT and site.SCHEDULED_ACCOUNT_HKTAN
+def offer_saved_method(card):
+    return site.SCHEDULED_CARD_HKTAN if card else site.RECENT_CAMT and site.SCHEDULED_ACCOUNT_HKTAN
 
 
 def plain_read_blocker(bpd, card):
@@ -55,7 +55,7 @@ def plain_read_blocker(bpd, card):
             continue  # Banks commonly omit dialog initialization from HIPINS.
         if len(flags) != 1 or type(flags[0]) is not bool:
             raise RuntimeError('Missing or ambiguous HIPINS policy')
-        if flags[0] and not (command == 'HKCAZ' and site.RECENT_CAMT):
+        if flags[0] and not (site.SCHEDULED_CARD_HKTAN if card else command == 'HKCAZ' and site.RECENT_CAMT):
             required.append(command)
     return ', '.join(required) + ' requires HKTAN' if required else None
 
@@ -261,7 +261,7 @@ def inspect_state(card, *, scheduled=False):
         method = state.get('selected_security_function')
         if method in (None, '', '999') or state.get('system_id') in (None, '', SYSTEM_ID_UNASSIGNED):
             raise ValueError('Incomplete login state')
-        if blocker or offer_account_method(card):
+        if blocker or offer_saved_method(card):
             reason = 'missing or ambiguous saved approval method in HITANS v7'
             selected, = (p for segment in bpd.find_segments('HITANS', 7)
                          for p in segment.parameter.twostep_parameters if p.security_function == method)
@@ -272,7 +272,7 @@ def inspect_state(card, *, scheduled=False):
                     and selected.description_required == DescriptionRequired.MUST
                     and not state.get('selected_tan_medium')):
                 raise EvidenceError('Missing saved approval medium')
-        policy = blocker or ('saved HKTAN process 4, stop on challenge' if offer_account_method(card)
+        policy = blocker or ('saved HKTAN process 4, stop on challenge' if offer_saved_method(card)
                              else 'plain read candidate')
         print(f"{label}: paused={marker.exists()} policy={policy}", flush=True)
         hours = site.CARD_HOURS if card else site.ACCOUNT_HOURS
@@ -385,7 +385,7 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
         if blocker:
             print(f'Unattended FinTS read unavailable: {blocker}. Use the owner batch.', file=sys.__stderr__)
             raise RuntimeError('Owner start required by bank parameters')
-    offer_method = batch or offer_account_method(card)
+    offer_method = batch or offer_saved_method(card)
     if offer_method:
         # deconstruct() saves the selection but omits allowed_security_functions.
         # Restore just that method, never discover or switch methods here.

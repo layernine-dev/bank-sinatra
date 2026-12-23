@@ -15,7 +15,7 @@ from fints_backup_pkg import core
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
 import provider_settings as site
 import bank_transactions as bank
-from fints_sync import CARD_NOTICE, private_worker, require_batch, restrict_to_reads, wait_for_app
+from fints_sync import CARD_NOTICE, offer_saved_method, private_worker, require_batch, restrict_to_reads, wait_for_app
 
 
 def signed(amount, sign):
@@ -58,7 +58,8 @@ def fetch(client, account, allow_tan, batch):
             require_owner()
         return core.ask_for_tan(client, request)
 
-    if allow_tan or batch:
+    offer_method = allow_tan or batch or offer_saved_method(True)
+    if offer_method:
         if allow_tan and not client.get_current_tan_mechanism():
             client.fetch_tan_mechanisms()
             client.set_tan_mechanism(next(k for k, v in client.get_tan_mechanisms().items()
@@ -82,7 +83,7 @@ def fetch(client, account, allow_tan, batch):
         # python-fints implements DKKKU, a different card protocol. Encode HKKKU v1 directly.
         command = FinTS3Segment(header=SegmentHeader('HKKKU', None, 1))
         command._additional_data = [kti, number, sub, start.strftime('%Y%m%d'), today.strftime('%Y%m%d')]
-        if allow_tan or batch:
+        if offer_method:
             tan = client._get_tan_segment(command, '4')
             response = check(client._standing_dialog.send(command, tan))
             for status in response.responses(tan):

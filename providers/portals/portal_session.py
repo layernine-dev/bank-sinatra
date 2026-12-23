@@ -45,10 +45,10 @@ def tabs():
     return {t['tabId']: t['url'] for t in command('tab', 'list')['tabs']}
 
 
-def select(before, origin):
+def select(before, *origins):
     for _ in range(40):
         for key, url in tabs().items():
-            if key not in before and url.startswith(origin + '/'):
+            if key not in before and '/'.join(url.split('/')[:3]) in origins:
                 command('tab', key)
                 owned.append(key)
                 return key
@@ -60,10 +60,11 @@ def select(before, origin):
     raise RuntimeError(f'{provider} portal did not open')
 
 
-def open_page(url):
+def open_page(url, *redirects):
+    """Open url in a visible tab. The portal may redirect to other origins before the tab is first seen."""
     before = tabs()
     subprocess.run(CLI + ['open-visible', url], cwd='/var/tmp', capture_output=True, check=True, timeout=30)
-    return select(before, '/'.join(url.split('/')[:3]))
+    return select(before, '/'.join(url.split('/')[:3]), *redirects)
 
 
 def wait(condition, seconds=25):

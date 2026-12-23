@@ -21,10 +21,11 @@ Use English for development artifacts and German for the interface. Preserve
 the v1 API. Keep source records, pending items, user decisions and projections
 distinct. Bank access is read-only. Browsing, reconciliation and unattended jobs
 must never start an approval. Require explicit owner action for interactive reads.
-One exception requires the owner's private setting `SCHEDULED_ACCOUNT_HKTAN`:
-scheduled FinTS account reads may use the same login as an owner-started read,
-so the bank may send an app request. They must never confirm or poll it, and
-pause after such a request until an owner starts the next read.
+One exception requires the owner's private settings `SCHEDULED_ACCOUNT_HKTAN` or
+`SCHEDULED_CARD_HKTAN`: scheduled FinTS account or card reads may use the same
+login as an owner-started read, so the bank may send an app request. They must
+never confirm or poll it, and pause after such a request until an owner starts
+the next read.
 Verify a changed reader with one regular read on the owner's installation where
 the owner's private instructions allow it. Otherwise do not contact a bank. Never
 repeat a rejected login, and leave approvals to the owner. Check syntax and
