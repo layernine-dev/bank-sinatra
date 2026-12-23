@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 import provider_settings as site
 import bank_transactions as bank
-from portal_session import download, open_page, run, wait
+from portal_session import auth, download, open_page, run, wait
 
 
 DATA_AUTH = 'BestSign möglich'
@@ -114,22 +114,17 @@ def mailbox(origin, login, username, password, collect):
           await page.press('Enter')
           return true""")
 
-    try:
-        wait(f"document.querySelector('input[name=oneid]')||{overview}")
-        if run("return await page.evaluate(()=>!!document.querySelector('input[name=oneid]'))"):
-            enter('oneid', username)
-            wait(f"document.querySelector('input[name=password]')||{overview}")
-            if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
-                enter('password', password)
+    wait(f"document.querySelector('input[name=oneid]')||{overview}")
+    if run("return await page.evaluate(()=>!!document.querySelector('input[name=oneid]'))"):
+        auth('login')
+        enter('oneid', username)
+        wait(f"document.querySelector('input[name=password]')||{overview}")
+        if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
+            enter('password', password)
         site.batch_step('bestSign')
-        wait(overview, 210)
-        site.batch_step('documents')
-        run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]').click());return true")
-        collect()
-    finally:
-        if run("return await page.evaluate(()=>!!document.querySelector('[data-test=metaNavBarMenuLogout]')?.offsetWidth)"):
-            run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuLogout]').click());return true")
-            logged_out = "location.hash.startsWith('#/login')||document.querySelector('input[name=oneid]')"
-            if origin == 'https://my.fyrst.de':
-                logged_out += "||location.origin==='https://www.fyrst.de'&&location.pathname==='/logout.html'"
-            wait(logged_out)
+    else:
+        auth('session')
+    wait(overview, 210)
+    site.batch_step('documents')
+    run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]').click());return true")
+    collect()

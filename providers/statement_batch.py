@@ -22,7 +22,7 @@ COMMANDS = site.COMMANDS.copy()
 MIN_PDFS = site.STATEMENT_MIN_PDFS
 AMEX_READY = STATE.with_name('amex-ready')
 READ_TIMEOUT = 480
-SIGN_OUT_TIMEOUT = 60
+CLEANUP_TIMEOUT = 60
 PAUSE_SETTLED = 15 * 60
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND
@@ -239,14 +239,14 @@ def delivery_key(path):
 
 
 def read(command, env, folder):
-    """Give a reader time to sign out. The caller holds the batch lock until the reader has ended."""
+    """Give a reader time to close its tabs. The caller holds the batch lock until the reader has ended."""
     with subprocess.Popen(command, cwd=folder, env=env) as reader:
         try:
             status = reader.wait(READ_TIMEOUT)
         except subprocess.TimeoutExpired:
             reader.terminate()
             try:
-                reader.wait(SIGN_OUT_TIMEOUT)
+                reader.wait(CLEANUP_TIMEOUT)
             except subprocess.TimeoutExpired:
                 reader.kill()
             raise

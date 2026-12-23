@@ -64,7 +64,7 @@ Account selectors are unset in the distribution.
   on incomplete reads. A successful exit below the minimum leaves the bank
   pending for an explicit retry.
   After eight minutes the batch sends a reader SIGTERM and allows one more
-  minute to sign out before it ends the process. Give the service that runs
+  minute to close its tabs before it ends the process. Give the service that runs
   `collect` enough time for all readers.
 * Readers run side by side. `amazon.py`, Amex and each `portals.py` portal get
   their own folder below `PRIVATE`. The card reader and `portals.py miles` share
@@ -133,7 +133,15 @@ For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
 `schwaebisch`, `sutor`, `advanzia`, `raisin` or `fyrst`. These commands belong in
 `COMMANDS` only. They require the confirmed batch's `BANK_OWNER_STARTED=1`.
 
-For scheduled data only, use `portals.py sutor --transactions` or
+Portal reads close their own tabs and leave the profile signed in.
+After an owner read, `portals.py advanzia --session-only`, `portals.py raisin --session-only`
+and `portals.py tr --session-only` can refresh data in an existing session.
+They never submit credentials or request approval. A login screen clears the
+reader's `-session` marker beside `STATE` until the next successful owner read.
+Advanzia reuses the archived statement. A new PDF requires an owner read.
+The journal records the authentication path separately from read completion.
+
+For scheduled data with automatic sign-in, use `portals.py sutor --transactions` or
 `portals.py schwaebisch --transactions`. Neither opens the mailbox. The
 optional private `hall_paid()` predicate can skip an already booked month.
 Both sign in on every run. `sutor-unconfirmed` and `schwaebisch-unconfirmed`

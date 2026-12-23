@@ -81,6 +81,14 @@ def wait(condition, seconds=25):
     raise RuntimeError(f'{provider} timed out waiting for {condition[:60]}')
 
 
+class SessionExpired(Exception):
+    """The portal needs an owner-started login."""
+
+
+def auth(event):
+    print(f'{provider} auth={event}', flush=True)
+
+
 def submit(origin, source):
     creds = json.loads(site.CARDS.read_text())
     values = {k: creds[provider + '_' + k] for k in ('user', 'password')}

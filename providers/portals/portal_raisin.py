@@ -5,7 +5,7 @@ import re
 import time
 import provider_settings as site
 from amazon import amount
-from portal_session import PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
+from portal_session import SessionExpired, auth, PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
 
 
 DATA_AUTH = 'mTAN möglich'
@@ -58,7 +58,7 @@ def decline_cookies():
         wait("!document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')?.offsetWidth", 10)
 
 
-def raisin():
+def raisin(*, session_only=False):
     origin = 'https://www.raisin.com'
     site.batch_step('openPortal')
     open_page(origin + '/de-de/login/')
@@ -79,7 +79,13 @@ def raisin():
     }}"""
     try:
         wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
-        if run(f"return await page.evaluate({inspect})") == 'form':
+        initial = run(f"return await page.evaluate({inspect})")
+        if initial == 'dashboard':
+            auth('session')
+        elif session_only:
+            raise SessionExpired
+        if initial == 'form':
+            auth('login')
             decline_cookies()
             submit(origin, """await page.fill('#username',$user);await page.fill('#password',$password)
               await page.evaluate(()=>{
@@ -102,6 +108,9 @@ def raisin():
             site.batch_step('rejected')
             raise RuntimeError('Portal reported a login error')
         if state == 'sms':
+            if session_only:
+                raise SessionExpired
+            auth('sms-required')
             site.batch_step('sms')
             code = mtan()
             PROMPT.unlink(missing_ok=True)
@@ -130,9 +139,6 @@ def raisin():
  return {total:document.body.innerText.split('Raisin-Konto:')[1].trim().split('\n')[0],rows}
 })"""))
     finally:
-        PROMPT.unlink(missing_ok=True)
-        REPLY.unlink(missing_ok=True)
-        run("""await page.evaluate(()=>document.querySelector('#trigger-customerPrivateMenu')?.click());await sleep(600)
-          await page.evaluate(()=>[...document.querySelectorAll('a,button')].find(e=>e.textContent.trim()==='Abmelden')?.click())
-          return true""")
-        wait("!document.querySelector('#trigger-customerPrivateMenu')||location.pathname.startsWith('/de-de/login')")
+        if not session_only:
+            PROMPT.unlink(missing_ok=True)
+            REPLY.unlink(missing_ok=True)

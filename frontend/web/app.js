@@ -1333,7 +1333,7 @@ el('bankRefresh').onclick=()=>{
     approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',
     wealth:'Vermögensübersicht erstellen',cash:'Kontoauszug erstellen',validate:'Depot prüfen',
-    publish:'Buchungen speichern',logout:'Abmeldung',read:'Abruf'}
+    publish:'Buchungen speichern',read:'Abruf'}
   const outcomes={refreshed:'Aktualisiert',staged:'Wird gespeichert',delivered:'Gespeichert',
     deferred:'Prüfung fehlgeschlagen',paused:'Pausiert',failed:'Fehlgeschlagen',missing:'Auszug fehlt',no_new:'Kein neuer Auszug'}
   function task(bank,batch){
