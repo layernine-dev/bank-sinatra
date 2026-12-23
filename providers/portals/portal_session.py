@@ -51,10 +51,12 @@ def select(before, *origins):
             if key not in before and '/'.join(url.split('/')[:3]) in origins:
                 command('tab', key)
                 owned.append(key)
+                # Another reader's window may cover this one. Input needs a page that counts as visible.
+                command('cdp', 'Emulation.setFocusEmulationEnabled', '--param', 'enabled:=true')
                 return key
         time.sleep(.4)
     # A redirect to another host still leaves a tab behind.
-    fresh = [key for key in tabs() if key not in before]
+    fresh = [t['tabId'] for t in command('tab', 'list')['tabs'] if t['tabId'] not in before and not t.get('usedBy')]
     if len(fresh) == 1:
         owned.append(fresh[0])
     raise RuntimeError(f'{provider} portal did not open')
@@ -138,12 +140,13 @@ def publish(name, balance, rows, *, sutor_positions=None):
 
 
 def download(name, click, *, validate=None):
-    subprocess.run(BOT + ['mkdir', '-p', '-m700', str(DOWNLOAD)], cwd='/var/tmp', check=True)
-    command('cdp', 'Page.setDownloadBehavior', '--param', 'behavior=allow', '--param', 'downloadPath=' + str(DOWNLOAD))
-    before = set(DOWNLOAD.iterdir())
+    folder = DOWNLOAD / provider
+    subprocess.run(BOT + ['mkdir', '-p', '-m700', str(DOWNLOAD), str(folder)], cwd='/var/tmp', check=True)
+    command('cdp', 'Page.setDownloadBehavior', '--param', 'behavior=allow', '--param', 'downloadPath=' + str(folder))
+    before = set(folder.iterdir())
     run(click + ';return true')
     for _ in range(30):
-        files = [p for p in set(DOWNLOAD.iterdir()) - before if p.suffix.lower() == '.pdf' and p.is_file()]
+        files = [p for p in set(folder.iterdir()) - before if p.suffix.lower() == '.pdf' and p.is_file()]
         if len(files) == 1:
             path, = files
             pdf = subprocess.check_output(BOT + ['cat', str(path)], cwd='/var/tmp', timeout=15)
@@ -174,7 +177,7 @@ def save_positions(filename, snapshot):
         bank.write(dest, data, 0o600)
 
 
-PROMPT = site.STATE.with_name('challenge')
+PROMPT = site.batch_file('challenge')
 REPLY = site.STORE / 'challenge.reply'
 
 

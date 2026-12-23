@@ -66,6 +66,11 @@ Account selectors are unset in the distribution.
   After eight minutes the batch sends a reader SIGTERM and allows one more
   minute to sign out before it ends the process. Give the service that runs
   `collect` enough time for all readers.
+* Readers run side by side. `amazon.py`, Amex and each `portals.py` portal get
+  their own folder below `PRIVATE`. The card reader and `portals.py miles` share
+  a login and run one after another. So do all other commands, which work in
+  `PRIVATE` itself and may keep a ledger there. A reader finds its progress and
+  prompt files through `BANK_BATCH_SLOT`.
 * The next owner batch also offers readers whose scheduled runs are paused, even
   if no statement is missing. It recognizes `amazon.py`, `portals.py sutor`,
   `portals.py schwaebisch`, Amex and `FINTS_READERS` in `COMMANDS`. List a

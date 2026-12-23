@@ -502,13 +502,15 @@ def open_page(url):
         time.sleep(.5)
     else:
         # A redirect to another host still leaves a tab behind.
-        fresh = [t for t in browse('tab', 'list')['tabs'] if t['tabId'] not in before]
+        fresh = [t for t in browse('tab', 'list')['tabs'] if t['tabId'] not in before and not t.get('usedBy')]
         if len(fresh) == 1:
             close(fresh[0]['targetId'])
         raise RuntimeError('No unique Amex tab')
     target = fresh[0]['targetId']
     try:
         browse('tab', fresh[0]['tabId'])
+        # Another reader's window may cover this one. Input needs a page that counts as visible.
+        browse('cdp', 'Emulation.setFocusEmulationEnabled', '--param', 'enabled:=true')
         # A challenge with four rows is 579 px tall; the small window of the desktop session cuts it off.
         window = browse('cdp', 'Browser.getWindowForTarget')['result']['windowId']
         browse('cdp', 'Browser.setWindowBounds', '--param', f'windowId:={window}',

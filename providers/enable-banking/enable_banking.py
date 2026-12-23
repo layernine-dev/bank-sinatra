@@ -199,10 +199,11 @@ class Callback(BaseHTTPRequestHandler):
         request = STORE / 'statements.request'
         running = state['status'] == 'running' or request.exists()
         challenge = None
-        if running and state.get('active') in ('Raisin', 'Advanzia'):
+        # An SMS code needs an input here, so it comes before a prompt for an app.
+        for bank in ('Advanzia', 'Raisin') if running else ():
             try:
-                entry = json.loads(path.with_name('challenge').read_text())
-                if entry['provider'] == state['active'].lower() and entry['expires'] > time.time():
+                entry = json.loads(site.batch_file('challenge', bank).read_text())
+                if bank in state.get('running', ()) and entry['expires'] > time.time():
                     challenge = entry
             except FileNotFoundError:
                 pass
@@ -343,7 +344,7 @@ class Callback(BaseHTTPRequestHandler):
                         label = 'Abruf abgeschlossen'
                     else:
                         label = '1 PDF gespeichert' if count == 1 else f'{count} PDFs gespeichert'
-                elif running and state.get('active') == bank:
+                elif running and bank in state.get('running', ()):
                     label = 'Wird abgerufen …'
                 else:
                     label = 'Wartet' if running else 'Offen'

@@ -1,4 +1,5 @@
 """Monthly statement collection. Only a fresh button press starts a bank dialog."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import grp
 import hashlib
@@ -9,6 +10,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import date
 
@@ -209,12 +211,23 @@ def publish():
     return 'delivered'
 
 
-def staged():
+def own_folder(bank):
+    """These readers keep nothing in their working directory. Others may keep a ledger beside the statements."""
+    return bool({Path(part).name for part in COMMANDS[bank]} & {'amazon.py', 'amex.py', 'portals.py'})
+
+
+def lane(bank):
+    """Readers in one lane run one after another, because they share a login or a working directory."""
+    command = [Path(part).name for part in COMMANDS[bank]]
+    if '--miles' in command or command[-2:] == ['portals.py', 'miles']:
+        return 'miles'
+    return bank if own_folder(bank) else 'shared'
+
+
+def staged(folder=None):
     # A retry may atomically replace an existing file under the same name.
     result = {}
-    for path in PRIVATE.iterdir():
-        if path.suffix != '.pdf':
-            continue
+    for path in [*folder.glob('*.pdf')] if folder else [*PRIVATE.glob('*.pdf'), *PRIVATE.glob('*/*.pdf')]:
         info = path.stat()
         result[path] = (info.st_ino, info.st_size, info.st_mtime_ns)
     return result
@@ -225,9 +238,9 @@ def delivery_key(path):
     return hashlib.sha256(os.fsencode(path.name)).hexdigest()
 
 
-def read(command, env):
+def read(command, env, folder):
     """Give a reader time to sign out. The caller holds the batch lock until the reader has ended."""
-    with subprocess.Popen(command, cwd=PRIVATE, env=env) as reader:
+    with subprocess.Popen(command, cwd=folder, env=env) as reader:
         try:
             status = reader.wait(READ_TIMEOUT)
         except subprocess.TimeoutExpired:
@@ -242,46 +255,66 @@ def read(command, env):
 
 
 def collect(state):
-    with os.fdopen(os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
-        REQUEST.unlink()
-        if not 0 <= time.time() - os.fstat(f.fileno()).st_mtime <= 60:
+    # The request stays visible until the state shows the run. Otherwise the viewer offers another start in between.
+    try:
+        with os.fdopen(os.open(REQUEST, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)) as f:
+            if not 0 <= time.time() - os.fstat(f.fileno()).st_mtime <= 60:
+                return
+            nonce = json.loads(f.read(256))
+        if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
             return
-        nonce = json.loads(f.read(256))
-    if not state or state['status'] not in ('ready', 'failed') or nonce != state['nonce']:
-        return
-    # Private callbacks can fail. Evaluate them before the state claims a running batch.
-    plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
-    # These readers run even if no statement is missing.
-    balances = {*site.WEEKLY, *(site.WEEKLY_READS() if site.WEEKLY_READS else ()), *paused_readers(),
-                *(bank for bank, result in state.get('outcomes', {}).items() if result == 'failed')}
-    state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
-                 started_at=int(time.time()), failures={})
-    for bank in state['pending']:
-        state.get('outcomes', {}).pop(bank, None)
-    save(state)
+        # Private callbacks can fail. Evaluate them before the state claims a running batch.
+        plan = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
+        # These readers run even if no statement is missing.
+        balances = {*site.WEEKLY, *(site.WEEKLY_READS() if site.WEEKLY_READS else ()), *paused_readers(),
+                    *(bank for bank, result in state.get('outcomes', {}).items() if result == 'failed')}
+        state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
+                     started_at=int(time.time()), failures={}, running=[])
+        for bank in state['pending']:
+            state.get('outcomes', {}).pop(bank, None)
+        save(state)
+    finally:
+        REQUEST.unlink(missing_ok=True)
     errors = []
     state.setdefault('counts', dict.fromkeys(COMMANDS))
     delivery = state.setdefault('delivery', {})
     outcomes = state.setdefault('outcomes', {})
-    for bank in state['pending'].copy():
+    # Every change of the shared state happens under this lock, together with its save.
+    guard = threading.Lock()
+
+    def show_running():
+        state['active'] = state['running'][0] if state['running'] else None
+        save(state)
+
+    def finish(bank, outcome, count=0):
+        state['pending'].remove(bank)
+        state['counts'][bank] = count
+        outcomes[bank] = outcome
+
+    def attempt(bank):
         if bank == 'Amex' and not AMEX_READY.exists():
-            state['pending'].remove(bank)
-            state['counts'][bank] = 'paused'
-            outcomes[bank] = 'paused'
-            save(state)
-            continue
+            with guard:
+                finish(bank, 'paused', 'paused')
+                save(state)
+            return
         # An interrupted reader can leave its progress and prompt behind.
         for name in ('step', 'challenge'):
-            STATE.with_name(name).unlink(missing_ok=True)
-        state['active'] = bank
-        save(state)
+            site.batch_file(name, bank).unlink(missing_ok=True)
+        with guard:
+            state['running'].append(bank)
+            show_running()
         try:
             minimum = MIN_PDFS.get(bank, 1)
             if type(minimum) is not int or minimum < 0:
                 raise ValueError('Invalid minimum PDF count')
             reader = bank in site.FINTS_READERS
-            before = {} if reader else staged()
-            env = dict(os.environ, DEST_FOLDER=str(PRIVATE), DEST_YEAR='false', BANK_OWNER_STARTED='1')
+            folder = PRIVATE
+            if own_folder(bank):
+                folder = PRIVATE / site.batch_slot(bank)
+                folder.mkdir(mode=0o700, exist_ok=True)
+            before = {} if reader else staged(folder)
+            env = dict(os.environ, DEST_FOLDER=str(folder), DEST_YEAR='false', BANK_OWNER_STARTED='1',
+                       BANK_BATCH_SLOT=site.batch_slot(bank))
             if site.STATEMENT_PLAN:
                 missing = {name: item for name, item in plan.items()
                            if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
@@ -291,36 +324,42 @@ def collect(state):
                 # rechecks the actual archive, independently of this run's PDF count.
                 minimum = 0
             if not site.STATEMENT_PLAN or missing or reader or bank in balances:
-                read(COMMANDS[bank], env)
-            files = [] if reader else [p for p, info in staged().items() if before.get(p) != info]
-            if len(files) < minimum:
-                outcomes[bank] = 'missing'
-                errors.append(f'{bank}: expected at least {minimum} PDFs, received {len(files)}')
-                save(state)
-                continue
-            delivery.update({delivery_key(p): bank for p in files})
-            state['counts'][bank] = 0
-            outcomes[bank] = 'refreshed' if reader else 'staged' if files else 'no_new'
-            state['pending'].remove(bank)
-            save(state)
+                read(COMMANDS[bank], env, folder)
+            files = [] if reader else [p for p, info in staged(folder).items() if before.get(p) != info]
+            with guard:
+                if len(files) < minimum:
+                    outcomes[bank] = 'missing'
+                    errors.append(f'{bank}: expected at least {minimum} PDFs, received {len(files)}')
+                else:
+                    delivery.update({delivery_key(p): bank for p in files})
+                    finish(bank, 'refreshed' if reader else 'staged' if files else 'no_new')
         except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
-            state['failures'][bank] = current_step() or 'read'
-            if bank == 'Amex' and not AMEX_READY.exists():
-                state['pending'].remove(bank)
-                state['counts'][bank] = 'paused'
-                outcomes[bank] = 'paused'
-                save(state)
-                print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
-            elif site.STATEMENT_PLAN and bank not in balances:
-                # Keep an unavailable document eligible without blocking the next balance batch.
-                state['pending'].remove(bank)
-                state['counts'][bank] = 0
-                outcomes[bank] = 'no_new'
-                print(f'Statement check deferred ({type(error).__name__})', file=sys.stderr)
-                save(state)
-            else:
-                outcomes[bank] = 'failed'
-                errors.append(f'{bank}: {error}')
+            with guard:
+                state['failures'][bank] = current_step(bank) or 'read'
+                if bank == 'Amex' and not AMEX_READY.exists():
+                    finish(bank, 'paused', 'paused')
+                    print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
+                elif site.STATEMENT_PLAN and bank not in balances:
+                    # Keep an unavailable document eligible without blocking the next balance batch.
+                    finish(bank, 'no_new')
+                    print(f'Statement check deferred ({type(error).__name__})', file=sys.stderr)
+                else:
+                    outcomes[bank] = 'failed'
+                    errors.append(f'{bank}: {error}')
+        finally:
+            with guard:
+                state['running'].remove(bank)
+                show_running()
+            for name in ('step', 'challenge'):
+                site.batch_file(name, bank).unlink(missing_ok=True)
+
+    lanes = {}
+    for bank in state['pending']:
+        lanes.setdefault(lane(bank), []).append(bank)
+    if lanes:
+        with ThreadPoolExecutor(len(lanes)) as pool:
+            for result in [pool.submit(lambda banks: [attempt(bank) for bank in banks], banks) for banks in lanes.values()]:
+                result.result()
     state['active'] = 'delivery'
     save(state)
     # A bank may have acknowledged a file before another account failed. Retry delivery independently.
@@ -362,15 +401,16 @@ def collect(state):
         except (OSError, subprocess.SubprocessError):
             errors.append('Unable to queue archive sync')
     state.pop('active', None)
+    state.pop('running', None)
     state['status'] = 'failed' if errors or state['pending'] else 'done'
     save(state)
     if errors:
         raise SystemExit('\n'.join(errors))
 
 
-def current_step():
+def current_step(bank):
     try:
-        return STATE.with_name('step').read_text() or None
+        return site.batch_file('step', bank).read_text() or None
     except FileNotFoundError:
         return None
 
@@ -393,25 +433,27 @@ def viewer_batch(change):
     if action == 'status' and state.get('status') == 'running' and interrupted():
         state.update(status='failed')
         state.pop('active', None)
+        state.pop('running', None)
     if action == 'status' or action == 'answer':
         result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes', 'readers', 'started_at', 'failures')}
         if REQUEST.exists():
             result['status'] = 'queued'
-        prompt = STATE.with_name('challenge')
         reply = site.STORE / 'challenge.reply'
-        if state.get('status') == 'running' and state.get('active') in ('Advanzia', 'Raisin'):
+        running = {}
+        for bank in state.get('running') or [] if result['status'] == 'running' else []:
+            running[bank] = {'step': current_step(bank)}
             try:
-                entry = json.loads(prompt.read_text())
+                entry = json.loads(site.batch_file('challenge', bank).read_text())
             except FileNotFoundError:
-                entry = None
-            if (entry and entry['provider'] == state['active'].lower()
-                    and entry['expires'] > time.time() and not reply.exists()):
-                result['prompt'] = entry['message']
+                continue
+            if entry['expires'] > time.time() and not (entry['provider'] == 'raisin' and reply.exists()):
+                running[bank]['prompt'] = result['prompt'] = entry['message']
                 if entry['provider'] == 'raisin':
                     result['challenge'] = entry['nonce']
         if action == 'status':
             if result['status'] == 'running':
-                result['step'] = current_step() if result['active'] != 'delivery' else None
+                result['running'] = running
+                result['step'] = running.get(result['active'], {}).get('step')
             elif result['status'] != 'queued':
                 candidate = remind(state, preview=True)
                 result['next'] = candidate['pending'] if candidate else None
@@ -451,6 +493,7 @@ def viewer_batch(change):
             return {}
         candidate.update(status='ready', nonce=secrets.token_urlsafe())
         candidate.pop('active', None)
+        candidate.pop('running', None)
         save(candidate)
     # The path unit needs the lock immediately when the request becomes visible.
     publish_once(REQUEST, candidate['nonce'])
