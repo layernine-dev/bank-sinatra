@@ -347,9 +347,11 @@ unpaused scheduled start in Unix seconds, or null when unavailable. It can
 change independently of revision and does not guarantee completion.
 
 Profiles contain name, badge and ordered accounts, with a single Konten
-profile by default. Each account contains its display name as name, updated,
+profile by default. Each account contains its display name as name, section, opaque account key as key, updated,
 balances (amount and currency), unread count and preview. Counts exclude
 statement summaries and observations. Preview contains up to five newest
-unread entries with booking_date, booked, name (falling back to purpose,
+unread entries with key (for POST /api/v1/read), booking_date, booked, name (falling back to purpose,
 limited to 100 characters), amount and currency. No read state changes.
 Keep this response in memory only. Revalidate on open.
+
+Use `?unread=all` for the interactive view to include every unread entry in preview.
