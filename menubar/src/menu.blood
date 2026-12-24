@@ -1,0 +1,28 @@
+namespace bankmenu;
+
+// Allow collection and publication to finish after the scheduled start.
+@export("bank_delay")
+pub fn delay(seconds_until_read: i64, failures: i32) -> i64 {
+    if failures > 0 {
+        let seconds: i64 = 60
+        let attempt = 1
+        while attempt < failures && seconds < 1800 {
+            seconds = seconds * 2
+            attempt = attempt + 1
+        }
+        return seconds
+    }
+    if seconds_until_read < 0 { return 900 }
+    if seconds_until_read >= 3480 { return 3600 }
+    seconds_until_read + 120
+}
+
+@export("bank_badge")
+pub fn badge(counts: [i32]) -> i32 {
+    let total: i32 = 0
+    for count in counts {
+        if count >= 100 - total { return 100 }
+        if count > 0 { total = total + count }
+    }
+    total
+}
