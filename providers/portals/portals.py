@@ -28,7 +28,8 @@ if __name__ == '__main__':
     scheduled = sys.argv[1:] in (['sutor', '--transactions'], ['schwaebisch', '--transactions'])
     reusable = {'advanzia', 'raisin', 'tr'}
     session_only = len(sys.argv) == 3 and sys.argv[1] in reusable and sys.argv[2] == '--session-only'
-    scheduled = scheduled or session_only
+    refresh = len(sys.argv) == 3 and sys.argv[1] in reusable and sys.argv[2] == '--scheduled'
+    scheduled = scheduled or session_only or refresh
     if not scheduled and (len(sys.argv) != 2 or sys.argv[1] not in readers):
         raise SystemExit('Expected one supported portal')
     if not scheduled and os.environ.get('BANK_OWNER_STARTED') != '1':
@@ -40,19 +41,28 @@ if __name__ == '__main__':
     with site.STATE.with_name(provider + '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         ready = site.STATE.with_name(provider + '-session')
-        if session_only and not ready.exists():
+        if (session_only or refresh) and not ready.exists():
             sys.exit(0)
         if scheduled and session.unconfirmed_logins() >= 2:
             # One slow page may be retried. More unattended logins could lock the account.
             print(f'{provider} paused until an owner-started read signs in', file=sys.stderr)
             raise SystemExit(75)
         try:
-            if session_only:
+            if session_only or refresh:
                 try:
-                    readers[provider](session_only=True)
+                    if refresh and provider in ('tr', 'raisin') and provider in site.SCHEDULED_PORTAL_LOGINS:
+                        readers[provider](scheduled=True)
+                    else:
+                        readers[provider](session_only=True)
                 except session.SessionExpired:
                     ready.unlink(missing_ok=True)
                     session.auth('login-required')
+                    sys.exit(0)
+                except RuntimeError:
+                    if ready.exists():
+                        raise
+                    # An interrupted or unconfirmed login stays paused, even across a restart.
+                    session.auth('owner-required')
                     sys.exit(0)
             elif scheduled:
                 readers[provider](documents=False)

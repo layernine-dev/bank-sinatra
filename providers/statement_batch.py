@@ -286,7 +286,12 @@ def collect(state):
         # These readers run even if no statement is missing.
         balances = {*site.WEEKLY, *(site.WEEKLY_READS() if site.WEEKLY_READS else ()), *paused_readers(),
                     *(bank for bank, result in state.get('outcomes', {}).items() if result == 'failed')}
-        state.update(status='running', nonce=secrets.token_urlsafe(), readers=state['pending'].copy(),
+        readers = state['pending'].copy()
+        if site.BUNDLE_WEEKLY:
+            # A fresh batch starts without readers. Keep the scope of all attempts
+            # so later previews can exclude successes from every previous retry.
+            readers = list(dict.fromkeys([*state.get('readers', []), *readers]))
+        state.update(status='running', nonce=secrets.token_urlsafe(), readers=readers,
                      started_at=int(time.time()), failures={}, running=[])
         for bank in state['pending']:
             state.get('outcomes', {}).pop(bank, None)
@@ -468,6 +473,15 @@ def viewer_batch(change):
                 running[bank]['prompt'] = result['prompt'] = entry['message']
                 if entry['provider'] == 'raisin':
                     result['challenge'] = entry['nonce']
+        if 'raisin' in site.SCHEDULED_PORTAL_LOGINS and not reply.exists():
+            # A timer has no batch slot. The provider lock serializes both SMS flows.
+            try:
+                entry = json.loads(STATE.with_name('challenge').read_text())
+            except FileNotFoundError:
+                entry = None
+            if entry and entry['provider'] == 'raisin' and entry['expires'] > time.time():
+                result['challenge'] = entry['nonce']
+                result['scheduled_prompt'] = entry['message']
         if action == 'status':
             if result['status'] == 'running':
                 result['running'] = running
