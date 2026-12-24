@@ -355,3 +355,10 @@ limited to 100 characters), amount and currency. No read state changes.
 Keep this response in memory only. Revalidate on open.
 
 Use `?unread=all` for the interactive view to include every unread entry in preview.
+
+Add `categories=month` to include a monthly array in each profile. Each
+element contains a category path and balances by currency. These are signed
+sums of booked entries assigned to that exact path in the current calendar
+month on the server. Pending entries, summaries and observations are excluded.
+An empty balances array means no matching entries. The month can change
+independently of the ledger revision.

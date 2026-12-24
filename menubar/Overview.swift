@@ -21,7 +21,7 @@ struct Money: Decodable {
     let amount: Amount
     let currency: String
     var value: Decimal { amount.value }
-    var text: String { value.formatted(.currency(code: currency).locale(Locale(identifier: "de_DE"))) }
+    var text: String { value.formatted(.currency(code: currency).locale(.autoupdatingCurrent)) }
 }
 
 struct Entry: Decodable {
@@ -38,7 +38,13 @@ struct Account: Decodable {
     let preview: [Entry]
 }
 
+struct Category: Decodable {
+    let path: [String]
+    let balances: [Money]
+}
+
 struct Profile: Decodable {
+    var monthly: [Category]? = nil
     let name: String
     let badge: Bool
     let accounts: [Account]
@@ -59,7 +65,10 @@ extension Array where Element == Account {
     var totals: [Money] {
         var sums = [String: Decimal]()
         for balance in flatMap(\.balances) { sums[balance.currency, default: 0] += balance.value }
-        return sums.keys.sorted().map { Money(amount: Amount(sums[$0]!), currency: $0) }
+        let currencies = sums.keys.sorted()
+        let primary = sums["EUR"] != nil ? "EUR" : currencies.first
+        return currencies.filter { sums[$0] != 0 || $0 == primary }
+            .map { Money(amount: Amount(sums[$0]!), currency: $0) }
     }
 }
 
@@ -75,6 +84,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
         didSet {
             if profiles.indices.contains(selected) {
                 UserDefaults.standard.set(foldKey(profiles[selected].name, ""), forKey: "profile")
+                if !busy { updateTitle() }
             }
         }
     }
@@ -89,7 +99,30 @@ final class Transport: NSObject, URLSessionTaskDelegate {
     @Published var next: Date?
     @Published var retry: Date?
     var visible = false { didSet { if !visible { pending = false } } }
-    var badge: (String) -> Void = { _ in }
+    @Published var settings = false
+    @Published var display = UserDefaults.standard.string(forKey: "display") ?? "none" {
+        didSet {
+            UserDefaults.standard.set(display, forKey: "display")
+            updateTitle()
+            if display == "category" && profile?.monthly == nil { refresh() }
+        }
+    }
+    @Published var indicator = UserDefaults.standard.string(forKey: "indicator") ?? "number" {
+        didSet { UserDefaults.standard.set(indicator, forKey: "indicator"); updateTitle() }
+    }
+    @Published private var sources = UserDefaults.standard.dictionary(forKey: "sources") as? [String: String] ?? [:]
+    var source: String {
+        get { sources[foldKey(profile?.name ?? "", display)] ?? "" }
+        set {
+            guard let profile else { return }
+            sources[foldKey(profile.name, display)] = newValue
+            UserDefaults.standard.set(sources, forKey: "sources")
+            updateTitle()
+        }
+    }
+    var updateTitle: () -> Void = {}
+    var unread = ""
+    var statusProfile: Profile?
     private var failures: Int32 = 0
     private var timer: Timer?
     private var pending = false
@@ -129,7 +162,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
         guard !busy else { if keys == nil { pending = true }; return }
         timer?.invalidate()
         retry = nil
-        guard let base else { profiles = []; error = "HTTPS-Adresse fehlt"; badge("!"); return }
+        guard let base else { profiles = []; error = "HTTPS-Adresse fehlt"; updateTitle(); return }
         busy = true
         if !keepNotice { notice = "" }
         let interactive = visible
@@ -141,15 +174,15 @@ final class Transport: NSObject, URLSessionTaskDelegate {
             var until: Int64 = -1
             do {
                 var url = base.appending(path: "api/v1/overview")
+                if display == "category" { url.append(queryItems: [URLQueryItem(name: "categories", value: "month")]) }
                 if interactive { url.append(queryItems: [URLQueryItem(name: "unread", value: "all")]) }
                 let data = try await request(url)
                 let result = try JSONDecoder().decode(Overview.self, from: data)
                 guard result.version == 1, !result.profiles.isEmpty else { throw URLError(.cannotParseResponse) }
                 profiles = visible && interactive ? result.profiles : []
-                if !profiles.isEmpty {
-                    let saved = UserDefaults.standard.string(forKey: "profile")
-                    selected = profiles.firstIndex { foldKey($0.name, "") == saved } ?? 0
-                }
+                let saved = UserDefaults.standard.string(forKey: "profile")
+                let index = result.profiles.firstIndex { foldKey($0.name, "") == saved } ?? 0
+                if !profiles.isEmpty { selected = index }
                 failures = 0
                 error = ""
                 checked = Date()
@@ -157,13 +190,16 @@ final class Transport: NSObject, URLSessionTaskDelegate {
                 if let next { until = Int64(max(0, next.timeIntervalSinceNow)) }
                 let counts = result.profiles.filter(\.badge).map { Int32(clamping: $0.count) }
                 let count = counts.withUnsafeBufferPointer { bank_badge($0.baseAddress, $0.count) }
-                badge(count == 100 ? "99+" : count == 0 ? "" : "\(count)")
+                unread = count == 100 ? "99+" : count == 0 ? "" : count.formatted()
+                statusProfile = result.profiles[index]
+                updateTitle()
+                statusProfile = nil
             } catch {
                 failures += 1
                 profiles = []
                 next = nil
                 self.error = (error as NSError).domain == "HTTP" && (error as NSError).code == 403 ? "Zugriff verweigert" : "Aktualisierung fehlgeschlagen"
-                badge("!")
+                updateTitle()
             }
             busy = false
             let delay = TimeInterval(bank_delay(until, failures))

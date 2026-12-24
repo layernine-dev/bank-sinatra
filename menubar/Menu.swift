@@ -1,5 +1,110 @@
 import SwiftUI
 
+// A small monochrome version of the web logo, with space below the hatband.
+@MainActor private let logo: NSImage = {
+    let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { _ in
+        NSColor.black.setFill()
+        let path = NSBezierPath()
+        path.move(to: NSPoint(x: 4, y: 7))
+        path.line(to: NSPoint(x: 5, y: 2))
+        path.curve(to: NSPoint(x: 10, y: 2), controlPoint1: NSPoint(x: 5, y: 0), controlPoint2: NSPoint(x: 8, y: 2))
+        path.curve(to: NSPoint(x: 15, y: 1), controlPoint1: NSPoint(x: 12, y: 2), controlPoint2: NSPoint(x: 14, y: -1))
+        path.line(to: NSPoint(x: 16, y: 5))
+        path.close()
+        path.move(to: NSPoint(x: 0, y: 8))
+        path.line(to: NSPoint(x: 20, y: 5.5))
+        path.curve(to: NSPoint(x: 0, y: 8), controlPoint1: NSPoint(x: 18, y: 10), controlPoint2: NSPoint(x: 3, y: 11))
+        path.fill()
+        for x in [3, 7, 11, 15] { NSRect(x: x, y: 11, width: 2, height: 5).fill() }
+        NSRect(x: 1, y: 17, width: 18, height: 2).fill()
+        return true
+    }
+    image.isTemplate = true
+    image.accessibilityDescription = "Bank Sinatra"
+    return image
+}()
+
+extension Store {
+    var profile: Profile? { profiles.indices.contains(selected) ? profiles[selected] : statusProfile }
+
+    func choices(_ profile: Profile) -> [(id: String, name: String, amounts: [Money])] {
+        switch display {
+        case "section":
+            return profile.sections.map { section in
+                (foldKey(profile.name, section), section, profile.accounts.filter { $0.section == section }.totals)
+            }
+        case "account":
+            return profile.accounts.map { (foldKey(profile.name, $0.key), $0.name, $0.balances) }
+        case "category":
+            return (profile.monthly ?? []).map {
+                (foldKey(profile.name, $0.path.joined(separator: "\u{0}")), $0.path.joined(separator: " › "), $0.balances)
+            }
+        default: return []
+        }
+    }
+
+    var title: String {
+        if !error.isEmpty { return "!" }
+        guard let profile else { return "" }
+        switch display {
+        case "none": return ""
+        case "checked": return checked?.formatted(date: .omitted, time: .shortened) ?? "–"
+        case "latest":
+            let stamps = profile.accounts.compactMap(\.updated)
+            let dates = stamps.compactMap { stamp in
+                (try? Date(stamp, strategy: .iso8601)) ??
+                    (try? Date(stamp, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+            }
+            guard let latest = dates.max() else { return "–" }
+            return latest.formatted(date: Calendar.current.isDateInToday(latest) ? .omitted : .numeric, time: .shortened)
+        case "total": return profile.accounts.totals.map(\.text).joined(separator: " · ")
+        default:
+            guard let choice = choices(profile).first(where: { $0.id == source }) else { return "–" }
+            if choice.amounts.isEmpty { return display == "category" ? 0.formatted() : "–" }
+            return choice.amounts.map(\.text).joined(separator: " · ")
+        }
+    }
+}
+
+struct Preferences: View {
+    @ObservedObject var store: Store
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Menüleiste").font(.headline)
+            Picker("Anzeige", selection: $store.display) {
+                Text("Kein Zusatz").tag("none")
+                Text("Gesamtsumme").tag("total")
+                Text("Summe einer Sektion").tag("section")
+                Text("Kontostand").tag("account")
+                Text("Kategorie · laufender Monat").tag("category")
+                Text("Neuester Kontostand · Zeit").tag("latest")
+                Text("Letzte Prüfung · Zeit").tag("checked")
+            }
+            if let profile = store.profile, ["section", "account", "category"].contains(store.display) {
+                let options = store.choices(profile)
+                Picker(profile.name, selection: $store.source) {
+                    if !options.contains(where: { $0.id == store.source }) {
+                        Text("Bitte auswählen").tag(store.source)
+                    }
+                    ForEach(options, id: \.id) { option in Text(option.name).tag(option.id) }
+                }
+            }
+            Picker("Ungelesen", selection: $store.indicator) {
+                Text("Aus").tag("off")
+                Text("Zahl").tag("number")
+                Text("Badge mit Zahl").tag("badge")
+                Text("Farbpunkt").tag("color")
+            }
+            Text("Beträge beziehen sich auf das gewählte Profil. Ungelesene Buchungen zählen für alle Profile mit aktiviertem Badge.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Text("Beträge in der Menüleiste sind auch bei Bildschirmfreigaben sichtbar.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }.buttonStyle(.automatic).padding(6)
+    }
+}
+
+
 struct Dashboard: View {
     @ObservedObject var store: Store
     @State private var expanded = Set<String>()
@@ -7,8 +112,11 @@ struct Dashboard: View {
     var dismiss: () -> Void = {}
 
     func day(_ stamp: String?) -> String {
-        guard let stamp, stamp.count >= 10 else { return "unbekannt" }
-        return stamp.prefix(10).split(separator: "-").reversed().joined(separator: ".")
+        guard let stamp, let date = try? Date.ISO8601FormatStyle(timeZone: .gmt)
+            .year().month().day().parse(String(stamp.prefix(10))) else { return "unbekannt" }
+        var style = Date.FormatStyle(date: .numeric, time: .omitted)
+        style.timeZone = .gmt
+        return date.formatted(style)
     }
 
     func amounts(_ values: [Money]) -> some View {
@@ -33,15 +141,16 @@ struct Dashboard: View {
                 guard !store.unreadOnly, a.unread > 0 else { return }
                 if open { expanded.remove(a.key) } else { expanded.insert(a.key) }
             } label: {
-                HStack {
-                    if a.unread > 0 && !store.unreadOnly {
-                        Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption)
-                    }
+                HStack(spacing: 8) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption)
+                        .frame(width: 10).opacity(a.unread > 0 && !store.unreadOnly ? 1 : 0)
                     VStack(alignment: .leading) {
-                        Text(a.name).lineLimit(1)
+                        HStack(spacing: 5) {
+                            Text(a.name).lineLimit(1)
+                            if a.unread > 0 { pill(a.unread).fixedSize() }
+                        }
                         Text("Stand " + day(a.updated)).font(.caption).foregroundStyle(.secondary)
                     }
-                    if a.unread > 0 { pill(a.unread) }
                     Spacer()
                     amounts(a.balances)
                 }.contentShape(Rectangle())
@@ -64,7 +173,7 @@ struct Dashboard: View {
                 }
                 }
             }
-        }.padding(.leading, 17).padding(.vertical, 3)
+        }.padding(.leading, 18).padding(.vertical, 3)
     }
 
     func section(_ title: String, _ profile: Profile) -> some View {
@@ -73,11 +182,9 @@ struct Dashboard: View {
         let key = store.foldKey(profile.name, title)
         let open = store.unreadOnly || store.folds[key] == true
         return VStack(spacing: 6) {
-            let heading = HStack {
-                    if !store.unreadOnly {
-                        Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption.bold())
-                            .frame(width: 10).foregroundStyle(.secondary)
-                    }
+            let heading = HStack(spacing: 8) {
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.caption.bold())
+                        .frame(width: 10).foregroundStyle(.secondary).opacity(store.unreadOnly ? 0 : 1)
                     Text(title).lineLimit(1).help(title)
                     if count > 0 { pill(count) }
                     Spacer()
@@ -143,9 +250,13 @@ struct Dashboard: View {
     var body: some View {
         VStack(spacing: 11) {
             HStack {
-                Label("Bank Sinatra", systemImage: "building.columns.fill").font(.headline)
+                Image(nsImage: logo)
+                Text("Bank Sinatra").font(.headline)
                 Spacer()
                 if store.busy { ProgressView().controlSize(.small) }
+                Button { store.settings.toggle() } label: {
+                    Image(systemName: store.settings ? "checkmark" : "gearshape")
+                }.help(store.settings ? "Fertig" : "Einstellungen").accessibilityLabel(store.settings ? "Fertig" : "Einstellungen")
                 Button { store.refresh() } label: { Image(systemName: "arrow.clockwise") }
                     .help("Übersicht aktualisieren").accessibilityLabel("Übersicht aktualisieren").disabled(store.busy)
                 Button { if let url = store.base { NSWorkspace.shared.open(url) } } label: {
@@ -153,7 +264,8 @@ struct Dashboard: View {
                 }.help("Im Browser öffnen").accessibilityLabel("Im Browser öffnen")
             }.padding(.horizontal, 4)
             if !store.notice.isEmpty { Text(store.notice).foregroundStyle(.orange) }
-            if !store.error.isEmpty {
+            if store.settings { Preferences(store: store) }
+            else if !store.error.isEmpty {
                 Image(systemName: "exclamationmark.triangle").padding(.top, 16).font(.largeTitle).foregroundStyle(.orange)
                 Text(store.error).font(.headline)
                 if let retry = store.retry { Text("Nächster Versuch um \(retry, style: .time)") }
@@ -187,7 +299,7 @@ struct Dashboard: View {
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         guard let button = item.button else { return }
-        button.image = NSImage(systemSymbolName: "building.columns.fill", accessibilityDescription: "Bank Sinatra")
+        button.image = logo
         button.imagePosition = .imageLeft
         button.target = self
         button.action = #selector(toggle)
@@ -195,14 +307,47 @@ struct Dashboard: View {
         panel.behavior = .applicationDefined
         panel.animates = false
         panel.delegate = self
-        store.badge = { [weak button, weak self] text in
-            button?.title = text.isEmpty ? "" : " " + text
-            guard let store = self?.store else { return }
-            button?.toolTip = store.error.isEmpty ? "Geprüft " + (store.checked?.formatted(date: .omitted, time: .shortened) ?? "–") : store.error
-        }
+        store.updateTitle = { [weak self] in self?.updateTitle() }
+        preparePanel()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh),
             name: NSWorkspace.didWakeNotification, object: nil)
         refresh()
+    }
+
+    private func preparePanel() {
+        guard let button = item.button else { return }
+        let height = min(560, (button.window?.screen?.visibleFrame.height ?? 700) - 48)
+        let host = NSHostingController(rootView: Dashboard(store: store, height: height, dismiss: { [weak self] in self?.panel.close() }))
+        host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
+        panel.contentViewController = host
+        host.loadViewIfNeeded()
+    }
+
+    private func updateTitle() {
+        guard let button = item.button else { return }
+        let count = store.error.isEmpty ? store.unread : ""
+        var text = store.title
+        if store.indicator == "number" && !count.isEmpty { text += (text.isEmpty ? "" : "  ") + count }
+        let title = NSMutableAttributedString(string: text.isEmpty ? "" : " " + text)
+        if !count.isEmpty && ["badge", "color"].contains(store.indicator) {
+            let number = store.indicator == "badge" ? count : ""
+            let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 10), .foregroundColor: NSColor.white]
+            let size = (number as NSString).size(withAttributes: attrs)
+            let h: CGFloat = number.isEmpty ? 8 : 16
+            let w = number.isEmpty ? h : max(h, ceil(size.width) + 8)
+            let attachment = NSTextAttachment()
+            attachment.image = NSImage(size: NSSize(width: w, height: h), flipped: false) { rect in
+                NSColor.systemRed.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: h / 2, yRadius: h / 2).fill()
+                (number as NSString).draw(at: NSPoint(x: (w-size.width)/2, y: (h-size.height)/2), withAttributes: attrs)
+                return true
+            }
+            attachment.bounds = NSRect(x: 0, y: 5-h/2, width: w, height: h)
+            title.append(NSAttributedString(string: " "))
+            title.append(NSAttributedString(attachment: attachment))
+        }
+        button.attributedTitle = title
+        button.toolTip = store.error.isEmpty ? "Geprüft " + (store.checked?.formatted(date: .omitted, time: .shortened) ?? "–") : store.error
     }
 
     @objc func refresh() { store.refresh() }
@@ -225,10 +370,7 @@ struct Dashboard: View {
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
         store.visible = true
         store.refresh()
-        let height = min(560, (button.window?.screen?.visibleFrame.height ?? 700) - 48)
-        let host = NSHostingController(rootView: Dashboard(store: store, height: height, dismiss: { [weak self] in self?.panel.close() }))
-        host.sizingOptions = [.preferredContentSize, .intrinsicContentSize]
-        panel.contentViewController = host
+        if panel.contentViewController == nil { preparePanel() }
         NSApp.activate()
         panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         panel.contentViewController?.view.window?.makeKey()
@@ -253,6 +395,10 @@ struct Dashboard: View {
         store.profiles = []
         store.unreadOnly = false
         store.notice = ""
+        store.settings = false
         panel.contentViewController = nil
+        DispatchQueue.main.async { [weak self] in
+            if self?.panel.contentViewController == nil { self?.preparePanel() }
+        }
     }
 }

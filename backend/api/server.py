@@ -399,6 +399,7 @@ class Snapshot:
         self.payloads.clear()
         self.prepared = None
         self.header_hash = None
+        self.overviews = {}
         self.revision = secrets.token_hex(16)
 
     def valid(self):
@@ -407,7 +408,12 @@ class Snapshot:
     def version(self, scope):
         return dict(version=1, scope=scope, revision=self.revision)
 
-    def overview(self, all_unread=False):
+    def overview(self, all_unread=False, monthly=False):
+        month = date.today().isoformat()[:7] if monthly else None
+        cache_key = (all_unread, month)
+        if cache_key in self.overviews:
+            return self.overviews[cache_key]
+        totals = defaultdict(lambda: defaultdict(Decimal))
         accounts = {}
         for item in self.data['accounts']:
             accounts[item['account_key']] = dict(
@@ -418,7 +424,11 @@ class Snapshot:
                 unread=0, preview=[])
         # Ledger order is newest first across all booking years.
         for row in self.data['rows']:
-            if row['read'] or row.get('statement_summary') or row.get('observation_only'):
+            if row.get('statement_summary') or row.get('observation_only'):
+                continue
+            if month and row['booked'] and row['booking_date'].startswith(month) and row['category']:
+                totals[row.get('account_key')][tuple(row['category']), row['currency']] += Decimal(row['amount'])
+            if row['read']:
                 continue
             account = accounts.get(row.get('account_key'))
             if account is None:
@@ -430,8 +440,23 @@ class Snapshot:
                     name=(row.get('name') or row.get('purpose') or '')[:100],
                     amount=row['amount'], currency=row['currency']))
         profiles = self.data.get('profiles') or [dict(name='Konten', badge=True, accounts=list(accounts))]
-        return [dict(name=p['name'], badge=p['badge'],
-                     accounts=[accounts[k] for k in p['accounts'] if k in accounts]) for p in profiles]
+        result = []
+        for p in profiles:
+            group = dict(name=p['name'], badge=p['badge'],
+                         accounts=[accounts[k] for k in p['accounts'] if k in accounts])
+            if monthly:
+                by_path = {tuple(path): defaultdict(Decimal) for path in self.data['categories'] if path}
+                for key in p['accounts']:
+                    for (path, currency), amount in totals.get(key, {}).items():
+                        by_path.setdefault(path, defaultdict(Decimal))[currency] += amount
+                group['monthly'] = [
+                    dict(path=path, balances=[dict(currency=c, amount=str(v)) for c, v in values.items()])
+                    for path, values in sorted(by_path.items())]
+            result.append(group)
+        if len(self.overviews) >= 4:
+            self.overviews.clear()
+        self.overviews[cache_key] = result
+        return result
 
     def part(self, year, observations):
         if year not in self.parts:
@@ -977,7 +1002,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with lock:
                     current = snapshot()
-                    result = dict(current.version(self.scope), profiles=current.overview(url.query == 'unread=all'))
+                    query = parse_qs(url.query)
+                    result = dict(current.version(self.scope), profiles=current.overview(
+                        query.get('unread') == ['all'], query.get('categories') == ['month']))
             except Changed:
                 return self.send_error(503)
             try:
