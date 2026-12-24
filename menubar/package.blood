@@ -1,0 +1,1 @@
+Package { name: "bankmenu", ffi: Ffi { symbols: ["bank_*"] } }
