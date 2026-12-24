@@ -1,9 +1,12 @@
 import SwiftUI
 
 // A small monochrome version of the web logo, with space below the hatband.
-@MainActor private let logo: NSImage = {
+@MainActor private let logo = bankIcon(unread: false)
+@MainActor private let highlightedLogo = bankIcon(unread: true)
+
+private func bankIcon(unread: Bool) -> NSImage {
     let image = NSImage(size: NSSize(width: 20, height: 20), flipped: true) { _ in
-        NSColor.black.setFill()
+        (unread ? NSColor.systemOrange : NSColor.black).setFill()
         let path = NSBezierPath()
         path.move(to: NSPoint(x: 4, y: 7))
         path.line(to: NSPoint(x: 5, y: 2))
@@ -19,14 +22,12 @@ import SwiftUI
         NSRect(x: 1, y: 17, width: 18, height: 2).fill()
         return true
     }
-    image.isTemplate = true
-    image.accessibilityDescription = "Bank Sinatra"
+    image.isTemplate = !unread
+    image.accessibilityDescription = unread ? "Bank Sinatra, ungelesene Buchungen" : "Bank Sinatra"
     return image
-}()
+}
 
 extension Store {
-    var profile: Profile? { profiles.indices.contains(selected) ? profiles[selected] : statusProfile }
-
     func choices(_ profile: Profile) -> [(id: String, name: String, amounts: [Money])] {
         switch display {
         case "section":
@@ -45,10 +46,10 @@ extension Store {
 
     var title: String {
         if !error.isEmpty { return "!" }
-        guard let profile else { return "" }
+        if display == "none" { return "" }
+        if display == "checked" { return checked?.formatted(date: .omitted, time: .shortened) ?? "–" }
+        guard let profile else { return "–" }
         switch display {
-        case "none": return ""
-        case "checked": return checked?.formatted(date: .omitted, time: .shortened) ?? "–"
         case "latest":
             let stamps = profile.accounts.compactMap(\.updated)
             let dates = stamps.compactMap { stamp in
@@ -72,31 +73,46 @@ struct Preferences: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Menüleiste").font(.headline)
-            Picker("Anzeige", selection: $store.display) {
-                Text("Kein Zusatz").tag("none")
-                Text("Gesamtsumme").tag("total")
-                Text("Summe einer Sektion").tag("section")
-                Text("Kontostand").tag("account")
-                Text("Kategorie · laufender Monat").tag("category")
-                Text("Neuester Kontostand · Zeit").tag("latest")
-                Text("Letzte Prüfung · Zeit").tag("checked")
+            if !store.error.isEmpty {
+                Text(store.error).foregroundStyle(.orange)
+            } else if store.busy && store.profiles.isEmpty {
+                Text("Profile werden geladen …").foregroundStyle(.secondary)
             }
-            if let profile = store.profile, ["section", "account", "category"].contains(store.display) {
-                let options = store.choices(profile)
-                Picker(profile.name, selection: $store.source) {
-                    if !options.contains(where: { $0.id == store.source }) {
-                        Text("Bitte auswählen").tag(store.source)
-                    }
-                    ForEach(options, id: \.id) { option in Text(option.name).tag(option.id) }
+            Form {
+                Picker("Anzeige", selection: $store.display) {
+                    Text("Kein Zusatz").tag("none")
+                    Text("Gesamtsumme").tag("total")
+                    Text("Summe einer Sektion").tag("section")
+                    Text("Kontostand").tag("account")
+                    Text("Kategorie · laufender Monat").tag("category")
+                    Text("Neuester Kontostand · Zeit").tag("latest")
+                    Text("Letzte Prüfung · Zeit").tag("checked")
                 }
-            }
-            Picker("Ungelesen", selection: $store.indicator) {
-                Text("Aus").tag("off")
-                Text("Zahl").tag("number")
-                Text("Badge mit Zahl").tag("badge")
-                Text("Farbpunkt").tag("color")
-            }
-            Text("Beträge beziehen sich auf das gewählte Profil. Ungelesene Buchungen zählen für alle Profile mit aktiviertem Badge.")
+                if !store.profiles.isEmpty && !["none", "checked"].contains(store.display) {
+                    Picker("Festes Profil", selection: $store.pinned) {
+                        if store.profile == nil { Text("Bitte auswählen").tag(store.pinned) }
+                        ForEach(store.profiles, id: \.name) { profile in
+                            Text(profile.name).tag(store.foldKey(profile.name, ""))
+                        }
+                    }
+                }
+                if let profile = store.profile, ["section", "account", "category"].contains(store.display) {
+                    let options = store.choices(profile)
+                    Picker("Quelle", selection: $store.source) {
+                        if !options.contains(where: { $0.id == store.source }) {
+                            Text("Bitte auswählen").tag(store.source)
+                        }
+                        ForEach(options, id: \.id) { option in Text(option.name).tag(option.id) }
+                    }
+                }
+                Picker("Ungelesen", selection: $store.indicator) {
+                    Text("Aus").tag("off")
+                    Text("Zahl").tag("number")
+                    Text("Badge mit Zahl").tag("badge")
+                    Text("Symbol einfärben").tag("color")
+                }
+            }.formStyle(.columns)
+            Text("Das Profil der Menüleiste bleibt beim Blättern fest. Ungelesene Buchungen zählen für alle Profile mit aktiviertem Badge.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text("Beträge in der Menüleiste sind auch bei Bildschirmfreigaben sichtbar.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -329,12 +345,13 @@ struct Dashboard: View {
         var text = store.title
         if store.indicator == "number" && !count.isEmpty { text += (text.isEmpty ? "" : "  ") + count }
         let title = NSMutableAttributedString(string: text.isEmpty ? "" : " " + text)
-        if !count.isEmpty && ["badge", "color"].contains(store.indicator) {
-            let number = store.indicator == "badge" ? count : ""
+        button.image = !count.isEmpty && store.indicator == "color" ? highlightedLogo : logo
+        if !count.isEmpty && store.indicator == "badge" {
+            let number = count
             let attrs: [NSAttributedString.Key: Any] = [.font: NSFont.boldSystemFont(ofSize: 10), .foregroundColor: NSColor.white]
             let size = (number as NSString).size(withAttributes: attrs)
-            let h: CGFloat = number.isEmpty ? 8 : 16
-            let w = number.isEmpty ? h : max(h, ceil(size.width) + 8)
+            let h: CGFloat = 16
+            let w = max(h, ceil(size.width) + 8)
             let attachment = NSTextAttachment()
             attachment.image = NSImage(size: NSSize(width: w, height: h), flipped: false) { rect in
                 NSColor.systemRed.setFill()
@@ -347,12 +364,18 @@ struct Dashboard: View {
             title.append(NSAttributedString(attachment: attachment))
         }
         button.attributedTitle = title
-        button.toolTip = store.error.isEmpty ? "Geprüft " + (store.checked?.formatted(date: .omitted, time: .shortened) ?? "–") : store.error
+        let colored = store.indicator == "color" && !count.isEmpty
+        button.setAccessibilityLabel(colored ? "Bank Sinatra, ungelesene Buchungen" : "Bank Sinatra")
+        button.toolTip = store.error.isEmpty ? "Geprüft " + (store.checked?.formatted(date: .omitted, time: .shortened) ?? "–") + (colored ? " · Ungelesene Buchungen" : "") : store.error
     }
 
     @objc func refresh() { store.refresh() }
     @objc func openSite() { if let url = store.base { NSWorkspace.shared.open(url) } }
     @objc func quit() { NSApp.terminate(nil) }
+
+    @objc func preferences() {
+        DispatchQueue.main.async { self.showPanel(settings: true) }
+    }
 
     @objc func toggle() {
         guard let button = item.button else { return }
@@ -360,14 +383,20 @@ struct Dashboard: View {
         if panel.isShown { panel.close(); if !right { return } }
         if right {
             let menu = NSMenu()
-            for (name, action) in [("Aktualisieren", #selector(refresh)), ("Im Browser öffnen", #selector(openSite)),
+            for (name, action) in [("Einstellungen …", #selector(preferences)), ("Aktualisieren", #selector(refresh)), ("Im Browser öffnen", #selector(openSite)),
                                    ("Bank Sinatra beenden", #selector(quit))] {
                 menu.addItem(withTitle: name, action: action, keyEquivalent: "").target = self
             }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.height), in: button)
             return
         }
+        showPanel(settings: false)
+    }
+
+    private func showPanel(settings: Bool) {
+        guard let button = item.button else { return }
         if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        store.settings = settings
         store.visible = true
         store.refresh()
         if panel.contentViewController == nil { preparePanel() }

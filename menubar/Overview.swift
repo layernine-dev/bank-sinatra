@@ -84,7 +84,6 @@ final class Transport: NSObject, URLSessionTaskDelegate {
         didSet {
             if profiles.indices.contains(selected) {
                 UserDefaults.standard.set(foldKey(profiles[selected].name, ""), forKey: "profile")
-                if !busy { updateTitle() }
             }
         }
     }
@@ -122,7 +121,29 @@ final class Transport: NSObject, URLSessionTaskDelegate {
     }
     var updateTitle: () -> Void = {}
     var unread = ""
-    var statusProfile: Profile?
+    @Published var pinned = UserDefaults.standard.string(forKey: "menuProfile") ?? "" {
+        didSet {
+            UserDefaults.standard.set(pinned, forKey: "menuProfile")
+            updateTitle()
+        }
+    }
+    private var backgroundProfile: Profile?
+    var profile: Profile? {
+        profiles.first { foldKey($0.name, "") == pinned } ?? backgroundProfile
+    }
+
+    private func publishTitle(_ available: [Profile], selectedIndex: Int) {
+        if pinned.isEmpty {
+            // Migrate a unique existing source even if the last viewed profile changed.
+            let matches = available.filter { sources[foldKey($0.name, display)] != nil }
+            let initial = matches.count == 1 ? matches[0] : available[selectedIndex]
+            pinned = foldKey(initial.name, "")
+        }
+        backgroundProfile = available.first { foldKey($0.name, "") == pinned }
+        updateTitle()
+        backgroundProfile = nil
+    }
+
     private var failures: Int32 = 0
     private var timer: Timer?
     private var pending = false
@@ -191,9 +212,7 @@ final class Transport: NSObject, URLSessionTaskDelegate {
                 let counts = result.profiles.filter(\.badge).map { Int32(clamping: $0.count) }
                 let count = counts.withUnsafeBufferPointer { bank_badge($0.baseAddress, $0.count) }
                 unread = count == 100 ? "99+" : count == 0 ? "" : count.formatted()
-                statusProfile = result.profiles[index]
-                updateTitle()
-                statusProfile = nil
+                publishTitle(result.profiles, selectedIndex: index)
             } catch {
                 failures += 1
                 profiles = []
