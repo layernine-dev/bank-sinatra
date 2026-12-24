@@ -21,7 +21,23 @@ struct Money: Decodable {
     let amount: Amount
     let currency: String
     var value: Decimal { amount.value }
-    var text: String { value.formatted(.currency(code: currency).locale(.autoupdatingCurrent)) }
+    @MainActor private static var formatters = [String: NumberFormatter]()
+    @MainActor static func resetFormatters() { formatters.removeAll() }
+
+    @MainActor var text: String {
+        // NumberFormatter honors the separate macOS number-format override.
+        let formatter: NumberFormatter
+        if let cached = Self.formatters[currency] {
+            formatter = cached
+        } else {
+            formatter = NumberFormatter()
+            formatter.locale = .autoupdatingCurrent
+            formatter.numberStyle = .currency
+            formatter.currencyCode = currency
+            Self.formatters[currency] = formatter
+        }
+        return formatter.string(from: value as NSDecimalNumber) ?? "–"
+    }
 }
 
 struct Entry: Decodable {
