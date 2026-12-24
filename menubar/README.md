@@ -12,12 +12,12 @@ Applications folder. Add it to Login Items for automatic startup.
 
 The number next to the bank icon counts unread bookings in profiles
 with badges enabled on the server. Browser preferences are local to the
-browser. Select a profile and expand an account to see recent unread
-entries. The compass opens the web viewer. Viewing the menu never marks
+browser. Select a profile and expand a section and account to see unread
+entries. The envelope filters all unread entries. Only the checkmark sends a read change with a previous-state precondition. The arrow opens the web viewer. Viewing the menu never marks
 entries read or starts a bank connection.
 
 The app reads the overview on launch, wake, open and manual refresh.
 Blood schedules a single timer for two minutes after the next planned
 start, with an hourly cap and a 15-minute fallback without a schedule.
 Failed requests clear the view and retry with exponential backoff.
-AppKit handles the interface and Foundation handles HTTPS and formatting.
+SwiftUI draws the dashboard. AppKit hosts the status item and popover. Foundation handles HTTPS and formatting. Right-click for refresh, browser access and quit. Section expansion is remembered per profile. Amounts are summed separately per currency.

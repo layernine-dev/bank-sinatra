@@ -407,11 +407,13 @@ class Snapshot:
     def version(self, scope):
         return dict(version=1, scope=scope, revision=self.revision)
 
-    def overview(self):
+    def overview(self, all_unread=False):
         accounts = {}
         for item in self.data['accounts']:
             accounts[item['account_key']] = dict(
                 name=item.get('display_name') or item['name'], updated=item['updated'],
+                section=item.get('display_group') or ' › '.join(item.get('group_path') or [item['group']]),
+                key=item['account_key'],
                 balances=[dict(amount=b['amount'], currency=b['currency']) for b in item['balances']],
                 unread=0, preview=[])
         # Ledger order is newest first across all booking years.
@@ -422,9 +424,9 @@ class Snapshot:
             if account is None:
                 continue
             account['unread'] += 1
-            if len(account['preview']) < 5:
+            if all_unread or len(account['preview']) < 5:
                 account['preview'].append(dict(
-                    booking_date=row['booking_date'], booked=row['booked'],
+                    key=row['key'], booking_date=row['booking_date'], booked=row['booked'],
                     name=(row.get('name') or row.get('purpose') or '')[:100],
                     amount=row['amount'], currency=row['currency']))
         profiles = self.data.get('profiles') or [dict(name='Konten', badge=True, accounts=list(accounts))]
@@ -975,7 +977,7 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 with lock:
                     current = snapshot()
-                    result = dict(current.version(self.scope), profiles=current.overview())
+                    result = dict(current.version(self.scope), profiles=current.overview(url.query == 'unread=all'))
             except Changed:
                 return self.send_error(503)
             try:
