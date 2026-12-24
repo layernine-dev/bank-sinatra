@@ -58,7 +58,7 @@ def decline_cookies():
         wait("!document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')?.offsetWidth", 10)
 
 
-def raisin(*, session_only=False):
+def raisin(*, session_only=False, scheduled=False):
     origin = 'https://www.raisin.com'
     site.batch_step('openPortal')
     open_page(origin + '/de-de/login/')
@@ -87,6 +87,8 @@ def raisin(*, session_only=False):
         if initial == 'form':
             auth('login')
             decline_cookies()
+            if scheduled:
+                site.STATE.with_name('raisin-session').unlink(missing_ok=True)
             submit(origin, """await page.fill('#username',$user);await page.fill('#password',$password)
               await page.evaluate(()=>{
                 const field=document.querySelector('#password')
@@ -110,6 +112,8 @@ def raisin(*, session_only=False):
         if state == 'sms':
             if session_only:
                 raise SessionExpired
+            if scheduled:
+                site.STATE.with_name('raisin-session').unlink(missing_ok=True)
             auth('sms-required')
             site.batch_step('sms')
             code = mtan()
@@ -127,6 +131,9 @@ def raisin(*, session_only=False):
                 raise RuntimeError('Ambiguous SMS fields')
             site.batch_step('afterSms')
         wait(f"location.origin==='{origin}'&&document.querySelector('#trigger-customerPrivateMenu')", 60)
+        if not session_only:
+            site.STATE.with_name('raisin-session').touch(mode=0o600)
+            auth('dashboard-confirmed')
         site.batch_step('transactions')
         run("""await page.evaluate(()=>{
           if(location.origin!=='https://www.raisin.com')throw Error('origin')

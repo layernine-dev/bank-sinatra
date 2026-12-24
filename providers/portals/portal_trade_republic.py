@@ -128,12 +128,12 @@ def tr_click(label):
         return true""")
 
 
-def tr(*, session_only=False):
+def tr(*, session_only=False, scheduled=False):
     origin = 'https://app.traderepublic.com'
     site.batch_step('openPortal')
     tab = open_page(origin + '/login')
     creds = {} if session_only else json.loads(site.TR_LOGIN.read_text())
-    if not session_only and not re.fullmatch(r'\+49\d+', creds['phone']):
+    if not (scheduled or session_only) and not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
     # An existing profile can resume directly or require only the PIN.
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
@@ -149,12 +149,15 @@ def tr(*, session_only=False):
         if current == profile:
             auth('session' if stage == 'phone' else 'login-confirmed')
             break
-        if session_only:
+        if session_only or (scheduled and current == phone):
             raise SessionExpired
         if stage == 'phone' and current == pin:
             continue
         if current != selector:
             raise RuntimeError('Unexpected login transition')
+        if scheduled:
+            # Only the remembered device may use a PIN. Fail closed across interruption.
+            site.STATE.with_name('tr-session').unlink(missing_ok=True)
         auth(stage)
         run(f"""if(await page.evaluate({visible})!=={json.dumps(selector)})throw Error('Login changed')
             await page.fill({json.dumps(selector)},{json.dumps(value)})
@@ -175,7 +178,7 @@ def tr(*, session_only=False):
     save_positions('positions.json', snapshot)
     if site.TR_CASH:
         bank.install(None)
-    if session_only:
+    if session_only or scheduled:
         return
     day = date.today()
     targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))

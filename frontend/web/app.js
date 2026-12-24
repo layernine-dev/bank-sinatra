@@ -1291,6 +1291,7 @@ el('bankRefresh').onclick=()=>{
     }
     const prompts=Object.keys(active).filter(promptFor)
       .map(bank=>active[bank].prompt?promptFor(bank):task(bank,batch)[0]+' · '+promptFor(bank))
+    if(batch.scheduled_prompt)prompts.unshift(batch.scheduled_prompt)
     const retry=batch.status==='failed'
     const resultLabel=(bank,result)=>result==='no_new'&&['Advanzia','Raisin','Trade Republic'].includes(bank)?'Aktualisiert':
       result==='staged'&&!running?'Noch nicht gespeichert':outcomes[result]
@@ -1309,7 +1310,11 @@ el('bankRefresh').onclick=()=>{
       hints=prompts
     }else if(retry&&readers?.length===0)hint='Die Bankabrufe sind beendet. Nur die Speicherung ist noch offen.'
     else if(retry)hint='Nur die offenen Aufgaben werden wiederholt.'
-    if(!running&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
+    if(!running&&batch.scheduled_prompt){
+      title='Automatischer Abruf · Freigabe nötig'
+      hints=prompts
+      start.disabled=true
+    }else if(!running&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
     if(!hints.length)hints=[hint]
     if(status.dataset.title!==title+hints.join()){
       status.replaceChildren(node('strong',title),...hints.map(text=>node('div',text)))
@@ -1373,7 +1378,7 @@ el('bankRefresh').onclick=()=>{
           ({ok:'Erfolgreich',failed:'Fehlgeschlagen'}[result[key]]||'Status prüfen')).join(' / '):'FinTS · Konten und Karte',status)
       }
       if(busy)start.disabled=true
-      timer=setTimeout(poll,running||busy?1500:30000)
+      timer=setTimeout(poll,running||busy||batch?.scheduled_prompt?1500:30000)
     }catch{
       if(!live()||id!==revision)return
       delete status.dataset.title

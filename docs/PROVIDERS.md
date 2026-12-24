@@ -141,6 +141,14 @@ reader's `-session` marker beside `STATE` until the next successful owner read.
 Advanzia reuses the archived statement. A new PDF requires an owner read.
 The journal records the authentication path separately from read completion.
 
+For data-only refreshes, `--scheduled` follows the same session policy unless
+the owner explicitly opts in through `SCHEDULED_PORTAL_LOGINS`. The supported
+entries are `tr` for PIN entry on a remembered device and `raisin` for a stored
+login. A bank may request an app confirmation or SMS. The reader waits up to
+three minutes for the owner. Enter a requested SMS code in the batch viewer.
+An unconfirmed login stays paused until a successful owner login. No timer
+collects documents or supplies an approval on the owner's behalf.
+
 For scheduled data with automatic sign-in, use `portals.py sutor --transactions` or
 `portals.py schwaebisch --transactions`. Neither opens the mailbox. The
 optional private `hall_paid()` predicate can skip an already booked month.

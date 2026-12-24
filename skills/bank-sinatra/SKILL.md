@@ -109,7 +109,10 @@ additional feeds. Derive account bindings from verified local inputs.
 Give one locked writer responsibility for publication. Schedule only
 noninteractive read-only jobs and publication after feed changes or atomic
 choices.json replacement. Use native timers and file events. Never trigger a
-challenge during setup, browsing, reconciliation or an unattended job.
+challenge during setup, browsing or reconciliation. Configure scheduled
+portal logins only with explicit owner consent to possible app or SMS requests.
+Use `--scheduled` with the private `SCHEDULED_PORTAL_LOGINS` allowlist for
+remembered-device PIN entry (`tr`) or saved credentials (`raisin`).
 Require an explicit owner start for interactive collection. Never automate a
 payment or retry a rejected approval.
 
