@@ -177,14 +177,17 @@ def tr(*, session_only=False):
         bank.install(None)
     if session_only:
         return
-    run("await page.press('Escape');await sleep(650);return true")
     day = date.today()
     targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
     reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT),
                ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)]
+    if targets is not None:
+        reports = [report for report in reports if report[3] in targets]
+    if not reports:
+        return
+    command('tab', tab)
+    run("await page.press('Escape');await sleep(650);return true")
     for step, control, label, name in reports:
-        if targets is not None and name not in targets:
-            continue
         if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
             site.batch_step('statementMenu')
             run("await page.click('.appProfileButton');return true")

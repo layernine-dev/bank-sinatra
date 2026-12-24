@@ -75,12 +75,14 @@ def advanzia(*, session_only=False):
         if run("return await page.evaluate(()=>location.hostname==='id.gebuhrenfrei.com')"):
             if session_only:
                 raise SessionExpired
-            auth('app-required')
+            auth('app-option-visible')
             site.batch_step('approval')
             run("await page.click('text=Authentifizierung über App');return true")
+            auth('app-option-selected')
             wait("document.body.innerText.includes('folgenden Code')||location.hostname==='mein.gebuhrenfrei.com'")
             code = run(r"""return await page.evaluate(()=>document.body.innerText.match(/öffnen:\s*([0-9]\s*[0-9]\s*[0-9])/)?.[1].replace(/\s/g,'')||'')""")
             if re.fullmatch('[0-9]{3}', code):
+                auth('comparison-code-visible')
                 prompt('Advanzia · Bestätige nur, wenn die App denselben Code zeigt · ' + code)
         wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
         if not session_only:
