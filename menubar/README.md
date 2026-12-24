@@ -21,3 +21,12 @@ Blood schedules a single timer for two minutes after the next planned
 start, with an hourly cap and a 15-minute fallback without a schedule.
 Failed requests clear the view and retry with exponential backoff.
 SwiftUI draws the dashboard. AppKit hosts the status item and popover. Foundation handles HTTPS and formatting. Right-click for refresh, browser access and quit. Section expansion is remembered per profile. Amounts are summed separately per currency.
+
+Use the gear to combine a value with an independent unread indicator.
+Profile, section and account amounts are balances. Category amounts are
+net booked transactions for the exact category in the current server month.
+The newest account timestamp and the last successful overview check are
+separate options. Amounts follow the selected profile. Source selections
+are stored as hashes per profile and display mode. Unread counts follow
+the server badge settings across profiles. Displaying an amount makes it
+visible whenever the menu bar is visible, including during screen sharing.
