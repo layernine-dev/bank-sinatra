@@ -338,3 +338,18 @@ scope invalidates confirmation. For an active SMS challenge, POST the action
 Never persist challenge responses in browser storage or logs. A confirmation
 queues collection. Poll for completion and never retry a confirmation on
 transport failure. The original prepare action retains its FinTS-only scope.
+
+## GET /api/v1/overview
+
+A read-only, all-year summary for small clients. The response has version,
+scope, revision, profiles and next_at. The latter is the earliest future
+unpaused scheduled start in Unix seconds, or null when unavailable. It can
+change independently of revision and does not guarantee completion.
+
+Profiles contain name, badge and ordered accounts, with a single Konten
+profile by default. Each account contains its display name as name, updated,
+balances (amount and currency), unread count and preview. Counts exclude
+statement summaries and observations. Preview contains up to five newest
+unread entries with booking_date, booked, name (falling back to purpose,
+limited to 100 characters), amount and currency. No read state changes.
+Keep this response in memory only. Revalidate on open.

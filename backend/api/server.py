@@ -407,6 +407,30 @@ class Snapshot:
     def version(self, scope):
         return dict(version=1, scope=scope, revision=self.revision)
 
+    def overview(self):
+        accounts = {}
+        for item in self.data['accounts']:
+            accounts[item['account_key']] = dict(
+                name=item.get('display_name') or item['name'], updated=item['updated'],
+                balances=[dict(amount=b['amount'], currency=b['currency']) for b in item['balances']],
+                unread=0, preview=[])
+        # Ledger order is newest first across all booking years.
+        for row in self.data['rows']:
+            if row['read'] or row.get('statement_summary') or row.get('observation_only'):
+                continue
+            account = accounts.get(row.get('account_key'))
+            if account is None:
+                continue
+            account['unread'] += 1
+            if len(account['preview']) < 5:
+                account['preview'].append(dict(
+                    booking_date=row['booking_date'], booked=row['booked'],
+                    name=(row.get('name') or row.get('purpose') or '')[:100],
+                    amount=row['amount'], currency=row['currency']))
+        profiles = self.data.get('profiles') or [dict(name='Konten', badge=True, accounts=list(accounts))]
+        return [dict(name=p['name'], badge=p['badge'],
+                     accounts=[accounts[k] for k in p['accounts'] if k in accounts]) for p in profiles]
+
     def part(self, year, observations):
         if year not in self.parts:
             rows = self.by_year[year]
@@ -947,6 +971,21 @@ class Handler(BaseHTTPRequestHandler):
             except (Conflict, OSError, ValueError):
                 return self.send_error(503)
             return self.send(json.dumps(result).encode())
+        if url.path == '/api/v1/overview':
+            try:
+                with lock:
+                    current = snapshot()
+                    result = dict(current.version(self.scope), profiles=current.overview())
+            except Changed:
+                return self.send_error(503)
+            try:
+                schedule = refresh_status().get('schedule', {}) if refresh_dir else {}
+                times = (datetime.fromisoformat(plan['next_at']).timestamp()
+                         for plan in schedule.values() if plan.get('next_at') and not plan.get('paused'))
+                result['next_at'] = min((t for t in times if t > time.time()), default=None)
+            except (OSError, ValueError, TypeError):
+                result['next_at'] = None
+            return self.send(encoded(result))
         if url.path == '/api/v1/version':
             try:
                 with lock:
