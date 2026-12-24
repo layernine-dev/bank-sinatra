@@ -130,6 +130,14 @@ periods. Match the service timezone and `SCHEDULE_ZONE`. Run
 inputs. Give the viewer group read access through a setgid parent directory.
 Point the audit and viewer at the same schedule. No bank is contacted.
 
+With the bundled planner, set `BUNDLE_WEEKLY = True` to group paused reads
+and missing statements into one owner confirmation. The last owner start
+sets the next reminder deadline independently of automatic data refreshes.
+A reminder can cover documents alone. An empty plan sends nothing. The
+viewer checks the archive again before confirmation and keeps completed
+readers out of retries. Use the same configuration for the planner, reminder
+and collector.
+
 Example systemd units for Enable Banking, saved separately as
 `example-ais.service` and `example-ais.timer`:
 

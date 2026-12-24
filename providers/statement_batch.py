@@ -12,7 +12,7 @@ import sys
 import tempfile
 import threading
 import time
-from datetime import date
+from datetime import date, datetime, timezone
 
 import provider_settings as site
 from provider_settings import STATE, PRIVATE, ARCHIVE
@@ -69,12 +69,24 @@ def paused_readers(minimum_age=0):
     return result
 
 
+def missing_documents():
+    return {item['reader'] for item in site.STATEMENT_PLAN().values()
+            if not item['received'] and not item.get('not_expected')}
+
+
 def remind(state, prepare=False, *, preview=False):
     month = date.today().strftime('%Y-%m')
     recurring = site.WEEKLY_READS and not prepare
     due = set(site.WEEKLY_READS()) if recurring else set()
+    bundle = site.BUNDLE_WEEKLY and site.STATEMENT_PLAN is not None
+    if bundle:
+        import bank_planning
+        if state.get('status', 'done') == 'done' and not (preview or prepare) and bank_planning.weekly_deadline() > datetime.now(timezone.utc):
+            return
+        if preview or prepare:
+            due.update(bank for bank in site.WEEKLY if not bank_planning.session_ready(bank))
     # The viewer offers a paused reader without a reminder of its own. A running read may set its marker briefly.
-    paused = paused_readers(PAUSE_SETTLED) if preview or prepare or due or not site.BATCH_VIEWER else set()
+    paused = paused_readers(PAUSE_SETTLED) if bundle or preview or prepare or due or not site.BATCH_VIEWER else set()
     due |= paused
     if not state or state['status'] == 'done':
         previous = state if state.get('month') == month else {}
@@ -89,10 +101,10 @@ def remind(state, prepare=False, *, preview=False):
         resume_amex = prepare and counts.get('Amex') == 'paused' and site.AMEX_COMMAND and AMEX_READY.exists()
         pending = [bank for bank in COMMANDS if bank not in counts or bank in paused or (bank == 'Amex' and resume_amex)]
         if site.STATEMENT_PLAN:
-            if preview or prepare:
+            if not bundle and (preview or prepare):
                 due.update(site.WEEKLY)
-            if due or preview or prepare:
-                due.update(item['reader'] for item in site.STATEMENT_PLAN().values() if not item['received'] and not item.get('not_expected'))
+            if bundle or due or preview or prepare:
+                due.update(missing_documents())
             pending = [bank for bank in COMMANDS if bank in due]
         elif recurring:
             if preview:
@@ -138,8 +150,14 @@ def remind(state, prepare=False, *, preview=False):
     elif preview:
         # A newly paused automatic reader must remain reachable during a portal retry.
         # Only the preview may extend scope, and submit recomputes the same version.
-        extra = [bank for bank in COMMANDS if bank not in state['pending'] and (bank in paused or (
-                 bank in site.FINTS_READERS and bank in due and bank not in site.WEEKLY))]
+        if bundle:
+            # Include newly due documents before confirmation, preserving completed
+            # readers on a retry even when a bank has yet to issue its statement.
+            completed = set(state.get('readers', [])) - set(state['pending'])
+            wanted = (due | missing_documents()) - completed
+        else:
+            wanted = paused | ((due & site.FINTS_READERS.keys()) - set(site.WEEKLY))
+        extra = [bank for bank in COMMANDS if bank in wanted and bank not in state['pending']]
         if extra:
             return dict(state, pending=extra + state['pending'])
         return state

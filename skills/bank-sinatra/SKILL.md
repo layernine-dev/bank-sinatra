@@ -159,7 +159,9 @@ for bounded plain reads. Never set the owner flag on a timer.
 Use the [bundled planner](../../docs/OPERATIONS.md#scheduling-and-publication) or custom callbacks. For recurring owner reads, map command labels in `WEEKLY` and supply a
 `WEEKLY_READS()` callback returning due labels from direct timestamps. Run
 `remind` daily. Configure the private `STATEMENT_PLAN()` per account with
-its reader, period, verified receipt and optional IBAN. Match the statement
+its reader, period, verified receipt and optional IBAN. Enable `BUNDLE_WEEKLY`
+with the bundled planner to combine every outstanding statement and paused
+data source in one owner interaction, even if only statements are due. Match the statement
 period independently of the collection date. A completed command with no
 matching PDF leaves the document eligible for the next confirmed batch.
 Use provider authentication metadata for the two columns. Set

@@ -66,7 +66,14 @@ def hall(*, documents=True):
                 break
             time.sleep(1)
     command('tab', main)
-    wait("document.querySelector('.cmp-contract-list__details')")
+    try:
+        wait(overview)
+    except RuntimeError:
+        # The authentication popup can finish without updating its opener.
+        # Reopen the landing page once without resubmitting credentials.
+        main = open_page(HALL + '/meinkonto/login-mein-konto.html')
+        wait(overview)
+        auth('session-recovered')
     login_marker().unlink(missing_ok=True)
     run("await page.click('.cmp-contract-list__details');return true")
     wait("document.querySelector('td.month')")
