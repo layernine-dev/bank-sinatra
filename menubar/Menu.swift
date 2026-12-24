@@ -69,57 +69,143 @@ extension Store {
 
 struct Preferences: View {
     @ObservedObject var store: Store
+    @State private var page: Page?
+    @State private var query = ""
+    @FocusState private var searching: Bool
+
+    private enum Page: String {
+        case display = "Anzeige", profile = "Festes Profil", source = "Quelle"
+    }
+    private struct Option: Identifiable {
+        let id: String
+        let name: String
+    }
+    private let modes = [
+        Option(id: "none", name: "Kein Zusatz"),
+        Option(id: "total", name: "Gesamtsumme"),
+        Option(id: "section", name: "Summe einer Sektion"),
+        Option(id: "account", name: "Kontostand"),
+        Option(id: "category", name: "Kategorie · laufender Monat"),
+        Option(id: "latest", name: "Neuester Kontostand · Zeit"),
+        Option(id: "checked", name: "Letzte Prüfung · Zeit")
+    ]
+    private var sources: [Option] {
+        guard let profile = store.profile else { return [] }
+        return store.choices(profile).map { Option(id: $0.id, name: $0.name) }
+    }
+
+    private func row(_ target: Page, _ value: String?) -> some View {
+        Button {
+            query = ""
+            page = target
+        } label: {
+            HStack {
+                Text(target.rawValue).fixedSize()
+                Spacer()
+                Text(value ?? "Auswählen").lineLimit(1).foregroundStyle(.secondary)
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+            }.padding(.horizontal, 12).frame(height: 36).contentShape(Rectangle())
+        }.help(value ?? target.rawValue)
+    }
+
+    private func matches(_ items: [Option]) -> [Option] {
+        items.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }
+    }
+
+    private func options(_ items: [Option], selection: Binding<String>) -> some View {
+        let filtered = matches(items)
+        return VStack(spacing: 6) {
+            if items.count > 7 || !query.isEmpty {
+                TextField("Suchen", text: $query).textFieldStyle(.roundedBorder)
+                    .focused($searching)
+                    .onAppear { DispatchQueue.main.async { searching = true } }
+                    .onExitCommand { page = nil }
+                    .onSubmit {
+                        if filtered.count == 1, let match = filtered.first {
+                            selection.wrappedValue = match.id
+                            page = nil
+                        }
+                    }
+            }
+            if filtered.isEmpty && (!query.isEmpty || !store.busy) { Text(query.isEmpty ? "Keine Einträge" : "Keine Treffer").foregroundStyle(.secondary) }
+            ScrollViewReader { reader in
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(filtered) { item in
+                            let active = item.id == selection.wrappedValue
+                            Button {
+                                selection.wrappedValue = item.id
+                                page = nil
+                            } label: {
+                                HStack {
+                                    Text(item.name).lineLimit(1)
+                                    Spacer()
+                                    if active { Image(systemName: "checkmark").foregroundStyle(Color.accentColor) }
+                                }.padding(.horizontal, 10).frame(height: 31)
+                                .background(Color.accentColor.opacity(active ? 0.13 : 0), in: RoundedRectangle(cornerRadius: 7))
+                                .contentShape(Rectangle())
+                            }.help(item.name).accessibilityAddTraits(active ? .isSelected : [])
+                        }
+                    }
+                }.frame(height: CGFloat(min(8, filtered.count) * 33))
+                .scrollIndicatorsFlash(onAppear: true)
+                .onAppear { reader.scrollTo(selection.wrappedValue, anchor: .center) }
+                .onChange(of: query) {
+                    if query.isEmpty { reader.scrollTo(selection.wrappedValue, anchor: .center) }
+                    else if let first = filtered.first { reader.scrollTo(first.id, anchor: .top) }
+                }
+            }
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Menüleiste").font(.headline)
-            if !store.error.isEmpty {
-                Text(store.error).foregroundStyle(.orange)
-            } else if store.busy && store.profiles.isEmpty {
-                Text("Profile werden geladen …").foregroundStyle(.secondary)
-            }
-            Form {
-                Picker("Anzeige", selection: $store.display) {
-                    Text("Kein Zusatz").tag("none")
-                    Text("Gesamtsumme").tag("total")
-                    Text("Summe einer Sektion").tag("section")
-                    Text("Kontostand").tag("account")
-                    Text("Kategorie · laufender Monat").tag("category")
-                    Text("Neuester Kontostand · Zeit").tag("latest")
-                    Text("Letzte Prüfung · Zeit").tag("checked")
-                }
-                if !store.profiles.isEmpty && !["none", "checked"].contains(store.display) {
-                    Picker("Festes Profil", selection: $store.pinned) {
-                        if store.profile == nil { Text("Bitte auswählen").tag(store.pinned) }
-                        ForEach(store.profiles, id: \.name) { profile in
-                            Text(profile.name).tag(store.foldKey(profile.name, ""))
-                        }
+        VStack(alignment: .leading, spacing: 10) {
+            if !store.error.isEmpty { Text(store.error).foregroundStyle(.orange) }
+            else if store.busy && store.profiles.isEmpty { Text("Profile werden geladen…").foregroundStyle(.secondary) }
+            if let page {
+                HStack {
+                    Button { self.page = nil } label: {
+                        Label(page.rawValue, systemImage: "chevron.left").font(.headline)
+                    }.help("Zurück").accessibilityLabel("Zurück aus " + page.rawValue)
+                        .keyboardShortcut(.cancelAction)
+                    Spacer()
+                    if page == .source && sources.count > 7 {
+                        let total = sources.count.formatted()
+                        Text(query.isEmpty ? total + " Einträge" : matches(sources).count.formatted() + " von " + total)
+                            .foregroundStyle(.secondary)
                     }
                 }
-                if let profile = store.profile, ["section", "account", "category"].contains(store.display) {
-                    let options = store.choices(profile)
-                    Picker("Quelle", selection: $store.source) {
-                        if !options.contains(where: { $0.id == store.source }) {
-                            Text("Bitte auswählen").tag(store.source)
-                        }
-                        ForEach(options, id: \.id) { option in Text(option.name).tag(option.id) }
-                    }
+                switch page {
+                case .display: options(modes, selection: $store.display)
+                case .profile:
+                    options(store.profiles.map { Option(id: store.foldKey($0.name, ""), name: $0.name) },
+                            selection: $store.pinned)
+                case .source: options(sources, selection: $store.source)
                 }
+            } else {
+                Text("Menüleiste").font(.headline)
+                VStack(spacing: 0) {
+                    row(.display, modes.first { $0.id == store.display }?.name)
+                    if !store.profiles.isEmpty && !["none", "checked"].contains(store.display) {
+                        Divider().padding(.horizontal, 12)
+                        row(.profile, store.profile?.name)
+                    }
+                    if store.profile != nil && ["section", "account", "category"].contains(store.display) {
+                        Divider().padding(.horizontal, 12)
+                        row(.source, sources.first { $0.id == store.source }?.name)
+                    }
+                }.background(.background.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                Text("Ungelesen").font(.headline).padding(.top, 4)
                 Picker("Ungelesen", selection: $store.indicator) {
                     Text("Aus").tag("off")
                     Text("Zahl").tag("number")
-                    Text("Badge mit Zahl").tag("badge")
-                    Text("Symbol einfärben").tag("color")
-                }
-            }.formStyle(.columns)
-            Text("Das Profil der Menüleiste bleibt beim Blättern fest. Ungelesene Buchungen zählen für alle Profile mit aktiviertem Badge.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Text("Beträge in der Menüleiste sind auch bei Bildschirmfreigaben sichtbar.")
-                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }.buttonStyle(.automatic).padding(6)
+                    Text("Badge").tag("badge")
+                    Text("Symbol färben").tag("color")
+                }.pickerStyle(.segmented).labelsHidden().frame(maxWidth: .infinity)
+            }
+        }.padding(4)
     }
 }
-
 
 struct Dashboard: View {
     @ObservedObject var store: Store
@@ -288,7 +374,7 @@ struct Dashboard: View {
                 Button("Erneut versuchen") { store.refresh() }.buttonStyle(.borderedProminent).disabled(store.busy)
             } else if store.profiles.indices.contains(store.selected) {
                 content(store.profiles[store.selected])
-            } else { Text("Übersicht wird geladen …").padding() }
+            } else { Text("Übersicht wird geladen…").padding() }
             Divider()
             HStack {
                 if let checked = store.checked { Text("Geprüft \(checked, style: .time)") }
@@ -325,6 +411,8 @@ struct Dashboard: View {
         panel.delegate = self
         store.updateTitle = { [weak self] in self?.updateTitle() }
         preparePanel()
+        NotificationCenter.default.addObserver(self, selector: #selector(localeChanged),
+            name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(refresh),
             name: NSWorkspace.didWakeNotification, object: nil)
         refresh()
@@ -369,6 +457,12 @@ struct Dashboard: View {
         button.toolTip = store.error.isEmpty ? "Geprüft " + (store.checked?.formatted(date: .omitted, time: .shortened) ?? "–") + (colored ? " · Ungelesene Buchungen" : "") : store.error
     }
 
+    @objc private func localeChanged() {
+        Money.resetFormatters()
+        store.objectWillChange.send()
+        if store.profiles.isEmpty { refresh() } else { updateTitle() }
+    }
+
     @objc func refresh() { store.refresh() }
     @objc func openSite() { if let url = store.base { NSWorkspace.shared.open(url) } }
     @objc func quit() { NSApp.terminate(nil) }
@@ -383,7 +477,7 @@ struct Dashboard: View {
         if panel.isShown { panel.close(); if !right { return } }
         if right {
             let menu = NSMenu()
-            for (name, action) in [("Einstellungen …", #selector(preferences)), ("Aktualisieren", #selector(refresh)), ("Im Browser öffnen", #selector(openSite)),
+            for (name, action) in [("Einstellungen…", #selector(preferences)), ("Aktualisieren", #selector(refresh)), ("Im Browser öffnen", #selector(openSite)),
                                    ("Bank Sinatra beenden", #selector(quit))] {
                 menu.addItem(withTitle: name, action: action, keyEquivalent: "").target = self
             }
