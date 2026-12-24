@@ -34,6 +34,11 @@ def main():
     if not pending and deadline and deadline <= now:
         weekly_due.update(site.WEEKLY)
 
+    paused_readers = set()
+    if site.BUNDLE_WEEKLY:
+        from statement_batch import PAUSE_SETTLED, paused_readers as settled_pauses
+        paused_readers = settled_pauses(PAUSE_SETTLED)
+
     def plan(name, module, *, reader=None, weekly=None, paused=False):
         if not name or (weekly and weekly not in site.WEEKLY):
             return
@@ -48,7 +53,15 @@ def main():
         if doc and doc['reader'] == 'Trade Republic':
             auth = portal_trade_republic.DOCUMENT_AUTH
         required = next_at = hours = None
-        if weekly and planning.session_ready(weekly):
+        if paused_readers:
+            label = {site.MILES: site.CARD_READER, site.SUTOR: 'Sutor', site.HALL: 'Schwäbisch Hall',
+                     site.AMEX: 'Amex', site.AMAZON: 'Amazon Visa'}.get(name)
+            if module == fints_sync:
+                label = site.ACCOUNT_READER
+            if label in paused_readers:
+                weekly = label
+                paused = True
+        if weekly in site.WEEKLY and planning.session_ready(weekly):
             reader = site.COMMANDS[weekly][-1]
             weekly = None
         if weekly:
@@ -64,7 +77,7 @@ def main():
             # One missed slot is harmless. Only require the last slot at least a day ago.
             required = max((t for t in times if t <= now - grace - timedelta(minutes=25)), default=None)
             next_at = next_ais if reader == 'ais' else min((t for t in times if t > now), default=None)
-        if reader == 'fints':
+        if reader == 'fints' and not weekly:
             rhythm = 'ca. ' + rhythm if slots else 'Manuell'
         plans[name] = dict(rhythm=rhythm, renew_at=access.get(ais_banks.get(name)) if reader == 'ais' else None,
                            auth=module.DATA_AUTH, documents=auth if doc else None,

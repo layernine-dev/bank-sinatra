@@ -19,6 +19,13 @@ def weekly_deadline():
     import provider_settings as site
     from datetime import datetime, timedelta, timezone
     now = datetime.now(timezone.utc)
+    if site.BUNDLE_WEEKLY:
+        # Automatic reads must not postpone the owner's document collection.
+        state = json.loads(site.STATE.read_text()) if site.STATE.exists() else {}
+        started = state.get('started_at')
+        if not started:
+            return now
+        return datetime.fromtimestamp(started, timezone.utc) + timedelta(hours=site.WEEKLY_HOURS)
     stamps = []
     for reader, source in site.WEEKLY.items():
         if session_ready(reader):
@@ -54,6 +61,11 @@ def account_start_due():
 def weekly_reads():
     import provider_settings as site
     from datetime import datetime, timezone
+    if site.BUNDLE_WEEKLY:
+        # The batch adds paused readers and outstanding documents at confirmation.
+        if weekly_deadline() > datetime.now(timezone.utc):
+            return set()
+        return {reader for reader in site.WEEKLY if not session_ready(reader)}
     due = {reader for reader, source in [('Amex', 'amex'), ('Amazon Visa', 'amazon')]
            if site.STATE.with_name(source + '-paused').exists()}
     for reader, source in [('Sutor', 'sutor'), ('Schwäbisch Hall', 'schwaebisch')]:
