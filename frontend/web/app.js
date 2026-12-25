@@ -1086,8 +1086,11 @@ function refreshRows(result){
     const late=p&&(!Number.isFinite(age)||(p.required_since?Date.parse(a.direct.at)<Date.parse(p.required_since):age>p.hours))
     const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due||p?.paused?'Freigabe fällig':''
     const doc=p?.statement
-    const rank=late?4:issue?3:doc?.overdue?2:doc&&!doc.received&&!doc.not_expected?1:0
-    return {a,p,issue,doc,rank}
+    const missing=!!doc&&!doc.received&&!doc.not_expected
+    // A bundled document waits for the shared owner start and is not open before that.
+    const open=missing&&!(Date.parse(doc.due_at)>Date.now())
+    const rank=late?5:issue?4:open?3:missing?2:p?.due_at?1:0
+    return {a,p,issue,doc,missing,open,late,rank}
   }).sort((x,y)=>y.rank-x.rank)
 }
 async function updateRefreshBadge(){
@@ -1100,14 +1103,14 @@ async function updateRefreshBadge(){
     const open=openReads(rows).map(([n,one,many])=>counted(n,one,many))
     const label=result.schedule_stale?['Status veraltet']:open
     b.textContent=['Bankabruf',...label].join(' · ')
-    b.title=['Bankabruf',...result.schedule_stale?label:open.map(x=>x+' offen')].join(' · ')
+    b.title=['Bankabruf',...result.schedule_stale?label:open.map(x=>x+' fällig')].join(' · ')
   }catch{b.title=b.textContent='Bankabruf · Status fehlt'}
   b.setAttribute('aria-label',b.title)
 }
 // Account balances come first. Statements are counted on their own.
 function openReads(rows){
   return [[rows.filter(r=>r.issue).length,'Konto','Konten'],
-    [rows.filter(r=>r.doc&&!r.doc.received&&!r.doc.not_expected).length,'Auszug','Auszüge']].filter(([n])=>n)
+    [rows.filter(r=>r.open).length,'Auszug','Auszüge']].filter(([n])=>n)
 }
 setInterval(updateRefreshBadge,120000)
 el('bankRefresh').onclick=()=>{
@@ -1133,11 +1136,6 @@ el('bankRefresh').onclick=()=>{
     time.title=stamp(t)
     return time
   }
-  function due(t){
-    const time=relative(t)
-    time.textContent=time.textContent.replace(/^vor /,'Fällig seit ')
-    return time
-  }
   const month=new Intl.DateTimeFormat('de-DE',{month:'long',year:'numeric'})
   function period(text){
     const [,year,quarter,number]=/^(\d{4})-(Q?)(\d{1,2})$/.exec(text)||[]
@@ -1146,74 +1144,122 @@ el('bankRefresh').onclick=()=>{
   // One explanation for all icons of the table, by click, tap or keyboard.
   const tip=node('div','','infoTip')
   tip.popover='auto'
-  function hint(text){
+  function hint(text,label){
     const info=button('ⓘ',()=>{tip.textContent=text})
     info.className='infoHint'
     info.title=text
-    info.setAttribute('aria-label','Hinweis zur Freigabe')
+    info.setAttribute('aria-label',label)
     info.popoverTargetElement=tip
     info.onblur=()=>tip.hidePopover()
     return info
   }
   const times=node('div','','refreshGrid')
-  const summary=node('b')
-  const filter=button('Nur offene',()=>{onlyOpen=!onlyOpen;showPlan(latest)})
+  const summary=node('p','','refreshSummary')
   const actions=node('div','','settingActions')
   actions.append(start,message)
-  const heading=node('div','','refreshSummary')
-  heading.append(summary,filter)
   const planTitle=node('summary')
-  plan.append(planTitle,heading,times,tip)
+  plan.append(planTitle,summary,times,tip)
   plan.hidden=true
   panel.append(banner,actions,queue,history,plan)
   const live=()=>!locked&&el('popup').open&&panel.contains(start)
-  let timer,working=false,onlyOpen=false,latest,challengeId,finStarted=false,revision=0
+  let timer,working=false,latest,challengeId,finStarted=false,revision=0
+  // Accounts of one bank that share a read also share a row.
+  function planGroups(rows){
+    const groups=new Map()
+    for(const row of rows){
+      const {a,p,issue}=row
+      const key=p?.bank?JSON.stringify([p.bank,issue,p.next_at,p.due_at,p.auth,p.paused]):a.account_key||a.name
+      groups.set(key,[...groups.get(key)||[],row])
+    }
+    return [...groups.values()]
+  }
+  // The data and the statement of an account can need different approvals.
+  function approval(rows){
+    const {p}=rows[0]
+    const possible=/^(.+) möglich$/.exec(p?.auth)?.[1]
+    const automatic=!p?.auth||possible||/automatisch/i.test(p.auth)
+    const document=rows.map(r=>r.p?.documents).find(x=>x&&x!=='Gemeinsamer Login')
+    const own=p?.paused?possible||'Freigabe nötig':automatic?'':p.auth
+    const text=[own,document&&document!==own&&document+' (nur Auszug)'].filter(Boolean).join(' · ')
+    const hints=[]
+    if(possible&&!p.paused)hints.push('Manchmal verlangt die Bank auch beim Abruf der Umsätze '+
+      ({App:'eine Freigabe in ihrer App',mTAN:'einen Code per SMS',BestSign:'eine Freigabe mit BestSign'}[possible]||'eine Freigabe ('+possible+')')+'.')
+    const ends=Date.parse(p?.renew_at)
+    if(ends-Date.now()<30*86400000)hints.push('Enable Banking · Zugriff bis '+new Date(ends).toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.')
+    return {text,hints}
+  }
   function showPlan(result){
     latest=result
     const rows=refreshRows(result)
-    const open=openReads(rows).map(([n,one,many])=>counted(n,one,many)+' offen')
+    const open=openReads(rows).map(([n,one,many])=>counted(n,one,many)+' fällig')
     plan.hidden=false
-    planTitle.textContent=['Zeitplan aller Konten',...result.schedule_stale?['Status veraltet']:open.length?open:['Nichts offen']].join(' · ')
-    summary.textContent=counted(rows.length,'Konto','Konten')
-    filter.textContent=onlyOpen?'Alle anzeigen':'Nur offene'
-    filter.disabled=!open.length&&!onlyOpen
+    planTitle.textContent=['Alle Konten',...result.schedule_stale?['Status veraltet']:open.length?open:['Nichts fällig']].join(' · ')
     // The status is polled. Do not take away an explanation that is being read.
     if(tip.matches(':popover-open'))return
+    const clock=p=>p?.due_at?'':(p?.rhythm||'').replace(/^ca\. /,'')
+    const usual=rows.map(r=>clock(r.p)).find(x=>/Uhr$/.test(x))||''
+    summary.textContent=counted(rows.length,'Konto','Konten')+(usual&&' · Automatische Abrufe gegen '+usual)
     const table=node('table')
     const head=table.createTHead().insertRow()
-    for(const text of ['Konto','Kontostand','Stand','Nächster Abruf','Freigabe · Daten','Auszug','Freigabe · Auszug']){
+    for(const text of ['Konto','Stand','Nächster Abruf','Auszug','Freigabe']){
       const th=node('th',text);th.scope='col';head.append(th)
     }
     const body=table.createTBody()
-    for(const {a,p,issue,doc,rank} of rows){
-      if(onlyOpen&&!rank)continue
+    for(const group of planGroups(rows)){
+      const {p,issue,late}=group[0]
       const row=body.insertRow()
-      const name=node('th',accountLabel(a));name.scope='row';row.append(name)
-      const tone=!p?'unknown':rank===4?'error':issue?'action':'ok'
-      row.insertCell().append(node('span',issue||(p?'Aktuell':'Unbekannt'),'refreshPill '+tone))
-      row.insertCell().append(relative(a.direct.at))
-      const next=p?.next_at||p?.due_at
+      const name=node('th',group.length>1?p.bank:accountLabel(group[0].a));name.scope='row'
+      if(group.length>1){
+        const names=group.map(r=>accountLabel(r.a))
+        const small=node('small',counted(group.length,'Konto','Konten')+' ')
+        small.append(hint(names.join('\n'),'Konten anzeigen · '+p.bank))
+        name.append(small)
+      }
+      row.append(name)
+      const oldest=group.map(r=>r.a.direct.at).reduce((x,y)=>Date.parse(y)<Date.parse(x)?y:x)
+      const age=relative(oldest)
+      age.className='refreshPill '+(!p?'unknown':late?'error':issue?'late':'ok')
+      const state=row.insertCell()
+      state.append(age)
+      // Color alone does not carry the state.
+      if(issue||!p)state.append(node('small',issue||'Kein Zeitplan'))
       const slot=row.insertCell()
-      slot.append(p?.owner_required?'Manuell starten':p?.paused?'Mit Freigabe':p?.weekly_due?'Jetzt':due(next))
-      if(p?.rhythm)slot.append(node('small',p.rhythm))
-      const auth=row.insertCell()
-      // Approvals appear when they are needed. Explain a possible one on request.
-      const optional=/^(.+) möglich$/.exec(p?.auth)?.[1]
-      auth.textContent=p?.paused?'Freigabe nötig':optional||p?.auth?.includes('Automatisch')||p?.auth==='OTP automatisch'?'':p?.auth||''
-      const hints=[]
-      if(optional&&!p.paused)hints.push('Manchmal verlangt die Bank beim Abruf '+
-        ({App:'eine Freigabe in ihrer App',mTAN:'einen Code per SMS',BestSign:'eine Freigabe mit BestSign'}[optional]||'eine Freigabe ('+optional+')')+'.')
-      if(p?.renew_at)hints.push('Enable Banking · Zugriff bis '+new Date(p.renew_at).toLocaleString('de-DE',{dateStyle:'long',timeStyle:'short',timeZone:'Europe/Berlin'})+' Uhr (Berlin). Danach ist eine neue Bankfreigabe nötig.')
-      if(hints.length)auth.append(auth.textContent&&' ',hint(hints.join('\n')))
+      const waits=p?.owner_required||p?.paused||p?.weekly_due
+      slot.append(waits?'Sobald du startest':relative(p?.next_at||p?.due_at))
+      if(p?.due_at&&!waits)slot.append(node('small','Sammelabruf'))
+      else if(!waits&&p&&clock(p)!==usual)slot.append(node('small',p.rhythm))
       const receipt=row.insertCell()
-      if(doc){
-        const label=doc.not_expected?'Kein Umsatz':doc.received?'Eingegangen':doc.overdue?'Offen · überfällig':'Offen'
-        receipt.append(node('span',label,'refreshPill '+(doc.received?'ok':doc.overdue?'late':'unknown')),
-          node('small',period(doc.period)))
+      const missing=group.filter(r=>r.missing),documents=missing.length?missing:group.filter(r=>r.doc)
+      if(documents.length){
+        const {doc}=documents[0],due=documents.some(r=>r.open)
+        receipt.append(node('span',period(doc.period),'refreshPill '+(doc.received?'ok':due?'late':'unknown')))
+        const planned=missing.length&&!due&&relative(doc.due_at).textContent
+        const note=missing.length?(missing.length>1?missing.length+' fehlen':'Fehlt noch')+(planned?' · Sammelabruf '+planned:''):
+          doc.not_expected?'Kein Umsatz':''
+        if(note)receipt.append(node('small',note))
       }else receipt.textContent='–'
-      row.insertCell().textContent=p?.documents==='Gemeinsamer Login'?'':p?.documents||''
+      const {text,hints}=approval(group)
+      const auth=row.insertCell()
+      auth.textContent=text
+      if(hints.length)auth.append(text&&' ',hint(hints.join('\n'),'Hinweis zur Freigabe'))
     }
     keepFocus(times,()=>times.replaceChildren(table))
+  }
+  // Say what a start fetches from a bank and which approval it will ask for.
+  function upcoming(bank,batch){
+    const rows=refreshRows(latest)
+    const reads=rows.filter(r=>r.p?.collector===bank)
+    const documents=rows.filter(r=>r.missing&&r.doc.reader===bank)
+    const [name,what]=task(bank,batch)
+    if(!reads.length&&!documents.length)return {name,what,auth:''}
+    const parts=[]
+    if(reads.length)parts.push(bank==='Trade Republic'?'Depotbestand':'Kontostand und Umsätze')
+    if(documents.length)parts.push((documents.length>1?documents.length+' Auszüge ':'Auszug ')+
+      [...new Set(documents.map(r=>period(r.doc.period)))].join(', '))
+    const known=x=>x&&!/automatisch|Gemeinsamer Login/i.test(x)
+    const needs=[...reads.map(r=>r.p.auth),...documents.map(r=>r.p.documents)].filter(known)
+    const sure=needs.find(x=>!/ möglich$/.test(x))
+    return {name,what:parts.join(' · '),auth:sure?'Freigabe: '+sure:needs[0]?'Evtl. '+needs[0].replace(/ möglich$/,''):'Ohne Freigabe'}
   }
   function showChallenge(batch){
     if(batch?.challenge===challengeId)return
@@ -1299,10 +1345,10 @@ el('bankRefresh').onclick=()=>{
     // An earlier refused start no longer matters once a read is running.
     if(running)message.textContent=''
     start.disabled=working||!readers
-    start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':'Abruf starten'
+    start.textContent=readers?.length===0?'Speichern wiederholen':retry?'Offene erneut abrufen':readers?.length>1?'Diese '+readers.length+' Abrufe starten':'Abruf starten'
     banner.classList.toggle('needsAction',!!prompts.length)
-    let title=retry?'Letzter Abruf unvollständig':batch.status==='done'?'Letzter Abruf abgeschlossen':'Manueller Abruf'
-    let hints=[],hint=readers?'Nur die folgenden Aufgaben werden gestartet.':'Zurzeit gibt es nichts abzurufen.'
+    let title=retry?'Letzter Abruf unvollständig':'Sammelabruf'
+    let hints=[],hint='Zurzeit gibt es nichts abzurufen.'
     if(running){
       const delivery=batch.active==='delivery'
       title=prompts.length?'Freigabe nötig':delivery?'Auszüge speichern':Object.keys(active).length?'Abruf läuft':'Abruf startet …'
@@ -1310,11 +1356,19 @@ el('bankRefresh').onclick=()=>{
       hints=prompts
     }else if(retry&&readers?.length===0)hint='Die Bankabrufe sind beendet. Nur die Speicherung ist noch offen.'
     else if(retry)hint='Nur die offenen Aufgaben werden wiederholt.'
+    else if(readers){
+      const dates=refreshRows(latest).flatMap(r=>r.p?.weekly_due?[Date.now()]:[r.p?.due_at,r.missing&&r.doc.due_at].filter(Boolean).map(Date.parse))
+      const deadline=dates.length?Math.min(...dates):NaN
+      if(deadline<=Date.now())title='Sammelabruf fällig'
+      else if(deadline)title='Nächster Sammelabruf: '+new Date(deadline).toLocaleDateString('de-DE',{weekday:'long',day:'2-digit',month:'2-digit'})
+      hint='Holt die Daten und Auszüge der Banken unten. Halte deine Bank-Apps für die Freigaben bereit.'+
+        (deadline>Date.now()?' Ein früherer Start setzt den nächsten Termin neu.':'')
+    }
     if(!running&&batch.scheduled_prompt){
       title='Automatischer Abruf · Freigabe nötig'
       hints=prompts
       start.disabled=true
-    }else if(!running&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
+    }else if(retry&&batch.started_at)title+=' · '+stamp(batch.started_at*1000)
     if(!hints.length)hints=[hint]
     if(status.dataset.title!==title+hints.join()){
       status.replaceChildren(node('strong',title),...hints.map(text=>node('div',text)))
@@ -1322,12 +1376,12 @@ el('bankRefresh').onclick=()=>{
     }
     queue.replaceChildren()
     for(const bank of readers||[]){
-      const [name,what]=task(bank,batch)
+      const {name,what,auth}=running?{name:task(bank,batch)[0],what:task(bank,batch)[1]}:upcoming(bank,batch)
       const current=bank in active, prompt=current&&promptFor(bank), phase=current&&steps[active[bank].step]
       const result=batch.status==='queued'?null:results[bank]
       const failed=(running||retry)&&['failed','missing','deferred'].includes(result)
       const outcome=resultLabel(bank,result)
-      const label=current?(prompt?'Freigabe':'Läuft'):failed?outcome:running?(outcome||'Wartet'):'Bereit'
+      const label=current?(prompt?'Freigabe':'Läuft'):failed?outcome:running?(outcome||'Wartet'):auth
       const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
       const row=node('div','','readRow'+(current?' current':''))
       const info=node('div',what)
@@ -1338,7 +1392,8 @@ el('bankRefresh').onclick=()=>{
         const reason=failureText[oldLogin]||(steps[step]?'Fehler bei „'+steps[step]+'“':'Abruf nicht abgeschlossen.')
         info.append(node('small',reason))
       }
-      row.append(node('b',name),info,node('span',label,'refreshPill '+tone))
+      row.append(node('b',name),info)
+      if(label)row.append(node('span',label,'refreshPill '+tone))
       queue.append(row)
     }
     history.replaceChildren()
@@ -1351,7 +1406,7 @@ el('bankRefresh').onclick=()=>{
         const label=resultLabel(bank,result)
         history.append(node('div',name+' · '+what+' – '+(label||'Unbekannt')))
       }
-      if(history.childElementCount)history.prepend(node('b','Letzter Lauf'))
+      if(history.childElementCount)history.prepend(node('b','Letzter Lauf'+(batch.started_at?' · '+stamp(batch.started_at*1000):'')))
     }
     showChallenge(batch)
   }

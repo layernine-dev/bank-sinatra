@@ -10,7 +10,7 @@ from portal_session import auth, download, open_page, run, wait
 
 
 DATA_AUTH = 'BestSign möglich'
-DOCUMENT_AUTH = 'BestSign separat'
+DOCUMENT_AUTH = 'BestSign'
 FYRST_DOCUMENT_AUTH = 'BestSign'
 
 

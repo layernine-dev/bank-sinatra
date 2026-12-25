@@ -310,7 +310,9 @@ An optional `schedule` maps account names to display strings `rhythm`, `auth`
 and `documents`, optional flags `paused`, `owner_required`, `weekly_due`, `waiting`, optional `next_at` and either
 a `required_since` timestamp or a maximum age in `hours`. A stale projection
 returns `schedule_stale` instead. Optional `statement` contains the separate
-document `period`, `received` and `overdue` fields. Missing documents do not
+document `period`, `received` and `overdue` fields, its batch `reader` and, for a missing
+document collected with the weekly readers, `due_at`. `bank` groups accounts for display
+and `collector` names the batch reader that refreshes an account at an owner start. Missing documents do not
 change the age of the balance. Neither field authorizes a read.
 
 POST /api/v1/fints requires the exact browser Origin even for native clients.

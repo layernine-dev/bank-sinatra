@@ -11,8 +11,8 @@ import bank_transactions as bank
 from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, select, tabs, wait
 
 
-DATA_AUTH = '2FA · App'
-DOCUMENT_AUTH = 'Gemeinsame App-Freigabe'
+DATA_AUTH = 'App'
+DOCUMENT_AUTH = 'App'
 
 
 def portfolio():
