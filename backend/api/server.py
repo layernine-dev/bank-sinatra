@@ -20,6 +20,7 @@ import socket
 import sqlite3
 import ssl
 import sys
+import tempfile
 import time
 import zlib
 from urllib.parse import urlsplit, parse_qs, urlencode
@@ -541,13 +542,21 @@ class Snapshot:
             data['paypal'] = dict(data['paypal'], payments=payments)
         return data
 
-    def prefix(self, start, end, observations, row_years=None):
+    def prefix_blocks(self, start, end, observations, row_years=None):
         data = self.header(start, end)
         data['revision'] = self.revision
         data['loaded_years'] = [y for y in data['years'] if int(start) <= y <= int(end)
                                 and (row_years is None or y in row_years)]
-        blocks = [block for y in data['loaded_years'] if (block := self.part(y, observations))]
-        return b''.join([encoded(data)[:-1], b',"rows":[', b','.join(blocks), b'],"scope":'])
+        # Capture immutable parts under the lock so prewarming can compress
+        # them off-lock without copying the entire ledger first.
+        blocks = [encoded(data)[:-1], b',"rows":[']
+        separator = b''
+        for year in data['loaded_years']:
+            if block := self.part(year, observations):
+                blocks.extend((separator, block))
+                separator = b','
+        blocks.append(b'],"scope":')
+        return blocks
 
     def payload(self, scope, start, end, compressed, observations=False, row_years=None):
         key = scope, start, end, compressed, observations, row_years
@@ -559,11 +568,15 @@ class Snapshot:
                 and (observations or not self.observation_years)):
             partial, state = self.prepared
             stream = state.copy()
-            body = partial + stream.compress(suffix) + stream.flush()
+            body = b''.join((*partial, stream.compress(suffix), stream.flush()))
         else:
-            body = self.prefix(start, end, observations, row_years) + suffix
+            blocks = self.prefix_blocks(start, end, observations, row_years)
+            blocks.append(suffix)
             if compressed:
-                body = gzip.compress(body, compresslevel=1)
+                stream = zlib.compressobj(1, wbits=31)
+                blocks = [stream.compress(block) for block in blocks]
+                blocks.append(stream.flush())
+            body = b''.join(blocks)
         self.payloads[key] = body
         if len(self.payloads) > 4:
             self.payloads.popitem(last=False)
@@ -621,6 +634,8 @@ def snapshot():
         try:
             if cached is not None and cached.valid():
                 return cached
+            # Rebuilding can otherwise retain two complete generations.
+            cached = None
             cached = Snapshot(input_stamps())
             if cached.valid():
                 return cached
@@ -639,11 +654,11 @@ def prewarm():
         if current.prepared:
             return
         revision = current.revision
-        prefix = current.prefix('0001', '9999', True)
+        blocks = current.prefix_blocks('0001', '9999', True)
     # Compress immutable bytes off-lock. Each authenticated request appends
     # its own scope and finishes a private copy of this gzip stream.
     stream = zlib.compressobj(1, wbits=31)
-    partial = stream.compress(prefix)
+    partial = [stream.compress(block) for block in blocks]
     with lock:
         if cached is current and current.revision == revision and current.valid():
             current.prepared = partial, stream
@@ -719,12 +734,17 @@ def update(change, snapshot):
 
 
 def save_choices(current):
-    temp = choices.with_suffix('.tmp')
-    with temp.open('w', encoding='utf-8') as stream:
-        stream.write(json.dumps(current, ensure_ascii=False))
-        stream.flush()
-        os.fsync(stream.fileno())
-    temp.replace(choices)
+    stream = tempfile.NamedTemporaryFile('w', encoding='utf-8', dir=choices.parent, delete=False)
+    temp = Path(stream.name)
+    try:
+        with stream:
+            stream.write(json.dumps(current, ensure_ascii=False))
+            stream.flush()
+            os.fsync(stream.fileno())
+        temp.replace(choices)
+    except BaseException:
+        temp.unlink(missing_ok=True)
+        raise
     directory = os.open(choices.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(directory)
@@ -866,6 +886,10 @@ def versioned_index():
 class Server(ThreadingHTTPServer):
     # Up to Python 3.14 the default is five, which stalls bursts of parallel requests.
     request_queue_size = 128
+
+    def handle_error(self, request, client_address):
+        # Tracebacks can include private paths and request or ledger values.
+        print(f'Request failed ({type(sys.exception()).__name__})', file=sys.stderr)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -1065,6 +1089,12 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def read_body(self, size):
+        body = self.rfile.read(size)
+        if len(body) != size:
+            raise ValueError
+        return body
+
     def do_POST(self):
         origin = self.headers.get('Origin')
         if self.headers.get('Host') not in self.server.hosts or (origin != self.scheme + '://' + self.headers['Host'] and
@@ -1077,7 +1107,7 @@ class Handler(BaseHTTPRequestHandler):
             if not 0 < size <= 2097152:
                 raise ValueError
             if token and self.path == '/session':
-                supplied = parse_qs(self.rfile.read(size).decode()).get('token', [''])[0]
+                supplied = parse_qs(self.read_body(size).decode()).get('token', [''])[0]
                 if not hmac.compare_digest(supplied.encode(), token.encode()):
                     return self.login(failed=True)
                 self.send_response(303)
@@ -1093,7 +1123,7 @@ class Handler(BaseHTTPRequestHandler):
             if (self.headers.get_content_type() != 'application/json'
                     or charset is not None and str(charset).lower() != 'utf-8'):
                 return self.send_error(415)
-            change = json.loads(self.rfile.read(size))
+            change = json.loads(self.read_body(size))
             if self.path == '/api/v1/fints' and refresh_dir:
                 if origin != self.scheme + '://' + self.headers['Host']:
                     return self.send_error(403)
