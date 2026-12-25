@@ -39,7 +39,16 @@ def main():
         from statement_batch import PAUSE_SETTLED, paused_readers as settled_pauses
         paused_readers = settled_pauses(PAUSE_SETTLED)
 
-    def plan(name, module, *, reader=None, weekly=None, paused=False):
+    def statement(doc):
+        if not doc:
+            return None
+        result = {k: doc[k] for k in ('reader', 'period', 'received', 'overdue', 'not_expected')}
+        if site.BUNDLE_WEEKLY and deadline and not doc['received'] and not doc['not_expected']:
+            # Missing documents wait for the same owner start as the weekly readers.
+            result['due_at'] = (now if doc['reader'] in pending else deadline).isoformat()
+        return result
+
+    def plan(name, module, *, bank=None, reader=None, weekly=None, paused=False):
         if not name or (weekly and weekly not in site.WEEKLY):
             return
         doc = documents.get(name)
@@ -79,9 +88,9 @@ def main():
             next_at = next_ais if reader == 'ais' else min((t for t in times if t > now), default=None)
         if reader == 'fints' and not weekly:
             rhythm = 'ca. ' + rhythm if slots else 'Manuell'
-        plans[name] = dict(rhythm=rhythm, renew_at=access.get(ais_banks.get(name)) if reader == 'ais' else None,
+        plans[name] = dict(bank=bank, collector=weekly, rhythm=rhythm, renew_at=access.get(ais_banks.get(name)) if reader == 'ais' else None,
                            auth=module.DATA_AUTH, documents=auth if doc else None,
-                           statement={k: doc[k] for k in ('period', 'received', 'overdue', 'not_expected')} if doc else None,
+                           statement=statement(doc),
                            hours=hours, paused=paused, weekly_due=weekly in weekly_due,
                            owner_required=bool(module == fints_sync and planning.account_start_due()),
                            due_at=deadline.isoformat() if weekly and deadline else None,
@@ -94,9 +103,15 @@ def main():
         name = a['name']
         method = (a.get('direct') or {}).get('method')
         if method == 'PSD2':
-            plan(name, enable_banking, reader='ais')
+            plan(name, enable_banking, bank=ais_banks.get(name), reader='ais')
         elif method == 'FinTS' and name != site.MILES:
-            plan(name, fints_sync, reader='fints')
+            plan(name, fints_sync, bank='Volksbank', reader='fints')
+    # The same account read also feeds the separate viewer-only cards.
+    cards = getattr(site, 'CARD_EXPORT', None)
+    if cards and cards.exists():
+        for card in json.loads(cards.read_text())['accounts']:
+            if card['name'] not in plans:
+                plan(card['name'], fints_sync, bank='Volksbank', reader='fints')
     for name, source, module in [(site.AMAZON, 'amazon', amazon), (site.AMEX, 'amex', amex)]:
         plan(name, module, reader=source, paused=site.STATE.with_name(source + '-paused').exists()
              or (source == 'amex' and not site.STATE.with_name('amex-ready').exists()))

@@ -135,7 +135,7 @@ and missing statements into one owner confirmation. The last owner start
 sets the next reminder deadline independently of automatic data refreshes.
 A reminder can cover documents alone. An empty plan sends nothing. The
 viewer checks the archive again before confirmation and keeps completed
-readers out of retries. Use the same configuration for the planner, reminder
+readers out of retries. Missing statements count as open from that deadline. Use the same configuration for the planner, reminder
 and collector.
 
 Example systemd units for Enable Banking, saved separately as

@@ -23,7 +23,7 @@ import provider_settings as site
 from provider_settings import AIS_CONFIG as CONFIG, STORE, BANKS, PAGES
 
 DATA_AUTH = 'Automatisch'
-DKB_DOCUMENT_AUTH = '2FA · App'
+DKB_DOCUMENT_AUTH = 'App'
 CONSENT = threading.Lock()  # One authorization or code exchange at a time.
 
 
