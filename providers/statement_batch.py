@@ -11,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import traceback
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -106,7 +107,9 @@ def scheduled_delivery(bank, targets):
         if site.SYNC and b'delivered' in receipts:
             subprocess.run(site.SYNC, check=True)
     except Exception as error:
-        print(f'{bank} scheduled statement failed: {error}', file=sys.stderr)
+        # The text could contain file names or private commands. Function names locate the failed step.
+        steps = ' > '.join(frame.name for frame in traceback.extract_tb(error.__traceback__)[1:])
+        print(f'{bank} scheduled statement failed ({type(error).__name__} in {steps})', file=sys.stderr)
 
 
 def hand_over(path):

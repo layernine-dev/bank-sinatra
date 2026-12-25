@@ -543,7 +543,8 @@ def collect(transactions_only=False, optional_statement=False):
         if not optional_statement:
             raise
         # An unattended read keeps its bookings. The next slot looks for the document again.
-        print(f'Amex statement unavailable: {error}', file=sys.stderr)
+        reason = error if isinstance(error, RuntimeError) else type(error).__name__
+        print(f'Amex statement unavailable: {reason}', file=sys.stderr)
         return dict(current=current, previous=previous)
 
 
