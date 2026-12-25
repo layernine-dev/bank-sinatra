@@ -1087,8 +1087,8 @@ function refreshRows(result){
     const issue=late?'Überfällig':p?.owner_required?'Manuell starten':p?.weekly_due||p?.paused?'Freigabe fällig':''
     const doc=p?.statement
     const missing=!!doc&&!doc.received&&!doc.not_expected
-    // A bundled document waits for the shared owner start and is not open before that.
-    const open=missing&&!(Date.parse(doc.due_at)>Date.now())
+    // Scheduled reads fetch some documents. The others wait for the shared owner start.
+    const open=missing&&!doc.automatic&&!(Date.parse(doc.due_at)>Date.now())
     const rank=late?5:issue?4:open?3:missing?2:p?.due_at?1:0
     return {a,p,issue,doc,missing,open,late,rank}
   }).sort((x,y)=>y.rank-x.rank)
@@ -1233,8 +1233,8 @@ el('bankRefresh').onclick=()=>{
       if(documents.length){
         const {doc}=documents[0],due=documents.some(r=>r.open)
         receipt.append(node('span',period(doc.period),'refreshPill '+(doc.received?'ok':due?'late':'unknown')))
-        const planned=missing.length&&!due&&relative(doc.due_at).textContent
-        const note=missing.length?(missing.length>1?missing.length+' fehlen':'Fehlt noch')+(planned?' · Sammelabruf '+planned:''):
+        const planned=missing.length&&!due&&!doc.automatic&&relative(doc.due_at).textContent
+        const note=missing.length?(missing.length>1?missing.length+' fehlen':'Fehlt noch')+(planned?' · Sammelabruf '+planned:doc.automatic?' · kommt automatisch':''):
           doc.not_expected?'Kein Umsatz':''
         if(note)receipt.append(node('small',note))
       }else receipt.textContent='–'
@@ -1249,7 +1249,7 @@ el('bankRefresh').onclick=()=>{
   function upcoming(bank,batch){
     const rows=refreshRows(latest)
     const reads=rows.filter(r=>r.p?.collector===bank)
-    const documents=rows.filter(r=>r.missing&&r.doc.reader===bank)
+    const documents=rows.filter(r=>r.missing&&!r.doc.automatic&&r.doc.reader===bank)
     const [name,what]=task(bank,batch)
     if(!reads.length&&!documents.length)return {name,what,auth:''}
     const parts=[]

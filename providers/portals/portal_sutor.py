@@ -6,6 +6,7 @@ import re
 import provider_settings as site
 from amazon import amount
 from portal_session import auth, download, login_marker, open_page, publish, run, sign_in, wait
+from statement_batch import scheduled_delivery, scheduled_targets
 
 
 DATA_AUTH = 'Automatisch'
@@ -72,8 +73,14 @@ def sutor(*, documents=True):
     if sum(Decimal(r['value']) for r in snapshot['positions']) != total:
         raise ValueError('Sutor overview and holdings disagree')
     publish(site.SUTOR, total, [], sutor_positions=snapshot)
-    if not documents:
-        return
+    if documents:
+        sutor_statement()
+    elif missing := scheduled_targets('Sutor'):
+        with scheduled_delivery('Sutor', missing):
+            sutor_statement()
+
+
+def sutor_statement():
     run("await page.evaluate(()=>[...document.links].find(e=>e.innerText==='Postfach').click());return true")
     wait("location.pathname==='/postfach.html'&&document.body.innerText.includes('Depotauszug per')")
     info = run("""return await page.evaluate(()=>[...document.links].find(e=>e.innerText.includes('Depotauszug per')).closest('tr').innerText)""")

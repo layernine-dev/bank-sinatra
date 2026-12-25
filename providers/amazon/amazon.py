@@ -18,6 +18,7 @@ from urllib.request import urlopen
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
 import provider_settings as site
 import bank_transactions as bank
+from statement_batch import scheduled_delivery, scheduled_targets
 
 ORIGIN = 'https://kunden.openbankpay.com'
 LOGIN = ORIGIN + '/amazon/login'
@@ -284,6 +285,9 @@ def collect(with_statement):
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         if with_statement and (targets is None or site.AMAZON in targets):
             statement()
+        elif not with_statement and (missing := scheduled_targets('Amazon Visa')):
+            with scheduled_delivery('Amazon Visa', missing):
+                statement()
     finally:
         # Leave the dedicated profile's session intact for transaction-only reads.
         close(tab)

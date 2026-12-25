@@ -17,6 +17,7 @@ sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().pare
 import provider_settings as site
 import bank_transactions as bank
 from amazon import amount
+from statement_batch import scheduled_delivery, scheduled_targets
 
 
 DATA_AUTH = 'Automatisch · App bei Bedarf'
@@ -59,11 +60,16 @@ def content(pdf):
 
 
 def publish(data):
+    snapshot = window(data)
+    statement(data)
+    store(snapshot)
+
+
+def statement(data):
     day = date.fromisoformat(data['day'])
     pdf = base64.b64decode(data['pdf'], validate=True)
     if not pdf.startswith(b'%PDF-') or b'%%EOF' not in pdf[-1024:]:
         raise ValueError('Invalid Amex PDF')
-    snapshot = window(data)
     target = Path(f'{day} American Express.pdf')
     if target.exists() and target.read_bytes() != pdf:
         # Amex regenerates PDF metadata on each download, also for a file staged by the setup.
@@ -71,7 +77,6 @@ def publish(data):
         if not text.strip() or text != content(target.read_bytes()):
             raise ValueError('Conflicting Amex statement')
     bank.write(target, pdf, 0o600)
-    store(snapshot)
 
 
 def store(snapshot):
@@ -115,9 +120,10 @@ def main():
             raise SystemExit(75)
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         documents = start is not None and (targets is None or site.AMEX in targets)
+        missing = scheduled_targets('Amex') if start is None else {}
         # Without a completed setup the device is not registered and a login asks for approval.
         if start is not None or (site.CARD_LOGIN and ready.exists()):
-            if documents:
+            if documents or missing:
                 mode = '--statements'
             credentials = json.loads(site.CARDS.read_text())
             payload = dict(start=start or 'automatic', amex_user=credentials['amex_user'], amex_password=credentials['amex_password'])
@@ -163,6 +169,9 @@ def main():
             snapshot = window(data)
             store(snapshot)
             print(len(snapshot['transactions']), 'Amex transactions from active session')
+            if data.get('pdf') and data['day'][:7] in missing.values():
+                with scheduled_delivery('Amex', missing):
+                    statement(data)
         else:
             publish(data)
             ready.touch(mode=0o600)

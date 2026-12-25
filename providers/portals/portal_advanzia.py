@@ -9,7 +9,7 @@ from amazon import MONTHS, amount
 from portal_session import SessionExpired, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
 
 
-DATA_AUTH = 'App möglich'
+DATA_AUTH = 'App'
 DOCUMENT_AUTH = 'Gemeinsamer Login'
 
 
