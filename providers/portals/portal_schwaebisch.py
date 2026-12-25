@@ -5,6 +5,7 @@ import time
 import provider_settings as site
 from amazon import amount
 from portal_session import auth, command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
+from statement_batch import scheduled_delivery, scheduled_targets
 
 
 HALL = 'https://www.schwaebisch-hall.de'
@@ -83,8 +84,14 @@ def hall(*, documents=True):
  const t=tables[0]
  return {header:t.parentElement.previousElementSibling.innerText.trim(),rows:[...t.rows].map(r=>[...r.cells].map(c=>c.innerText.trim()))}
 })"""))
-    if not documents:
-        return
+    if documents:
+        hall_statement()
+    elif missing := scheduled_targets('Schwäbisch Hall'):
+        with scheduled_delivery('Schwäbisch Hall', missing):
+            hall_statement()
+
+
+def hall_statement():
     run("await page.evaluate(()=>document.querySelector('.js-mailbox').click());return true")
     wait("document.querySelector('.messages-list a')")
     info = run(r"""return await page.evaluate(()=>{

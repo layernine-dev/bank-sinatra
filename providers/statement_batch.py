@@ -1,5 +1,6 @@
 """Monthly statement collection. Only a fresh button press starts a bank dialog."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir, contextmanager
 import fcntl
 import grp
 import hashlib
@@ -10,6 +11,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import traceback
 import threading
 import time
 from datetime import date, datetime, timezone
@@ -69,9 +71,55 @@ def paused_readers(minimum_age=0):
     return result
 
 
+def automatic_document(item):
+    """Scheduled reads fetch it. After a week without success the owner batch offers it as well."""
+    return item['reader'] in site.SCHEDULED_DOCUMENTS and not item['overdue']
+
+
 def missing_documents():
     return {item['reader'] for item in site.STATEMENT_PLAN().values()
-            if not item['received'] and not item.get('not_expected')}
+            if not item['received'] and not item.get('not_expected') and not automatic_document(item)}
+
+
+def scheduled_targets(bank):
+    """Missing documents that a scheduled read of this bank may fetch without an approval."""
+    if bank not in site.SCHEDULED_DOCUMENTS or not site.STATEMENT_PLAN:
+        return {}
+    try:
+        return {name: item['period'] for name, item in site.STATEMENT_PLAN().items()
+                if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f'{bank} statement plan unavailable ({type(error).__name__})', file=sys.stderr)
+        return {}
+
+
+@contextmanager
+def scheduled_delivery(bank, targets):
+    """Collect in a private folder and deliver at once. A failure never invalidates the finished data read."""
+    os.environ['BANK_STATEMENT_TARGETS'] = json.dumps(targets)
+    try:
+        # Outside PRIVATE, where an owner batch would claim the files.
+        with tempfile.TemporaryDirectory(prefix='bank-statement-') as folder:
+            with chdir(folder):
+                yield
+            receipts = [hand_over(path) for path in sorted(Path(folder).glob('*.pdf'))]
+        print(f'{bank} scheduled statements: {receipts.count(b"delivered")} delivered', flush=True)
+        if site.SYNC and b'delivered' in receipts:
+            subprocess.run(site.SYNC, check=True)
+    except Exception as error:
+        # The text could contain file names or private commands. Function names locate the failed step.
+        steps = ' > '.join(frame.name for frame in traceback.extract_tb(error.__traceback__)[1:])
+        print(f'{bank} scheduled statement failed ({type(error).__name__} in {steps})', file=sys.stderr)
+
+
+def hand_over(path):
+    with path.open('rb') as f:
+        receipt = subprocess.check_output(
+            (site.PUBLISH or [sys.executable, str(Path(__file__).absolute())]) + ['publish', path.name],
+            stdin=f, cwd='/').strip()
+    if receipt not in (b'delivered', b'duplicate'):
+        raise ValueError('Missing publication receipt')
+    return receipt
 
 
 def remind(state, prepare=False, *, preview=False):
@@ -401,11 +449,7 @@ def collect(state):
         errors.append(f'{bank}: staged statement missing before delivery')
     for path in staged_paths:
         try:
-            with path.open('rb') as f:
-                receipt = subprocess.check_output(
-                    (site.PUBLISH or [sys.executable, sys.argv[0]]) + ['publish', path.name], stdin=f).strip()
-            if receipt not in (b'delivered', b'duplicate'):
-                raise ValueError('Missing publication receipt')
+            receipt = hand_over(path)
             bank = delivery.pop(delivery_key(path), None)
             if bank is not None:
                 if receipt == b'delivered':

@@ -524,7 +524,7 @@ def open_page(url):
     return target
 
 
-def collect(transactions_only=False):
+def collect(transactions_only=False, optional_statement=False):
     run("""await page.evaluate(()=>document.querySelector('a[href*="/activity/statements"]').click());return true""")
     wait("document.body.innerText.includes('Abrechnungen bis')")
     run("""await page.evaluate(()=>[...document.links].find(x=>x.innerText==='Aktuelle Transaktionen').click());return true""")
@@ -537,6 +537,18 @@ def collect(transactions_only=False):
     previous = rows()
     if transactions_only:
         return dict(current=current, previous=previous)
+    try:
+        return dict(current=current, previous=previous, **download_statement())
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        if not optional_statement:
+            raise
+        # An unattended read keeps its bookings. The next slot looks for the document again.
+        reason = error if isinstance(error, RuntimeError) else type(error).__name__
+        print(f'Amex statement unavailable: {reason}', file=sys.stderr)
+        return dict(current=current, previous=previous)
+
+
+def download_statement():
     run("""await page.evaluate(()=>[...document.links].find(x=>x.innerText==='PDF-Abrechnungen').click());return true""")
     wait("document.body.innerText.includes('Abrechnungen bis')")
     DOWNLOADS.mkdir(mode=0o700, exist_ok=True)
@@ -554,8 +566,7 @@ def collect(transactions_only=False):
             pdf = files[0].read_bytes()
             if pdf.startswith(b'%PDF-') and b'%%EOF' in pdf[-1024:]:
                 files[0].unlink()
-                return dict(current=current, previous=previous, day=files[0].name[:10],
-                            pdf=base64.b64encode(pdf).decode())
+                return dict(day=files[0].name[:10], pdf=base64.b64encode(pdf).decode())
         time.sleep(1)
     raise RuntimeError('Amex PDF download missing or ambiguous')
 
@@ -579,7 +590,7 @@ def read(credentials, *, transactions_only):
             login(credentials)
             save_session()
         print(f"Amex auth={source}", file=sys.stderr, flush=True)
-        data = collect(transactions_only)
+        data = collect(transactions_only, credentials.get('start') == 'automatic')
         save_session()  # Amex rotates cookies during the visit; keep the newest ones.
         return data
     finally:
@@ -618,7 +629,9 @@ def main():
         if credentials != {} and credentials.get('start') != 'batch' and not (
                 site.CARD_LOGIN and credentials.get('start') == 'automatic'):
             raise SystemExit('Unexpected credentials for Amex session read')
-    elif (not isinstance(credentials, dict) or credentials.get('start') not in ('batch', 'setup')
+    elif (not isinstance(credentials, dict)
+          or credentials.get('start') not in ('batch', 'setup')
+          and not (site.CARD_LOGIN and credentials.get('start') == 'automatic')
           or not all(isinstance(credentials.get(key), str) and credentials[key]
                      for key in ('amex_user', 'amex_password'))):
         raise SystemExit('Amex statements require an authorized wrapper request')

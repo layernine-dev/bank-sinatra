@@ -23,6 +23,7 @@ def main():
     import amazon, amex, enable_banking, fints_sync, vr_statements
     import portal_advanzia, portal_miles, portal_raisin, portal_schwaebisch, portal_sutor, portal_trade_republic
 
+    from statement_batch import automatic_document
     documents = site.STATEMENT_PLAN() if site.STATEMENT_PLAN else {}
     access = {bank: until.isoformat() for bank, until, _ in enable_banking.renewals()}
     ais_banks = {**dict.fromkeys(site.DKB_ACCOUNTS, 'DKB'), site.FYRST: 'FYRST',
@@ -39,11 +40,13 @@ def main():
         from statement_batch import PAUSE_SETTLED, paused_readers as settled_pauses
         paused_readers = settled_pauses(PAUSE_SETTLED)
 
-    def statement(doc):
+    def statement(doc, paused):
         if not doc:
             return None
         result = {k: doc[k] for k in ('reader', 'period', 'received', 'overdue', 'not_expected')}
-        if site.BUNDLE_WEEKLY and deadline and not doc['received'] and not doc['not_expected']:
+        if not paused and automatic_document(doc):
+            result['automatic'] = not doc['received'] and not doc['not_expected']
+        elif site.BUNDLE_WEEKLY and deadline and not doc['received'] and not doc['not_expected']:
             # Missing documents wait for the same owner start as the weekly readers.
             result['due_at'] = (now if doc['reader'] in pending else deadline).isoformat()
         return result
@@ -90,7 +93,7 @@ def main():
             rhythm = 'ca. ' + rhythm if slots else 'Manuell'
         plans[name] = dict(bank=bank, collector=weekly, rhythm=rhythm, renew_at=access.get(ais_banks.get(name)) if reader == 'ais' else None,
                            auth=module.DATA_AUTH, documents=auth if doc else None,
-                           statement=statement(doc),
+                           statement=statement(doc, paused),
                            hours=hours, paused=paused, weekly_due=weekly in weekly_due,
                            owner_required=bool(module == fints_sync and planning.account_start_due()),
                            due_at=deadline.isoformat() if weekly and deadline else None,

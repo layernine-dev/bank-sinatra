@@ -311,7 +311,7 @@ and `documents`, optional flags `paused`, `owner_required`, `weekly_due`, `waiti
 a `required_since` timestamp or a maximum age in `hours`. A stale projection
 returns `schedule_stale` instead. Optional `statement` contains the separate
 document `period`, `received` and `overdue` fields, its batch `reader` and, for a missing
-document collected with the weekly readers, `due_at`. `bank` groups accounts for display
+document collected with the weekly readers, `due_at`. `automatic` marks a missing document that scheduled reads fetch. `bank` groups accounts for display
 and `collector` names the batch reader that refreshes an account at an owner start. Missing documents do not
 change the age of the balance. Neither field authorizes a read.
 

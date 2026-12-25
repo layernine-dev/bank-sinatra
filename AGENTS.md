@@ -24,7 +24,8 @@ approvals. Scheduled reads may request an approval and wait for the owner
 when explicitly enabled in private settings. For scheduled portal logins
 use `SCHEDULED_PORTAL_LOGINS` with `tr` (remembered device PIN only) or
 `raisin`. Pause an unconfirmed login until an owner read. Keep interactive
-document collection owner-started. FinTS uses the private settings
+document collection owner-started. `SCHEDULED_DOCUMENTS` allows documents only
+for readers whose scheduled login needs no approval. FinTS uses the private settings
 `SCHEDULED_ACCOUNT_HKTAN` and `SCHEDULED_CARD_HKTAN` and stops on a challenge.
 Verify a changed reader with one regular read on the owner's installation where
 the owner's private instructions allow it. Otherwise do not contact a bank. Never

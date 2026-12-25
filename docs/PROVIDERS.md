@@ -42,7 +42,8 @@ Account selectors are unset in the distribution.
   statement batch. It requires the same bank login, BestSign and the Ardia browser.
   It selects statements by masked card suffix and date, then signs out.
 * Schedule `amazon.py --transactions` only with a dedicated browser profile. It
-  opens the transaction view without opening documents. With the private
+  opens the transaction view and leaves documents alone unless
+  [scheduled documents](#scheduled-documents) are enabled. With the private
   opt-in `CARD_LOGIN`, the registered profile can sign in again on expiry.
   Only enable this for logins that do not initiate an approval.
   The collector closes its own tab and leaves the profile session intact.
@@ -146,11 +147,22 @@ the owner explicitly opts in through `SCHEDULED_PORTAL_LOGINS`. The supported
 entries are `tr` for PIN entry on a remembered device and `raisin` for a stored
 login. A bank may request an app confirmation or SMS. The reader waits up to
 three minutes for the owner. Enter a requested SMS code in the batch viewer.
-An unconfirmed login stays paused until a successful owner login. No timer
-collects documents or supplies an approval on the owner's behalf.
+An unconfirmed login stays paused until a successful owner login. These reads
+never collect documents, and no timer supplies an approval on the owner's behalf.
+
+### Scheduled documents
+
+The private `SCHEDULED_DOCUMENTS` tuple lets scheduled reads also fetch missing
+statements where the same unattended login suffices. It supports `Amazon Visa`,
+`Amex`, `Sutor` and `Schwäbisch Hall` and needs `STATEMENT_PLAN`. The default is
+empty. A read opens the document area only while a statement is missing and
+delivers it through `PUBLISH` at once. A failed document leaves the finished
+data read valid and is tried again at the next slot. The owner batch offers
+these documents only when the reader is paused or the statement is overdue.
 
 For scheduled data with automatic sign-in, use `portals.py sutor --transactions` or
-`portals.py schwaebisch --transactions`. Neither opens the mailbox. The
+`portals.py schwaebisch --transactions`. Neither opens the mailbox
+without [scheduled documents](#scheduled-documents). The
 optional private `hall_paid()` predicate can skip an already booked month.
 Both sign in on every run. `sutor-unconfirmed` and `schwaebisch-unconfirmed`
 beside `STATE` count sign-ins that the portal did not confirm. The first one
@@ -330,8 +342,9 @@ Never infer holdings from a valuation.
 
 Configure TR_ACCOUNT as the unique portfolio account name and TR_LOGIN as an
 owner-only JSON file containing phone (German international format) and pin
-(strings). Register `portals.py tr` under Trade Republic only in the interactive
-batch. The English web portal requires app approval. The reader checks the displayed portfolio total against the position
+(strings). Register `portals.py tr` under Trade Republic in the interactive
+batch. Schedule only `portals.py tr --scheduled`, see [automation](MODULES.md#automation-and-approvals).
+The English web portal can require app approval for a PIN login. The reader checks the displayed portfolio total against the position
 values and reads share quantities from each position. The implied price is
 the observed position value divided by shares, dated on the observation day.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
@@ -348,7 +361,7 @@ checks the account IBAN and statement end date before staging a PDF.
 
 ## Sutor
 
-The owner-started Sutor reader verifies the active contract's holdings, totals
+The Sutor reader verifies the active contract's holdings, totals
 and zero separate cash before publishing either the balance or positions.
 Both use the same observation time. The positions file is written first next
 to `INVENTORY` as sutor-positions.json. The two file replacements are independent.
@@ -362,8 +375,8 @@ the holdings on its own date.
 ## Adapter contract
 
 Run these commands from the assembled release. Each portal reader exposes
-a no-argument function registered in `portals.py`. The dispatcher checks the
-owner-started batch, serializes browser access and closes tabs it opened.
+a function registered in `portals.py`. The dispatcher checks the owner-started
+batch or scheduled mode, serializes browser access and closes tabs it opened.
 The shared `portal_session.py` handles browser operations, prompts and publishing.
 Use the same command names in the private configuration after upgrades.
 

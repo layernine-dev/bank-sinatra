@@ -9,7 +9,8 @@ Use the [provider guide](PROVIDERS.md) for private files, commands and approval
 steps. Values in backticks are settings or commands in the assembled release.
 Portal names below are arguments to `portals.py`. Register interactive commands
 in `COMMANDS` under the exact reader label used by the statement planner.
-Only a fresh owner request may launch them. Keep one binding per account and
+Only a fresh owner request may launch them. Separate scheduled commands run
+unattended as listed under [automation](#automation-and-approvals). Keep one binding per account and
 one publisher across readers. Configure [operations](OPERATIONS.md) once.
 
 ## Shared inputs and access methods
@@ -32,7 +33,7 @@ one publisher across readers. Configure [operations](OPERATIONS.md) once.
 | PayPal | Enable Banking plus `PAYPAL_WINDOW` and the writer's `paypal` path. Set `WALLET_LABEL` for schedule display. | Wallet entries are evidence only. Verify the expense appears once on its funding account within the same profile. |
 | Volksbank | FinTS for selected accounts. Set `VR_NAME` and use `vr_statements.py` for requested statements. Configure loan intervals separately. | Check closed-month coverage and the account and closing date of annual reports. |
 | Miles & More | Use FinTS card credentials, `MILES`, `MILES_ENABLED`, `MILES_LOGIN` and `MILES_COMMAND`. For PDFs also select portal `miles` and BestSign. | Verify the card window, signed amounts, statement suffix and date. Serialize readers sharing the login. |
-| Amazon Visa | Set `AMAZON`, Openbank credentials and browser profile. Use `amazon.py --transactions` for scheduled reads and `amazon.py` for statements. | Verify relative dates, card balance, settlements and pause state after an unconfirmed login. |
+| Amazon Visa | Set `AMAZON`, Openbank credentials and browser profile. Use `amazon.py --transactions` for scheduled reads, including statements with `SCHEDULED_DOCUMENTS`, and `amazon.py` in the owner batch. | Verify relative dates, card balance, settlements and pause state after an unconfirmed login. |
 | Amex | Set `AMEX`, `AMEX_COMMAND` and the private card settings. Follow the [Amex instructions](PROVIDERS.md#interactive-readers-and-amex-setup) to register the device. | Verify readiness, pending versus booked charges and PDF coverage before scheduling `amex.py --transactions`. |
 | Trade Republic | Select Enable Banking for cash and portal `tr` for holdings and documents. Follow the [board and transaction skill](../skills/bank-sinatra-trade-republic/SKILL.md). | Check available and booked cash separately, descriptions, categories, portfolio and both report types. |
 | Advanzia | Set `ADVANZIA` and card credentials. Register portal `advanzia`. | Check balance and closed-month statement. Confirm whether the period had activity before reporting a missing PDF. |
@@ -40,10 +41,32 @@ one publisher across readers. Configure [operations](OPERATIONS.md) once.
 | Sutor | Set `SUTOR` and portal `sutor`. Select quarterly statements if applicable. | Check position totals, statement quarter and the latest successful portal observation. |
 | Schwäbisch Hall | Set `HALL` and portal `schwaebisch`. Choose the contract and annual statement interval. | Match the contract, balance, movements and last completed statement year. |
 
-For Advanzia, Raisin and Trade Republic use only `--session-only` for
-unattended portal reuse. Sutor and Schwäbisch Hall support `--transactions`.
-Check each reader's login prerequisites in [Providers](PROVIDERS.md). An expired
-session or approval request belongs in the owner flow.
+## Automation and approvals
+
+This is the observed behavior of a registered setup. A bank can still ask for
+an approval at any time. Update this table and the reader's `DATA_AUTH` and
+`DOCUMENT_AUTH` together when a bank changes. Record automation for every new
+module here.
+
+| Module | Balances and bookings | Statements |
+| --- | --- | --- |
+| DKB, FYRST, PayPal, Trade Republic cash | Automatic through Enable Banking until the consent expires. | See the rows below. PayPal supplies none. |
+| DKB mailbox | – | Owner start with app approval. |
+| FYRST mailbox | – | Owner start with BestSign. |
+| Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. A challenge pauses the reader. | Owner start with the same FinTS login. |
+| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. A challenge pauses the reader. | Owner start with BestSign in the card portal. |
+| Amazon Visa | Automatic with `CARD_LOGIN`, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
+| Amex | Automatic with `CARD_LOGIN` after device registration. A CAPTCHA can pause it. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
+| Sutor | Automatic with the stored login, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
+| Schwäbisch Hall | Automatic with a generated one-time code. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
+| Raisin | Automatic with `raisin` in `SCHEDULED_PORTAL_LOGINS`. An SMS code is possible. | None. |
+| Trade Republic portfolio | Automatic with `tr` in `SCHEDULED_PORTAL_LOGINS` while the device is remembered. The PIN login can ask for app approval. A request for the phone number needs an owner start. | Owner start with app approval. |
+| Advanzia | Owner start. Every login requires app approval and the session expires within hours. | Same login. |
+
+`portals.py NAME --scheduled` follows these policies for Advanzia, Raisin and
+Trade Republic, `--transactions` for Sutor and Schwäbisch Hall. See
+[Providers](PROVIDERS.md#interactive-readers-and-amex-setup). An expired session
+or approval request belongs in the owner flow.
 
 ## Shared outputs
 

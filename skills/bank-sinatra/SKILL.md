@@ -113,6 +113,8 @@ challenge during setup, browsing or reconciliation. Configure scheduled
 portal logins only with explicit owner consent to possible app or SMS requests.
 Use `--scheduled` with the private `SCHEDULED_PORTAL_LOGINS` allowlist for
 remembered-device PIN entry (`tr`) or saved credentials (`raisin`).
+Offer `SCHEDULED_DOCUMENTS` for readers whose unattended login also reaches
+the statements. Follow the [automation table](../../docs/MODULES.md#automation-and-approvals).
 Require an explicit owner start for interactive collection. Never automate a
 payment or retry a rejected approval.
 
@@ -167,7 +169,7 @@ with the bundled planner to combine every outstanding statement and paused
 data source in one owner interaction, even if only statements are due. Match the statement
 period independently of the collection date. A completed command with no
 matching PDF leaves the document eligible for the next confirmed batch.
-Use provider authentication metadata for the two columns. Set
+Use provider authentication metadata for both approvals. Set
 `READ_GRACE_HOURS` separately from the reader cadence.
 Publish the [schedule](../../docs/API.md#optional-owner-started-fints-refresh)
 atomically to `BANK_REFRESH_DIR/schedule` at least every ten minutes. Point
