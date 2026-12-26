@@ -279,7 +279,14 @@ window.bankCategories=(()=>{
     }
     for(const rule of data.filters||[])add(rule.category,{type:'filter',rule})
     data.ownerRules?.forEach((rule,i)=>add(rule.category,{type:'owner',rule,i}))
-    for(const [r] of merchantGroups().groups.values())if(r.rule)add(r.rule,{type:'merchant',r})
+    // Only existing rules need a badge. Group all potential matches when
+    // opening the rule editor, not on every new ledger.
+    const seen=new Set()
+    for(const r of data.rows){
+      if(!r.can_rule||!r.rule_id||informational(r)||seen.has(r.rule_id))continue
+      seen.add(r.rule_id)
+      if(r.rule)add(r.rule,{type:'merchant',r})
+    }
     return groups
   }
   function ownerList(box,entries,expanded){

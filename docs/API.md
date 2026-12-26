@@ -59,6 +59,20 @@ Bind each encrypted part to its schema, scope, kind, year and hash using
 authenticated additional data. Save the manifest and parts atomically and
 remove obsolete parts. Write responses do not include these hashes.
 
+On the initial request only, the viewer uses
+`/api/v1/version?observations=1&recent=1`. The optional `recent` object
+contains `accounts`, `profiles`, `fints_refresh` and `pages` from the same
+revision. Each page contains up to 32 rows in ledger order for the profile
+at the same index. Without profiles there is one page for all accounts.
+Older servers may omit this object. Requests without both options keep
+the usual version response.
+
+Show only the active profile's page, clearly labelled as recent bookings.
+Keep this page in memory and separate from year parts, counts, charts,
+filter results and edits. The viewer can open details and copy a selection
+while history loads. Apply pending read marks only after the complete
+ledger confirms the same scope, revision and unambiguous row keys.
+
 ## GET /api/v1/data?year=YYYY
 
 The year is always required and selects bookings and PayPal payments.
@@ -79,9 +93,19 @@ row_years returns the usual full selection. A stale revision returns 409.
 Verify scope and revision before combining parts. Group by the first four
 characters of booking_date and preserve server order inside each year.
 Concatenate in the order of years (descending), then set loaded_years to
-years. Never display a partial view. On a race, get a new version and retry
+years. Never present incomplete year parts as a ledger. On a race, get a new version and retry
 once before falling back to a complete fetch. After a write check the fresh
 manifest before persisting a partial update.
+
+The response is a single JSON object. Clients using a normal JSON parser
+can ignore the optional `Bank-Sinatra-Rows: years-v1` header. It signals
+an LF after the opening bracket of `rows`, then one LF-terminated line
+per nonempty booking year. Each line after the first year starts with
+the separating comma. An empty selection has a blank line. The final
+line closes the array and supplies the scope. A streaming client can parse
+one year at a time during download. Check the complete document, scope,
+revision and requested years before using or storing the rows.
+
 For a value-date search request all booking years (`0001` through `9999`)
 and filter by value date on the client. Current
 balances, coverage, holdings, valuation history and rules are independent

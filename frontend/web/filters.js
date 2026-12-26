@@ -358,7 +358,9 @@ window.createBankFilters = function(root, onChange){
       for(const key of categoryFields)fields[key].closest('label').hidden=!categoriesEnabled()
       const rows=data.rows
       for(const key of ['currency','source']){
-        const values=[...new Set(rows.map(r=>r[key]).filter(Boolean))].sort()
+        const present=new Set()
+        for(const row of rows)if(row[key])present.add(row[key])
+        const values=[...present].sort()
         options(fields[key],[['',key==='source'?'Alle Quellen':'Alle Währungen'],...values.map(v=>[v,key==='source'?sourceLabel(v):v])])
       }
       const categories=new Map()
