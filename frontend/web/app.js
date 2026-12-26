@@ -167,7 +167,7 @@ window.addEventListener('storage',event=>{
   if(!locked&&event.key==='bank-sinatra.view')adoptPrefs()
 })
 let unboundDepot=false
-let data,account='',accountKey='',category=[],filter='all',year=new Date().getFullYear()
+let data,opening,account='',accountKey='',category=[],filter='all',year=new Date().getFullYear()
 let shown=[],sort='booking_date',direction=-1,cursor=-1,anchor=-1
 const selected=new Set()
 function popup(title){
@@ -213,7 +213,7 @@ function lockPage(ownerChanged=false){
   clearTimeout(confirmWrite)
   accountsByKey.clear()
   profile=members=undefined
-  authVersion=data=undefined
+  authVersion=data=opening=undefined
   account=accountKey=''
   category=[]
   drill=null
@@ -258,7 +258,7 @@ async function request(endpoint,signal,body){
   if(!response.ok)throw Object.assign(Error('Request failed'),{status:response.status})
   return response
 }
-async function versionForOwner(signal,scope=data?.scope){
+async function versionForOwner(signal,scope=(data||opening)?.scope){
   const version=checkedOwner(await (await request('version',signal)).json(),scope)
   if(version.version!==1||typeof version.scope!=='string'||!version.scope||
      typeof version.revision!=='string'||!version.revision)throw Error('Missing version')
@@ -282,11 +282,44 @@ function sameContent(version,previous){
   return years&&previous?.scope===version.scope&&previous.header===version.header&&
     Object.keys(previous.parts||{}).length===years.length&&years.every(y=>previous.parts?.[y]===version.parts[y])
 }
+// Parse completed booking years during transfer. The enclosing object, owner
+// and revision are checked before any of these rows are handed to the UI.
+async function decodeHistory(response){
+  if(response.headers.get('Bank-Sinatra-Rows')!=='years-v1'||!response.body?.getReader)return response.json()
+  const reader=response.body.getReader(),decoder=new TextDecoder('utf-8',{fatal:true})
+  const rows=[]
+  let header,tail=''
+  try{
+    while(true){
+      const {done,value}=await reader.read()
+      if(done)break
+      const chunk=decoder.decode(value,{stream:true})
+      let start=0
+      for(let end=chunk.indexOf('\n');end>=0;end=chunk.indexOf('\n',start)){
+        const line=tail+chunk.slice(start,end)
+        if(header===undefined)header=line
+        else if(line){
+          if(rows.length&&line[0]!==',')throw Error('Missing booking separator')
+          const block=JSON.parse('['+(rows.length?line.slice(1):line)+']')
+          for(const row of block)rows.push(row)
+        }
+        start=end+1
+        tail=''
+      }
+      tail+=chunk.slice(start)
+    }
+    const snapshot=JSON.parse(header+tail+decoder.decode())
+    if(!Array.isArray(snapshot.rows)||snapshot.rows.length)throw Error('Unexpected booking layout')
+    snapshot.rows=rows
+    return snapshot
+  }finally{reader.releaseLock()}
+}
 async function requestSnapshot(signal,version,missing,pin=true){
   let endpoint='data?year='+String(year).padStart(4,'0')+'&from_year=0001&to_year=9999'
   if(pin)endpoint+='&revision='+encodeURIComponent(version.revision)
   if(missing)endpoint+='&row_years='+missing.join(',')
-  return checkedOwner(await (await request(endpoint,signal)).json(),version.scope)
+  const response=await request(endpoint,signal)
+  return checkedOwner(await (pin?decodeHistory(response):response.json()),version.scope)
 }
 function checkSnapshot(snapshot,version,years,requested){
   if(!matchesVersion(snapshot,version)||!Array.isArray(snapshot.rows)||!sameYears(snapshot.years,years)||
@@ -318,9 +351,49 @@ async function assemble(version,years,signal){
   }
   return {...header,scope:version.scope,revision:version.revision,rows,loaded_years:header.years.slice()}
 }
+// The first page belongs to the online version response. It never participates
+// in year assembly, aggregation, edits or storage.
+function showRecent({version,scope,revision},page){
+  if(!Array.isArray(page.accounts)||el('search').value)return
+  const profiles=page.profiles||[]
+  const index=Math.max(0,profiles.findIndex(p=>p.name===prefs.profile))
+  const rows=page.pages?.[index]
+  if(!Array.isArray(rows)||!rows.length)return
+  opening={version,scope,revision,profiles,accounts:page.accounts,seen:new Set()}
+  resolveProfile()
+  shown=rows.filter(inProfile)
+  recentStatus()
+  setOpening(true)
+  profileBar()
+  accountList()
+  el('bankRefresh').hidden=!page.fints_refresh
+  el('title').textContent='Alle Konten'
+  el('balance').replaceChildren(...totals(profileAccounts().flatMap(a=>a.balances||[])))
+  el('caption').textContent=counted(profileAccounts().length,'Konto','Konten')+' · Aktuelle Kontostände'
+  el('chart').replaceChildren(node('span','Verlauf wird geladen …'))
+  el('chart').classList.toggle('reserve',prefs.chart??!phone.matches)
+  el('year').replaceChildren(new Option('Alle Jahre','all'))
+  document.querySelector('main').inert=false
+  table(null)
+}
+function recentStatus(){
+  listStatus=el('search').value?'Die Suche startet, sobald der Verlauf vollständig ist.':
+    'Neueste Buchungen · Gesamter Verlauf wird geladen …'
+  announce(listStatus)
+}
+function setOpening(on){
+  document.querySelector('main').toggleAttribute('data-opening',on)
+  for(const item of document.querySelectorAll('aside,.toolbar,.modes,#settings,#bankRefresh,#head'))
+    item.inert=on
+}
 async function loadSnapshot(signal,force){
   let version=await versionForOwner(signal)
   signal.throwIfAborted()
+  if(version.recent){
+    const page=version.recent
+    delete version.recent
+    if(!data&&!opening)showRecent(version,page)
+  }
   if(!force&&(matchesVersion(data,version)||sameContent(version,authVersion))){
     const changed=authVersion.revision!==version.revision||!authVersion.parts
     data.revision=version.revision
@@ -364,6 +437,12 @@ async function loadSnapshot(signal,force){
   bankCache.schedule(version,snapshot)
   delete el('info').dataset.offline
   const initial=!data
+  const recent=opening
+  if(recent){
+    checkedOwner(snapshot,recent.scope)
+    opening=undefined
+    setOpening(false)
+  }
   authVersion=version
   data=snapshot
   if(!data.years.includes(year))year=data.years[0]||year
@@ -380,7 +459,11 @@ async function loadSnapshot(signal,force){
   sidebar()
   document.querySelector('main').inert=false
   if(initial)showFailure('')
-  render(initial)
+  const same=recent&&matchesVersion(recent,version)&&!el('search').value&&
+    [...selected].every(i=>byKey.get(shown[i].key))
+  render(initial&&!same)
+  if(recent?.seen.size&&matchesVersion(recent,version))
+    setRead([...recent.seen].map(key=>byKey.get(key)).filter(Boolean),true)
   return true
 }
 function follows(base,result){
@@ -507,7 +590,11 @@ async function synchronize(change,requested,background){
       change&&error.status?'Die Änderung konnte nicht gespeichert werden. Bitte prüfe die Auswahl.':
       change?'Ob die Änderung gespeichert wurde, ist unklar. Bitte prüfe die Auswahl.':
       'Daten derzeit nicht erreichbar. Neuer Versuch in Kürze.',info,!saved)
-    if(!data)showFailure('Daten derzeit nicht erreichbar. Bitte prüfe die Verbindung zum Server.')
+    if(!data){
+      document.querySelector('main').inert=true
+      if(opening)opening.seen.clear()
+      showFailure('Daten derzeit nicht erreichbar. Bitte prüfe die Verbindung zum Server.')
+    }
     return false
   }finally{
     clearTimeout(timer)
@@ -554,9 +641,10 @@ function accountLabel(a){
   const alias=accountsByKey.get(a.account_key)?.display_name
   if(alias)return alias
   const name=a.account||a.name
-  if(!name||data.accounts.filter(x=>x.name===name).length<2)return name
+  const {accounts}=data||opening
+  if(!name||accounts.filter(x=>x.name===name).length<2)return name
   const group=path(a.group_path||[])
-  const peers=data.accounts.filter(x=>x.name===name&&path(x.group_path||[])===group)
+  const peers=accounts.filter(x=>x.name===name&&path(x.group_path||[])===group)
   const suffix=peers.length>1?' #'+(1+peers.findIndex(x=>x.account_key===a.account_key)):''
   return [name+suffix,group].filter(Boolean).join(' · ')
 }
@@ -569,11 +657,13 @@ function profileColumn(k){
   return categoriesEnabled()||!['category','assignment'].includes(k)
 }
 function resolveProfile(){
+  const source=data||opening
   accountsByKey.clear()
-  for(const a of data.accounts)accountsByKey.set(a.account_key,a)
-  profile=data.profiles?.find(p=>p.name===prefs.profile)||data.profiles?.[0]
+  for(const a of source.accounts)accountsByKey.set(a.account_key,a)
+  profile=source.profiles?.find(p=>p.name===prefs.profile)||source.profiles?.[0]
   members=profile?new Set(profile.accounts):null
   for(const id of ['tree','breakdown'])el(id).hidden=!categoriesEnabled()
+  for(const b of filterButtons)if(['open','pairs'].includes(b.dataset.filter))b.hidden=!categoriesEnabled()
   if(!categoriesEnabled()){
     category=[]
     if(['open','pairs'].includes(filter))filter='all'
@@ -582,10 +672,10 @@ function resolveProfile(){
   }
 }
 function inProfile(item){
-  return !members||(item.account_key?members.has(item.account_key):profile===data.profiles[0])
+  return !members||(item.account_key?members.has(item.account_key):profile===(data||opening).profiles[0])
 }
 function profileAccounts(){
-  return profile?profile.accounts.map(key=>accountsByKey.get(key)).filter(Boolean):data.accounts
+  return profile?profile.accounts.map(key=>accountsByKey.get(key)).filter(Boolean):(data||opening).accounts
 }
 function leaveAccount(){
   if(accountKey)setRead(data.rows.filter(r=>r.account_key===accountKey),true)
@@ -599,12 +689,13 @@ function activateProfile(next){
 }
 function profileBar(){
   const nav=el('profiles')
-  if(nav.childElementCount!==(data.profiles?.length||0))nav.replaceChildren()
-  nav.hidden=!data.profiles?.length
+  const {profiles}=data||opening
+  if(nav.childElementCount!==(profiles?.length||0))nav.replaceChildren()
+  nav.hidden=!profiles?.length
   if(nav.hidden)return
   const unread=new Map()
-  for(const r of data.rows)if(!r.read&&!informational(r))unread.set(r.account_key,(unread.get(r.account_key)||0)+1)
-  for(const [index,p] of data.profiles.entries()){
+  if(data)for(const r of data.rows)if(!r.read&&!informational(r))unread.set(r.account_key,(unread.get(r.account_key)||0)+1)
+  for(const [index,p] of profiles.entries()){
     const b=nav.children[index]||button(p.name)
     b.textContent=p.name
     b.classList.toggle('active',p===profile)
@@ -655,7 +746,7 @@ function accountList(){
   const nav=el('accounts')
   nav.replaceChildren()
   function add(parent,name,balances=[],updated,key='',label=name,unbound=false){
-    const depot=data.holdings?.some(d=>matchesDepot(d,name,key,unbound))
+    const depot=data?.holdings?.some(d=>matchesDepot(d,name,key,unbound))
     const b=button('',()=>{
       if(accountKey!==key)leaveAccount()
       unboundDepot=unbound
@@ -681,7 +772,7 @@ function accountList(){
   const groups=new Map()
   const accountsInProfile=profileAccounts()
   const standalone=new Set()
-  for(const d of data.holdings||[]){
+  for(const d of data?.holdings||[]){
     if(!inProfile(d)||accountsInProfile.some(a=>matchesDepot(d,a.name,a.account_key,false)))continue
     const key=JSON.stringify([!!d.unbound,d.account_key,d.account])
     if(standalone.has(key))continue
@@ -861,7 +952,7 @@ function describeSelection(panel){
     panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',value(r,'purpose')))
     if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
-    if(r.pair&&!summary){
+    if(r.pair&&!summary&&!opening){
       const other=byKey.get(r.pair_key)
       const title=(r.category[0]==='Umbuchungen'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
       panel.append(other?button(title,()=>{
@@ -894,7 +985,7 @@ function describeSelection(panel){
     }
     panel.append(fields)
   }
-  if(summary)return
+  if(summary||opening)return
   if(!categoriesEnabled()){
     const read=rows.some(x=>!x.read)
     panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
@@ -1057,7 +1148,9 @@ document.onkeydown=e=>{
     el('search').select()
     return
   }
-  if(!data||el('list').hidden||e.target.matches('select,input')&&!(e.target===el('search')&&e.key==='ArrowDown'))return
+  if(!data&&!opening||el('list').hidden||e.target.matches('select,input')&&!(e.target===el('search')&&e.key==='ArrowDown'))return
+  if(opening&&(e.target===el('search')&&e.target.value||
+     !['ArrowDown','ArrowUp','Escape'].includes(e.key)&&!(mod&&e.key.toLowerCase()==='c')))return
   if(mod&&e.key.toLowerCase()==='c'&&selected.size&&!window.getSelection()?.toString()){
     e.preventDefault()
     copyRows([...selected].sort((a,b)=>a-b).map(i=>shown[i]))
@@ -1478,7 +1571,7 @@ el('year').onchange=()=>{
   advanced.selectYear(year,requested==='all')
   filterChanged()
 }
-el('search').oninput=()=>render()
+el('search').oninput=()=>opening?recentStatus():render()
 el('resetFilters').onclick=clearFilters
 el('clear').onclick=()=>{category=[];render()}
 

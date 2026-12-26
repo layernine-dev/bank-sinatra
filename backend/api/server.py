@@ -400,6 +400,7 @@ class Snapshot:
         self.payloads.clear()
         self.prepared = None
         self.header_hash = None
+        self.recent_rows = None
         self.overviews = {}
         self.revision = secrets.token_hex(16)
 
@@ -408,6 +409,25 @@ class Snapshot:
 
     def version(self, scope):
         return dict(version=1, scope=scope, revision=self.revision)
+
+    def recent(self):
+        """A separate first page for each profile, never a partial year or a cache part."""
+        if self.recent_rows is None:
+            profiles = self.data.get('profiles') or []
+            membership = {key: i for i, p in enumerate(profiles) for key in p['accounts']}
+            pages = [[] for _ in range(len(profiles) or 1)]
+            remaining = len(pages)
+            for row in self.data['rows']:
+                page = pages[membership.get(row.get('account_key'), 0)]
+                if len(page) < 32:
+                    page.append(row)
+                    if len(page) == 32:
+                        remaining -= 1
+                        if not remaining:
+                            break
+            self.recent_rows = pages
+        return dict(accounts=self.data['accounts'], profiles=self.data.get('profiles'),
+                    pages=self.recent_rows, fints_refresh=bool(refresh_dir))
 
     def overview(self, all_unread=False, monthly=False):
         month = date.today().isoformat()[:7] if monthly else None
@@ -549,13 +569,16 @@ class Snapshot:
                                 and (row_years is None or y in row_years)]
         # Capture immutable parts under the lock so prewarming can compress
         # them off-lock without copying the entire ledger first.
-        blocks = [encoded(data)[:-1], b',"rows":[']
+        # LF is whitespace in JSON and is escaped inside strings. Give the
+        # viewer a parse boundary after each complete, nonempty year without
+        # changing the document shape or maintaining a second gzip stream.
+        blocks = [encoded(data)[:-1], b',"rows":[\n']
         separator = b''
         for year in data['loaded_years']:
             if block := self.part(year, observations):
                 blocks.extend((separator, block))
-                separator = b','
-        blocks.append(b'],"scope":')
+                separator = b'\n,'
+        blocks.append(b'\n],"scope":')
         return blocks
 
     def payload(self, scope, start, end, compressed, observations=False, row_years=None):
@@ -657,7 +680,7 @@ def prewarm():
         blocks = current.prefix_blocks('0001', '9999', True)
     # Compress immutable bytes off-lock. Each authenticated request appends
     # its own scope and finishes a private copy of this gzip stream.
-    stream = zlib.compressobj(1, wbits=31)
+    stream = zlib.compressobj(5, wbits=31)
     partial = [stream.compress(block) for block in blocks]
     with lock:
         if cached is current and current.revision == revision and current.valid():
@@ -894,6 +917,8 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 20
+    # Headers and response bytes are separate writes, including on reused connections.
+    disable_nagle_algorithm = True
     protocol_version = 'HTTP/1.1'
     error_message_format = """<!doctype html><html lang="de"><meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -963,13 +988,15 @@ class Handler(BaseHTTPRequestHandler):
                     return False
         return False
 
-    def send(self, body, mime='application/json', *, compressed=False, status=200, immutable=False):
+    def send(self, body, mime='application/json', *, compressed=False, status=200, immutable=False, year_blocks=False):
         if not compressed and len(body) > 1024 and self.accepts_gzip():
             body = gzip.compress(body, compresslevel=1)
             compressed = True
         self.send_response(status, cache='private, max-age=31536000, immutable' if immutable else 'no-store')
         if compressed:
             self.send_header('Content-Encoding', 'gzip')
+        if year_blocks:
+            self.send_header('Bank-Sinatra-Rows', 'years-v1')
         self.send_header('Vary', 'Accept-Encoding')
         self.send_header('Content-Type', mime if mime.startswith('font/') else mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
@@ -1040,13 +1067,18 @@ class Handler(BaseHTTPRequestHandler):
                 result['next_at'] = None
             return self.send(encoded(result))
         if url.path == '/api/v1/version':
+            recent = self.observations and parse_qs(url.query, keep_blank_values=True).get('recent') == ['1']
+            key = hmac.digest(cache_secret, b'cache:' + self.scope.encode(), 'sha256')
             try:
                 with lock:
-                    version = snapshot().manifest(self.scope, self.observations)
+                    current = snapshot()
+                    version = current.manifest(self.scope, self.observations)
+                    if recent:
+                        version['recent'] = current.recent()
+                    body = encoded(dict(version, cache_key=base64.b64encode(key).decode()))
             except Changed:
                 return self.send_error(503)
-            key = hmac.digest(cache_secret, b'cache:' + self.scope.encode(), 'sha256')
-            return self.send(encoded(dict(version, cache_key=base64.b64encode(key).decode())))
+            return self.send(body)
         if url.path in ('/data', '/api/v1/data'):
             query = parse_qs(url.query, keep_blank_values=True)
             year = query.get('year', [''])[0]
@@ -1079,7 +1111,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_error(409)
             except (Changed, OSError, sqlite3.Error):
                 return self.send_error(503)
-            self.send(body, compressed=compressed)
+            self.send(body, compressed=compressed, year_blocks=True)
         elif url.path == '/inter.ttf' and os.environ.get('BANK_FONT'):
             self.asset(Path(os.environ['BANK_FONT']), 'font/ttf', url.query)
         elif url.path == '/':

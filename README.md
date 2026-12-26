@@ -104,6 +104,11 @@ storage or Web Crypto simply requires a fresh download. Browsing an offline
 export still requires the local viewer to be running. Use a private browser
 profile. Preferences and cached data belong to each origin separately.
 
+During startup you can inspect and copy recent bookings from the active
+profile. Search, filters, charts and editing use the complete history.
+An early selection marks a booking as read only after the viewer confirms
+the same ledger revision and a unique match.
+
 The distribution includes local daisyUI and Tailwind CSS styles. Keep both
 MIT notices in `daisy.css` when redistributing it.
 

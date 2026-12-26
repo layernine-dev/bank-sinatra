@@ -99,8 +99,9 @@ function discardTransactions(){
 let labelAccounts,accountLabels=new WeakMap()
 function display(row,k){
   if(k==='account'){
-    if(labelAccounts!==data.accounts){
-      labelAccounts=data.accounts
+    const accounts=(data||opening).accounts
+    if(labelAccounts!==accounts){
+      labelAccounts=accounts
       accountLabels=new WeakMap()
     }
     let label=accountLabels.get(row)
@@ -114,16 +115,28 @@ function display(row,k){
 function searchDay(d){
   return d?d.slice(8)+'.'+d.slice(5,7)+'.'+d.slice(0,4):''
 }
+// Words cannot occur in a German euro amount. Keep other currency symbols
+// searchable and format amounts only for terms the plain index missed.
+const searchMoney=new WeakMap()
+function moneyMatches(r,term){
+  if(r.currency==='EUR'&&/[a-zäöüß]/i.test(term))return false
+  let text=searchMoney.get(r)
+  if(text===undefined){
+    const amount=euros(r.amount,r.currency).toLowerCase()
+    text=amount+' '+amount.replaceAll('.','')
+    searchMoney.set(r,text)
+  }
+  return text.includes(term)
+}
 function searchText(r){
   const cached=searchable.get(r)
   if(cached!==undefined)return cached
-  // Find the raw decimal as well as the displayed form, with or without grouping.
-  const amount=String(r.amount),formattedAmount=euros(r.amount,r.currency)
+  const amount=String(r.amount)
   const purpose=value(r,'purpose'),booking=value(r,'booking_text')
   const sameDate=r.value_date===r.booking_date
   const text=[r.account,accountsByKey.get(r.account_key)?.display_name,r.name,r.purpose,purpose===r.purpose?'':purpose,r.booking_text,booking===r.booking_text?'':booking,
     r.booking_date,searchDay(r.booking_date),sameDate?'':r.value_date,sameDate?'':searchDay(r.value_date),
-    amount,amount.replace('.',','),formattedAmount,formattedAmount.replaceAll('.',''),r.currency,path(r.category),
+    amount,amount.replace('.',','),r.currency,path(r.category),
     r.counterparty_account,r.counterparty_bank,r.comment,r.end_to_end_reference,r.mandate_reference,
     r.creditor_id,r.return_reason,r.source,r.sources,r.enriched_by,value(r,'source'),value(r,'status'),value(r,'assignment')].join(' ').toLowerCase()
   searchable.set(r,text)
@@ -248,7 +261,7 @@ function filterRows(held){
     }
     if(collect){
       const text=searchText(r)
-      if(q.length===1?!text.includes(q[0]):!q.every(word=>text.includes(word)))continue
+      if(!q.every(word=>text.includes(word)||moneyMatches(r,word)))continue
       collect.push(r)
     }
     if(informational(r)){
@@ -556,6 +569,7 @@ function mount(i){
   })
   read.className='read'
   read.tabIndex=-1
+  read.disabled=!!opening
   if(!informational(r)){
     readButton(read,r)
     cell.append(read)
@@ -576,6 +590,7 @@ function mount(i){
       tag.dataset.tone=tone(r.category)
       // Enter opens it from the grid. A tab stop per row would never end.
       tag.tabIndex=-1
+      tag.disabled=!!opening
       tag.title=r.category.length?text:r.category_optional?'Laut Profil ist keine Kategorie nötig':'Kategorie zuordnen'
       td.replaceChildren(tag)
     }
@@ -722,6 +737,10 @@ function mark(indices=mounted.keys()){
 const plannedReads=new Map()
 let waitingRead
 function setRead(rows,read){
+  if(opening){
+    if(read)for(const r of rows)if(!r.read&&!informational(r))opening.seen.add(r.key)
+    return
+  }
   const state=r=>plannedReads.get(r.key)?.read??r.read
   read??=rows.some(r=>!state(r))
   const keys=rows.filter(r=>r&&byKey.get(r.key)&&!informational(r)&&state(r)!==read).map(r=>r.key)

@@ -7,7 +7,7 @@ window.bankCache=(()=>{
   const secure=window.isSecureContext&&!!crypto.subtle
   const controller=new AbortController()
   const timeout=setTimeout(()=>controller.abort(),30000)
-  let early=fetch('/api/v1/version?observations=1',{
+  let early=fetch('/api/v1/version?observations=1&recent=1',{
     cache:'no-store',mode:'same-origin',redirect:'error',signal:controller.signal
   }).catch(()=>null).finally(()=>clearTimeout(timeout))
   let encrypted=secure?transaction('readonly',store=>store.getAll()).catch(()=>[]):null
@@ -77,8 +77,15 @@ window.bankCache=(()=>{
   function fingerprint(version,slot){
     return slot==='header'?version.header:version.parts[slot]
   }
+  // Give input and paint a turn between years. The crypto operations are
+  // asynchronous, but turning a year's worth of JSON into objects is not.
+  function background(){
+    return window.scheduler?.postTask?scheduler.postTask(()=>{},{priority:'background'}):
+      new Promise(resolve=>setTimeout(resolve,0))
+  }
   async function decode(secret,version,record,slot,hash){
     const bytes=await crypto.subtle.decrypt(params(version,record.iv,slot,hash),secret,record.body)
+    if(slot!=='manifest')await background()
     return JSON.parse(decoder.decode(bytes))
   }
   async function restore(version){
@@ -150,6 +157,8 @@ window.bankCache=(()=>{
     const years=Object.keys(version.parts)
     let groups
     async function encode(id,slot,hash,value){
+      if(slot!=='manifest')await background()
+      if(stale())return
       const iv=crypto.getRandomValues(new Uint8Array(12))
       const body=await crypto.subtle.encrypt(params(version,iv,slot,hash),secret,encoder.encode(JSON.stringify(value)))
       return {id,iv,body}
