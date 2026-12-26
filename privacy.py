@@ -74,7 +74,8 @@ def check_index():
                 or path.name in ('banking_site.py', 'access-token') or path.name.startswith('.env')
                 or name not in {'.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.gitignore',
                                 'menubar/build.sh', 'menubar/Menu.swift', 'menubar/Overview.swift', 'menubar/package.blood', 'menubar/src/menu.blood',
-                                'LICENSE', 'distribution.txt', 'examples/writer.example', '.github/workflows/privacy.yml'}
+                                'LICENSE', 'distribution.txt', 'examples/writer.example',
+                                '.github/workflows/privacy.yml', '.github/dependabot.yml'}
                 and path.suffix not in {'.py', '.md', '.css', '.js', '.html', '.svg'}):
             raise SystemExit('Unexpected path or file type in the index. Review staged files locally.')
         content = git('cat-file', 'blob', digest)
