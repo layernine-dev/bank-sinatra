@@ -139,10 +139,24 @@ def raisin(*, session_only=False, scheduled=False):
           if(location.origin!=='https://www.raisin.com')throw Error('origin')
           document.querySelector('a[href*="account-transactions"]').click()
         });return true""")
-        wait("location.pathname==='/de-de/account-transactions/'&&document.querySelector('tr td')")
-        raisin_data(run(r"""return await page.evaluate(()=>{
+        # A separate pending section can load first. Only the booked section
+        # may feed publish(), which marks every transaction as booked.
+        booked = r"""()=>{
+          const tables=[...document.querySelectorAll('table')].filter(table=>{
+            if(!table.offsetWidth||!table.querySelector('tbody td'))return false
+            for(let section=table.parentElement;section;section=section.parentElement){
+              const text=section.innerText
+              if(/vorgemerkte\s+Umsätze/i.test(text))return false
+              if(/gebuchte\s+Umsätze/i.test(text))return true
+            }
+            return false
+          })
+          return tables.length===1?tables[0]:null
+        }"""
+        wait(f"location.pathname==='/de-de/account-transactions/'&&({booked})()")
+        raisin_data(run("return await page.evaluate(()=>{const table=(" + booked + r""")()
  if(location.origin!=='https://www.raisin.com'||location.pathname!=='/de-de/account-transactions/')throw Error('origin')
- const rows=[...document.querySelectorAll('tr')].filter(e=>e.offsetWidth).map(e=>[...e.cells].map(c=>c.innerText.trim()))
+ const rows=[...table.querySelectorAll('tbody tr')].filter(e=>e.offsetWidth).map(e=>[...e.cells].map(c=>c.innerText.trim()))
  return {total:document.body.innerText.split('Raisin-Konto:')[1].trim().split('\n')[0],rows}
 })"""))
     finally:
