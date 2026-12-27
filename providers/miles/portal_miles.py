@@ -108,6 +108,14 @@ def mailbox(origin, login, username, password, collect):
     overview = "document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]')?.offsetWidth"
 
     def enter(field, key):
+        site.batch_step('mailboxInput')
+        wait(f'''(()=>{{
+          const input=document.querySelector('input[name={field}]')
+          if(!input||input.disabled||!input.offsetWidth)return false
+          input.scrollIntoView({{block:"center",behavior:"instant"}})
+          const box=input.getBoundingClientRect()
+          return document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===input
+        }})()''')
         value = json.loads(login.read_text())[key]
         run(f"""if(await page.evaluate(()=>location.origin)!=={json.dumps(origin)})throw Error('origin')
           await page.fill('input[name={field}]',{json.dumps(value)})

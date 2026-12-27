@@ -73,6 +73,10 @@ if __name__ == '__main__':
                 if provider in reusable:
                     ready.touch(mode=0o600)
             print(f'{provider} read=complete', flush=True)
+        except session.BrowserCommandError as error:
+            if error.code in ('covered', 'element_replaced', 'not_found'):
+                site.batch_step('browser_' + error.code)
+            raise
         finally:
             for tab in reversed(session.owned):
                 if tab in session.tabs():

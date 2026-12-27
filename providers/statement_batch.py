@@ -285,8 +285,10 @@ def own_folder(bank):
 def lane(bank):
     """Readers in one lane run one after another, because they share a login or a working directory."""
     command = [Path(part).name for part in COMMANDS[bank]]
-    if '--miles' in command or command[-2:] == ['portals.py', 'miles']:
-        return 'miles'
+    # Portal tabs share browser focus during input. Keep the card reader
+    # with its mailbox as they also share a login.
+    if 'portals.py' in command or '--miles' in command:
+        return 'portals'
     return bank if own_folder(bank) else 'shared'
 
 

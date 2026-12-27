@@ -22,6 +22,12 @@ provider: str
 owned = []
 
 
+class BrowserCommandError(RuntimeError):
+    def __init__(self, action, code):
+        super().__init__(f'{provider} browser command failed: {action} ({code})')
+        self.code = code
+
+
 def command(*args, script=None):
     p = subprocess.run(CLI + ['--session', 'banking-' + provider, 'browse', *args, '--json'],
                        input=script, cwd='/var/tmp', capture_output=True, text=True, timeout=60)
@@ -33,7 +39,7 @@ def command(*args, script=None):
             code = None
         if not isinstance(code, str) or not re.fullmatch('[a-zA-Z_]{1,48}', code):
             code = f'exit {p.returncode}'
-        raise RuntimeError(f'{provider} browser command failed: {args[0]} ({code})')
+        raise BrowserCommandError(args[0], code)
     return json.loads(p.stdout.strip().split('\n')[-1])['data']
 
 
