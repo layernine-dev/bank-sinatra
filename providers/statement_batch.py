@@ -376,6 +376,7 @@ def collect(state):
         with guard:
             state['running'].append(bank)
             show_running()
+        automatic = False
         try:
             minimum = MIN_PDFS.get(bank, 1)
             if type(minimum) is not int or minimum < 0:
@@ -397,7 +398,9 @@ def collect(state):
                 # rechecks the actual archive, independently of this run's PDF count.
                 minimum = 0
             if not site.STATEMENT_PLAN or missing or reader or bank in balances:
+                automatic = bool(site.STATEMENT_PLAN and bank in site.WEEKLY and not missing)
                 read(COMMANDS[bank], env, folder)
+                automatic = False
             files = [] if reader else [p for p, info in staged(folder).items() if before.get(p) != info]
             with guard:
                 if len(files) < minimum:
@@ -412,6 +415,11 @@ def collect(state):
                 if bank == 'Amex' and not AMEX_READY.exists():
                     finish(bank, 'paused', 'paused')
                     print(f'Amex paused after unsuccessful collection: {error}', file=sys.stderr)
+                elif automatic and STATE.with_name(COMMANDS[bank][-1] + '-session').exists():
+                    # The data timer retries technical failures. Do not request
+                    # another owner start or claim that a document was collected.
+                    finish(bank, 'no_new')
+                    print(f'Portal read deferred to schedule ({type(error).__name__})', file=sys.stderr)
                 elif site.STATEMENT_PLAN and bank not in balances:
                     # Keep an unavailable document eligible without blocking the next balance batch.
                     finish(bank, 'no_new')

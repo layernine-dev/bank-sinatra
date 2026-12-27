@@ -49,29 +49,26 @@ if __name__ == '__main__':
             raise SystemExit(75)
         try:
             if session_only or refresh:
+                configured = provider in ('tr', 'raisin') and provider in site.SCHEDULED_PORTAL_LOGINS
+                # A browser failure after submission can hide a successful login.
+                # Probe the session without resubmitting credentials.
+                probing = session.pending_login().exists()
                 try:
-                    if refresh and provider in ('tr', 'raisin') and provider in site.SCHEDULED_PORTAL_LOGINS:
+                    if refresh and configured and not probing:
                         readers[provider](scheduled=True)
                     else:
                         readers[provider](session_only=True)
                 except session.SessionExpired:
-                    ready.unlink(missing_ok=True)
+                    if probing and ready.exists():
+                        raise RuntimeError('Previous portal login still unconfirmed') from None
+                    if refresh or not configured:
+                        session.require_owner()
                     session.auth('login-required')
-                    sys.exit(0)
-                except RuntimeError:
-                    if ready.exists():
-                        raise
-                    # An interrupted or unconfirmed login stays paused, even across a restart.
-                    session.auth('owner-required')
                     sys.exit(0)
             elif scheduled:
                 readers[provider](documents=False)
             else:
-                if provider in reusable:
-                    ready.unlink(missing_ok=True)
                 readers[provider]()
-                if provider in reusable:
-                    ready.touch(mode=0o600)
             print(f'{provider} read=complete', flush=True)
         except session.BrowserCommandError as error:
             if error.code in ('covered', 'element_replaced', 'not_found'):

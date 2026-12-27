@@ -137,8 +137,8 @@ For each enabled portal register `portals.py` with exactly one of `tr`, `miles`,
 Portal reads close their own tabs and leave the profile signed in.
 After an owner read, `portals.py advanzia --session-only`, `portals.py raisin --session-only`
 and `portals.py tr --session-only` can refresh data in an existing session.
-They never submit credentials or request approval. A login screen clears the
-reader's `-session` marker beside `STATE` until the next successful owner read.
+They never submit credentials or request approval. A session probe cannot
+disable a configured scheduled login merely because its session expired.
 Advanzia reuses the archived statement. A new PDF requires an owner read.
 The journal records the authentication path separately from read completion.
 
@@ -147,8 +147,13 @@ the owner explicitly opts in through `SCHEDULED_PORTAL_LOGINS`. The supported
 entries are `tr` for PIN entry on a remembered device and `raisin` for a stored
 login. A bank may request an app confirmation or SMS. The reader waits up to
 three minutes for the owner. Enter a requested SMS code in the batch viewer.
-An unconfirmed login stays paused until a successful owner login. These reads
-never collect documents, and no timer supplies an approval on the owner's behalf.
+A missed challenge, rejected login or a required login outside the configured
+policy stops unattended sign-in. Technical failures exit unsuccessfully for
+monitoring and leave the data timer eligible to retry. If submission may have
+succeeded, the `-login-pending` marker restricts retries to session probes.
+A confirmed dashboard clears it. An unresolved probe fails for monitoring
+without resubmitting credentials. Interactive documents remain owner-started.
+No timer supplies an approval on the owner's behalf.
 
 ### Scheduled documents
 
