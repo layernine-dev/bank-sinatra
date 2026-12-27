@@ -66,7 +66,8 @@ module here.
 `portals.py NAME --scheduled` follows these policies for Advanzia, Raisin and
 Trade Republic, `--transactions` for Sutor and Schwäbisch Hall. See
 [Providers](PROVIDERS.md#interactive-readers-and-amex-setup). An expired session
-or approval request belongs in the owner flow.
+can use the configured sign-in policy. Missed approvals need the owner.
+Technical failures remain eligible for scheduled recovery and monitoring.
 
 ## Shared outputs
 

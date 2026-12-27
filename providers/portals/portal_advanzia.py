@@ -5,6 +5,7 @@ import json
 import subprocess
 import time
 import provider_settings as site
+import portal_session as session
 from amazon import MONTHS, amount
 from portal_session import SessionExpired, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
 
@@ -75,6 +76,7 @@ def advanzia(*, session_only=False):
         if run("return await page.evaluate(()=>location.hostname==='id.gebuhrenfrei.com')"):
             if session_only:
                 raise SessionExpired
+            session.require_owner()
             auth('app-option-visible')
             site.batch_step('approval')
             run("await page.click('text=Authentifizierung über App');return true")
@@ -85,6 +87,7 @@ def advanzia(*, session_only=False):
                 auth('comparison-code-visible')
                 prompt('Advanzia · Bestätige nur, wenn die App denselben Code zeigt · ' + code)
         wait("location.hostname==='mein.gebuhrenfrei.com'&&document.body.innerText.includes('Transaktionen')",180)
+        session.confirmed_login()
         if not session_only:
             PROMPT.unlink(missing_ok=True)
         site.batch_step('transactions')

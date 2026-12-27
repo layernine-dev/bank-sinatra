@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import provider_settings as site
+import portal_session as session
 import bank_transactions as bank
 from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, select, tabs, wait
 
@@ -139,13 +140,32 @@ def tr(*, session_only=False, scheduled=False):
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
     pin = 'input[type=password],input[autocomplete=current-password]'
     profile = '.appProfileButton'
+    challenge = r"""document.querySelector('input[autocomplete=one-time-code]')?.offsetWidth||
+          /(?:confirm|approve|verify|bestätig)[^\n]{0,100}\b(?:app|device|gerät)\b/i.test(document.body.innerText)"""
+
+    def login_state(allowed, timeout):
+        inspect = f"""()=>{{
+          if(location.origin!=={json.dumps(origin)})return null
+          return {json.dumps(allowed)}.find(s=>[...document.querySelectorAll(s)].some(
+            e=>e.offsetWidth&&e.offsetHeight&&!e.disabled))||(({challenge})?'approval':null)
+        }}"""
+        wait(f"({inspect})()", timeout)
+        state = run(f"return await page.evaluate({inspect})")
+        if state == 'approval':
+            session.require_owner()
+            if session_only:
+                raise SessionExpired
+            auth('approval-required')
+            site.batch_step('approval')
+            wait("location.origin==='https://app.traderepublic.com'&&document.querySelector('.appProfileButton')", 180)
+            return profile
+        if not state:
+            raise RuntimeError('Unexpected login transition')
+        return state
+
     for stage, selector, value in [('phone', phone, creds.get('phone', '')[3:]), ('pin', pin, creds.get('pin'))]:
         site.batch_step(stage)
-        allowed = [profile] + ([phone] if stage == 'phone' else []) + [pin]
-        visible = f"""()=>location.origin==={json.dumps(origin)}&&{json.dumps(allowed)}.find(
-          s=>[...document.querySelectorAll(s)].some(e=>e.offsetWidth&&e.offsetHeight&&!e.disabled))"""
-        wait(f"({visible})()", 45)
-        current = run(f"return await page.evaluate({visible})")
+        current = login_state([profile, phone, pin] if stage == 'phone' else [profile, pin], 45)
         if current == profile:
             auth('session' if stage == 'phone' else 'login-confirmed')
             break
@@ -155,25 +175,32 @@ def tr(*, session_only=False, scheduled=False):
             continue
         if current != selector:
             raise RuntimeError('Unexpected login transition')
-        if scheduled:
-            # Only the remembered device may use a PIN. Fail closed across interruption.
-            site.STATE.with_name('tr-session').unlink(missing_ok=True)
         auth(stage)
-        run(f"""if(await page.evaluate({visible})!=={json.dumps(selector)})throw Error('Login changed')
-            await page.fill({json.dumps(selector)},{json.dumps(value)})
-            await page.press('Enter')
+        visible = f"""()=>location.origin==={json.dumps(origin)}&&
+          [...document.querySelectorAll({json.dumps(selector)})].some(e=>e.offsetWidth&&e.offsetHeight&&!e.disabled)"""
+        # The last PIN digit may submit the form before Enter returns.
+        if stage == 'pin':
+            session.pending_login().touch(mode=0o600)
+        try:
+            run(f"""if(!await page.evaluate({visible}))throw Error('Login changed')
+                await page.fill({json.dumps(selector)},{json.dumps(value)})
+                return true""")
+        except session.BrowserCommandError as error:
+            if stage == 'pin' and error.code in ('covered', 'not_found'):
+                session.pending_login().unlink(missing_ok=True)
+            raise
+        run(f"""if(await page.evaluate({visible}))await page.press('Enter')
             return true""")
     else:
         auth('waiting-for-profile')
-        site.batch_step('approval')
-        wait("document.querySelector('.appProfileButton')", 180)
+        # A delay alone is not evidence that the bank requested approval.
+        login_state([profile], 180)
+    session.confirmed_login()
+    if not session_only:
+        auth('profile-confirmed')
     site.batch_step('portfolio')
     wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
     run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
-    if not session_only:
-        # A later position or document error does not invalidate this confirmed login.
-        site.STATE.with_name('tr-session').touch(mode=0o600)
-        auth('profile-confirmed')
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
     if site.TR_CASH:

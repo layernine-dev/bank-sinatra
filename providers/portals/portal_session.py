@@ -91,6 +91,19 @@ class SessionExpired(Exception):
     """The portal needs an owner-started login."""
 
 
+def pending_login():
+    return site.STATE.with_name(provider + '-login-pending')
+
+
+def require_owner():
+    site.STATE.with_name(provider + '-session').unlink(missing_ok=True)
+
+
+def confirmed_login():
+    pending_login().unlink(missing_ok=True)
+    site.STATE.with_name(provider + '-session').touch(mode=0o600)
+
+
 def auth(event):
     print(f'{provider} auth={event}', flush=True)
 

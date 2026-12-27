@@ -4,6 +4,7 @@ import os
 import re
 import time
 import provider_settings as site
+import portal_session as session
 from amazon import amount
 from portal_session import SessionExpired, auth, PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
 
@@ -82,15 +83,14 @@ def raisin(*, session_only=False, scheduled=False):
         initial = run(f"return await page.evaluate({inspect})")
         if initial == 'dashboard':
             auth('session')
-        elif session_only:
+        elif session_only and initial != 'sms':
             raise SessionExpired
         if initial == 'form':
             auth('login')
             decline_cookies()
-            if scheduled:
-                site.STATE.with_name('raisin-session').unlink(missing_ok=True)
-            submit(origin, """await page.fill('#username',$user);await page.fill('#password',$password)
-              await page.evaluate(()=>{
+            submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password)")
+            session.pending_login().touch(mode=0o600)
+            submit(origin, """await page.evaluate(()=>{
                 const field=document.querySelector('#password')
                 const form=field.form
                 const button=form?.querySelector('button[type=submit],input[type=submit]')
@@ -107,13 +107,13 @@ def raisin(*, session_only=False, scheduled=False):
                 raise
         state = run(f"return await page.evaluate({inspect})")
         if state == 'rejected':
+            session.require_owner()
             site.batch_step('rejected')
             raise RuntimeError('Portal reported a login error')
         if state == 'sms':
+            session.require_owner()
             if session_only:
                 raise SessionExpired
-            if scheduled:
-                site.STATE.with_name('raisin-session').unlink(missing_ok=True)
             auth('sms-required')
             site.batch_step('sms')
             code = mtan()
@@ -131,8 +131,8 @@ def raisin(*, session_only=False, scheduled=False):
                 raise RuntimeError('Ambiguous SMS fields')
             site.batch_step('afterSms')
         wait(f"location.origin==='{origin}'&&document.querySelector('#trigger-customerPrivateMenu')", 60)
+        session.confirmed_login()
         if not session_only:
-            site.STATE.with_name('raisin-session').touch(mode=0o600)
             auth('dashboard-confirmed')
         site.batch_step('transactions')
         run("""await page.evaluate(()=>{
