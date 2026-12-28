@@ -305,13 +305,15 @@ def attach_read_state(db, rows, metadata, pending, duplicates=()):
             competing.update(predecessors(raw))
 
     # The expiry clock starts with disappearance, even if the last view
-    # stayed in memory for weeks. Retain ambiguous claims for eight days.
+    # stayed in memory for weeks. Retain ambiguous claims for eight days,
+    # and a known card purchase for its longer matching window.
     db.execute('create table if not exists pending_read(key text primary key, ref text, day text, expires integer)')
     if 'expires' not in {r[1] for r in db.execute('pragma table_info(pending_read)')}:
         db.execute('alter table pending_read add column expires integer')
     now = int(time.time())
     db.execute('delete from pending_read where expires < ?', (now,))
-    db.execute('update pending_read set expires=? where expires is null', (now + 8 * 86400,))
+    db.execute('''update pending_read set expires=case when ref like '%"purchase": "%' then ? else ? end
+                  where expires is null''', (now + 31 * 86400, now + 8 * 86400))
     def retain_references(key, hint):
         current = pending[key]
         if current['merchant'] != hint.get('merchant'):
@@ -355,16 +357,22 @@ def pending_hints(metadata, competitors=()):
         return pending
     counts = Counter(h['merchant'] for h in pending.values())
     counts.update(settlement_hint(r)['merchant'] for r in competitors if not r['booked'])
+    purchases = Counter(h.get('purchase') for h in pending.values())
+    purchases.update(settlement_hint(r).get('purchase') for r in competitors if not r['booked'])
     # Limit hashing to possible settlements, including across New Year.
     candidates = {(r['account'], r['currency'], r['amount']) for r in metadata.values() if not r['booked']}
     booked = defaultdict(set)
     for r in [*metadata.values(), *competitors]:
         if r['booked'] and (r['account'], r['currency'], r['amount']) in candidates:
-            booked[settlement_hint(r)['merchant']].add(date.fromisoformat(r['booking_date']))
+            hint = settlement_hint(r)
+            booked[hint['merchant']].add(date.fromisoformat(r['booking_date']))
+            purchases[hint.get('purchase')] += 1
     for hint in pending.values():
         day = date.fromisoformat(hint['day'])
         if counts[hint['merchant']] > 1 or any(0 <= (d - day).days <= 7 for d in booked[hint['merchant']]):
             hint['merchant'] = None
+        if purchases[hint.get('purchase')] > 1:
+            hint['purchase'] = None
     return {key: hint for key, hint in pending.items() if not metadata[key].get('source_conflict')}
 
 
