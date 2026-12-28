@@ -161,6 +161,15 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         assigned = set()
         groups = []
         accounts_by_key = {a['account_key']: a for a in data['accounts']}
+        try:
+            scheduled = report('BANK_DKB_ORDERS', None)
+            if scheduled and scheduled['account_key'] in accounts_by_key:
+                if not isinstance(scheduled['orders'], list) or not datetime.fromisoformat(scheduled['as_of']).tzinfo:
+                    raise ValueError
+                accounts_by_key[scheduled['account_key']]['scheduled_transfers'] = dict(
+                    as_of=scheduled['as_of'], orders=scheduled['orders'])
+        except (OSError, KeyError, TypeError, ValueError):
+            print('Scheduled transfers unavailable', file=sys.stderr)
         for profile in profiles:
             if not profile['name'].strip():
                 raise ValueError('Invalid profile name')
@@ -276,7 +285,7 @@ def input_stamps():
     paths = [choices, preferences, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
              *sorted((state / 'positions').glob('*.json'))]
     paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW', 'BANK_CARDS') if os.getenv(k))
-    optional = {Path(os.environ[k]) for k in ('BANK_AUDIT',) if os.getenv(k)}
+    optional = {Path(os.environ[k]) for k in ('BANK_AUDIT', 'BANK_DKB_ORDERS') if os.getenv(k)}
     optional.update(Path(p) for p in os.getenv('BANK_HOLDINGS', '').split(os.pathsep) if p)
     stamps = {}
     for path in [*paths, *optional]:

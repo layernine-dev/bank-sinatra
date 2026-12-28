@@ -40,6 +40,7 @@ providers/amazon/amazon.py
 providers/amex/amex.py
 providers/amex/amex_reader.py
 providers/enable-banking/enable_banking.py
+providers/fints/dkb_orders.py
 providers/fints/dkb_statements.py
 providers/fints/fints_backup.py
 providers/fints/fints_sync.py

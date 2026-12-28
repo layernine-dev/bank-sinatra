@@ -1415,7 +1415,8 @@ el('bankRefresh').onclick=()=>{
     const source=batch.sources?.[bank]
     if(source==='accounts')return ['Volksbank','Kontostände und Umsätze · FinTS']
     if(source==='miles')return ['Miles & More','Kartenumsätze · FinTS']
-    return ({'Trade Republic':['Trade Republic','Depotbestand · fehlende Auszüge'],
+    return ({'DKB · Terminüberweisungen':['DKB','Offene Terminüberweisungen · DKB-App'],
+      'Trade Republic':['Trade Republic','Depotbestand · fehlende Auszüge'],
       Advanzia:['Gebührenfrei','Kartensaldo und Buchungen aus der Abrechnung'],
       Raisin:['Raisin','Kontostand und Umsätze'],Volksbank:['Volksbank','Kontoauszüge · FinTS'],
       FYRST:['FYRST','Kontoauszug · BestSign'],DKB:['DKB','Kontoauszüge · App-Freigabe'], 'Miles & More':['Miles & More','Abrechnung · BestSign'],

@@ -208,6 +208,23 @@ stdin payload. Never invoke or schedule the internal reader directly.
   to send the reCAPTCHA grid screenshot, task text and selection hints to OpenAI
   for image analysis. `openai_model` optionally selects the model.
 
+## Scheduled DKB transfers
+
+For a single DKB current account, set `DKB_ORDER_ACCOUNT` to its unique export
+name and `DKB_ORDER_FILE` to a private, viewer-readable file. Set
+`BANK_DKB_ORDERS` to that file in the viewer. Use the existing DKB credentials,
+saved app method and lock in `PRIVATE`. Only enable `SCHEDULED_DKB_ORDERS` with
+owner consent to possible app requests. Run `dkb_orders.py --scheduled` with
+the FinTS interpreter. Register `DKB · Terminüberweisungen` in `COMMANDS`
+with `dkb_orders.py --owner-started` for the confirmed batch. A challenge
+pauses scheduled reads until that batch succeeds.
+
+The reader replaces the entire inventory after a complete HKCSB response.
+Cancelled or executed orders disappear on the next successful read. The
+optional account field `scheduled_transfers` contains the timestamp and orders
+across years. These are instructions, never ledger entries or balance changes.
+The PDF mailbox and transaction sources remain independent.
+
 ## FinTS reads and approval
 
 For an offline check run the installed reader wrapper with `--status` as

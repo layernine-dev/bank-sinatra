@@ -323,8 +323,33 @@ function clearFilters(){
   // The button just used is now disabled or gone.
   ;(list.hidden?el('year'):list).focus({preventScroll:true})
 }
+function scheduledTransfers(){
+  const control=el('scheduledTransfers')
+  const sources=profileAccounts().filter(a=>a.scheduled_transfers&&(!account||isCurrentAccount(a)))
+  control.hidden=!sources.length||mode!=='transactions'
+  if(control.hidden)return
+  const count=sources.reduce((sum,a)=>sum+a.scheduled_transfers.orders.length,0)
+  const stale=sources.some(a=>Date.now()-Date.parse(a.scheduled_transfers.as_of)>86400000)
+  control.textContent='Terminüberweisungen · '+count+(stale?' · Stand prüfen':'')
+  control.onclick=()=>{
+    const panel=popup('Terminüberweisungen')
+    for(const a of sources){
+      const {as_of,orders}=a.scheduled_transfers
+      panel.append(node('h3',accountLabel(a)),node('small','FinTS · Stand '+new Date(as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})))
+      if(!orders.length)panel.append(node('p','Keine offenen Terminüberweisungen.'))
+      for(const order of orders){
+        const line=node('p','','line')
+        line.append(node('b',date(order.execution_date)),node('strong',euros(-Number(order.amount),order.currency)))
+        panel.append(line,node('div',order.recipient||'Überweisung'))
+        if(order.purpose)panel.append(node('small',order.purpose))
+      }
+    }
+    panel.append(node('p','Geplante Aufträge sind im Kontostand und in der Auswertung nicht enthalten.'))
+  }
+}
 function render(reset=true){
   if(!data)return
+  scheduledTransfers()
   if(advanced.rollForward())yearOptions()
   const a=data.accounts.find(isCurrentAccount)
   el('title').textContent=a?accountLabel(a):account||'Alle Konten'

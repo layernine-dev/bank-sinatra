@@ -41,6 +41,8 @@ def save(state):
 
 def pause_marker(bank):
     command = [Path(part).name for part in COMMANDS[bank]]
+    if 'dkb_orders.py' in command:
+        return STATE.with_name('dkb-orders-paused')
     if bank in site.FINTS_READERS:
         import fints_sync
         return fints_sync.CARD_PAUSE if '--miles' in command else fints_sync.ACCOUNT_PAUSE
@@ -381,7 +383,7 @@ def collect(state):
             minimum = MIN_PDFS.get(bank, 1)
             if type(minimum) is not int or minimum < 0:
                 raise ValueError('Invalid minimum PDF count')
-            reader = bank in site.FINTS_READERS
+            reader = bank in site.FINTS_READERS or 'dkb_orders.py' in [Path(arg).name for arg in COMMANDS[bank]]
             folder = PRIVATE
             if own_folder(bank):
                 folder = PRIVATE / site.batch_slot(bank)
