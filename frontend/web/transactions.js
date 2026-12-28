@@ -8,7 +8,18 @@ let searchScope
 const collate=new Intl.Collator('de',{numeric:true}).compare
 const filterButtons=[...document.querySelectorAll('[data-filter]')]
 const quickFilter=document.getElementById('quickFilter')
-for(const b of filterButtons)quickFilter.add(new Option(b.textContent,b.dataset.filter))
+for(const b of filterButtons){
+  const f=b.dataset.filter
+  b.dataset.label=b.textContent
+  quickFilter.add(new Option(b.textContent,f))
+  b.onclick=()=>{
+    filter=f==='all'||filter==='!'+f?'all':filter===f?'!'+f:f
+    render()
+  }
+}
+// Native selects do not emit a change when the same option is picked twice.
+for(const b of filterButtons.slice(1))quickFilter.add(new Option('Ausblenden · '+b.textContent,'!'+b.dataset.filter))
+function quickName(value=filter){return value.startsWith('!')?value.slice(1):value}
 quickFilter.onchange=()=>{filter=quickFilter.value;render()}
 const mobileRail=window.matchMedia('(max-width:790px)')
 const tree=document.getElementById('tree')
@@ -207,17 +218,27 @@ function orderedRows(){
   return direction===-1?ordered:ordered.slice().reverse()
 }
 function filterCounts(){
-  for(const [i,b] of filterButtons.entries()){
-    const f=b.dataset.filter
-    b.classList.toggle('active',filter===f)
-    b.classList.toggle('missing',f==='open'&&counts[f]>0)
-    b.setAttribute('aria-pressed',String(filter===f))
-    b.dataset.label??=b.textContent
-    b.replaceChildren(b.dataset.label+' ',node('span',whole(counts[f])))
-    quickFilter.options[i].textContent=b.dataset.label+' ('+whole(counts[f])+')'
-    b.onclick=()=>{filter=f;render()}
+  for(const b of filterButtons){
+    const {filter:f,label}=b.dataset
+    const excluded=filter==='!'+f,active=filter===f||excluded
+    const count=b.disabled?'–':whole(counts[f])
+    b.classList.toggle('active',active)
+    b.classList.toggle('excluded',excluded)
+    b.classList.toggle('missing',!excluded&&f==='open'&&counts[f]>0)
+    b.setAttribute('aria-pressed',String(active))
+    b.title=b.disabled?'Kategorisierung in diesem Profil deaktiviert':
+      excluded?'Ausgeblendet · Alle anzeigen':active&&f!=='all'?label+' ausblenden':label+' anzeigen'
+    b.replaceChildren((excluded?'− ':'')+label+' ',node('span',count))
+    if(excluded)b.setAttribute('aria-label',label+' ausgeblendet ('+count+')')
+    else b.removeAttribute('aria-label')
+  }
+  for(const option of quickFilter.options){
+    const f=quickName(option.value)
+    option.dataset.label??=option.textContent
+    option.textContent=option.dataset.label+' ('+(option.disabled?'–':whole(counts[f]))+')'
   }
   quickFilter.value=filter
+  quickFilter.classList.toggle('excluded',filter.startsWith('!'))
   quickFilter.classList.toggle('missing',filter==='open'&&counts.open>0)
 }
 // The bookings behind one row of the evaluation. It has checked their kind and
@@ -253,7 +274,14 @@ function insertPlanned(rows,planned){
 // A selected booking counts as read. Keep it in the unread view while it is
 // selected, otherwise its details would close as soon as they open.
 function filterRows(held){
-  const keep=filter==='unread'&&held?.size?held:null
+  const name=quickName(),exclude=filter.startsWith('!')
+  const keep=(filter==='unread'||filter==='!read')&&held?.size?held:null
+  function accepts(row,state,open){
+    if(name==='all')return true
+    const match=name===state||name==='open'&&open||name==='pending'&&!row.planned&&!row.booked||
+      name==='planned'&&!!row.planned
+    return exclude?!match:match
+  }
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
   // Both full snapshots and in-place read updates advance the revision.
   const today=bankDay.format()
@@ -274,7 +302,7 @@ function filterRows(held){
   }
   const result=[]
   filteredKeys.clear()
-  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0,pairs:0}
+  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0}
   let proposals=0,summaries=0,observations=0
   const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
   for(const r of standalone?[]:candidates||data.rows){
@@ -290,22 +318,21 @@ function filterRows(held){
       collect.push(r)
     }
     if(informational(r)){
-      if(filter==='all'){
+      if(filter==='all'||exclude){
         if(r.observation_only)observations++
         else summaries++
         result.push(r)
       }
       continue
     }
-    const open=lacksCategory(r),pairs=r.category[0]==='Umbuchungen'
+    const open=lacksCategory(r)
     const state=r.read?'read':'unread'
     filteredKeys.add(r.key)
     counts.all++
     counts[state]++
     if(open)counts.open++
-    if(pairs)counts.pairs++
     if(!r.booked)counts.pending++
-    if(filter==='all'||filter===state||filter==='open'&&open||filter==='pairs'&&pairs||filter==='pending'&&!r.booked||keep?.has(r.key)){
+    if(accepts(r,state,open)||keep?.has(r.key)){
       result.push(r)
       if(r.suggestion)proposals++
     }
@@ -321,9 +348,7 @@ function filterRows(held){
       category.every((v,i)=>v===r.category[i])&&q.every(word=>searchText(r).includes(word)||moneyMatches(r,word)))
     counts.planned=planned.length
     counts.open+=planned.filter(lacksCategory).length
-    counts.pairs+=planned.filter(r=>r.category[0]==='Umbuchungen').length
-    const visible=planned.filter(r=>filter==='all'||filter==='planned'||filter==='open'&&lacksCategory(r)||
-      filter==='pairs'&&r.category[0]==='Umbuchungen')
+    const visible=planned.filter(r=>accepts(r,null,lacksCategory(r)))
     plannedCount=visible.length
     insertPlanned(result,visible)
   }
@@ -352,7 +377,7 @@ function showEmpty(){
   box.replaceChildren(node('strong',listStatus))
   if(!noMatch)return
   const query=el('search').value.trim(),period=periodLabel()
-  const terms=[drill?.label,query&&'Suche „'+query+'“',filter!=='all'&&filterButtons[quickFilter.selectedIndex].dataset.label,path(category),
+  const terms=[drill?.label,query&&'Suche „'+query+'“',filter!=='all'&&quickFilter.selectedOptions[0].dataset.label,path(category),
     period!=='Alle Jahre'&&period,...advanced.describe()].filter(Boolean)
   box.append(node('span','Aktiv: '+terms.join(' · ')))
   if(isFiltered())box.append(button('Filter zurücksetzen',clearFilters))
@@ -384,12 +409,17 @@ function render(reset=true){
   if(mode!=='drill')drill=null
   // The evaluation covers all booked transactions, whether read or not, and
   // no transfers. Filters without an effect there must not narrow it unseen.
-  const hasPlan=mode==='transactions'&&profileAccounts().some(a=>a.scheduled_transfers&&(!account||isCurrentAccount(a)))
-  const idle=f=>f==='planned'?!hasPlan:!categoriesEnabled()&&['open','pairs'].includes(f)||mode==='breakdown'&&f!=='all'&&f!=='open'
-  if(idle(filter))filter='all'
-  for(const [i,b] of filterButtons.entries()){
-    const option=quickFilter.options[i]
-    b.hidden=option.hidden=option.disabled=idle(b.dataset.filter)
+  const hidden=f=>f==='planned'?mode!=='transactions':mode==='breakdown'&&f!=='all'&&f!=='open'
+  const disabled=f=>f==='open'&&!categoriesEnabled()
+  if(hidden(quickName())||disabled(quickName()))filter='all'
+  for(const b of filterButtons){
+    b.hidden=hidden(b.dataset.filter)
+    b.disabled=disabled(b.dataset.filter)
+  }
+  for(const option of quickFilter.options){
+    const f=quickName(option.value)
+    option.hidden=hidden(f)
+    option.disabled=option.hidden||disabled(f)
   }
   el('resetFilters').disabled=!isFiltered()
   const previous=reset||list.hidden?null:captureSelection()
@@ -810,7 +840,7 @@ function setRead(rows,read){
 function updateReadState({keys,read}){
   profileBar()
   if(list.hidden)return
-  if(filter==='read'||filter==='unread')return render(false)
+  if(['read','unread'].includes(quickName()))return render(false)
   for(const [i,item] of mounted)readButton(item.read,shown[i])
   for(const key of keys)if(filteredKeys.has(key))counts.read+=read?1:-1
   counts.unread=counts.all-counts.read

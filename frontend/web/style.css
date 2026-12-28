@@ -154,6 +154,7 @@ section:has(>#portfolio:not([hidden])) #columns{visibility:hidden}
 .filters{overflow:auto;gap:.15rem;scrollbar-width:thin}
 .filters button{border:0;font-weight:530;flex:none;color:var(--muted)}
 .filters button.active:not(.bs-btn){background:var(--selection);color:var(--green)}
+.filters button.active.excluded:not(.bs-btn),#quickFilter.excluded{background:light-dark(#ffe5df,#512b27);color:light-dark(#943323,#ffb5a7)}
 .filters button:not(.active) span{font-weight:450}
 main[inert]:not([data-opening]) :is(aside,#summary,.toolbar){visibility:hidden}
 main[data-opening] #chart{padding:.35rem;color:var(--muted);min-height:2.26rem}
