@@ -305,13 +305,15 @@ def attach_read_state(db, rows, metadata, pending, duplicates=()):
             competing.update(predecessors(raw))
 
     # The expiry clock starts with disappearance, even if the last view
-    # stayed in memory for weeks. Retain ambiguous claims for eight days.
+    # stayed in memory for weeks. Retain ambiguous claims for eight days,
+    # and a known card purchase for its longer matching window.
     db.execute('create table if not exists pending_read(key text primary key, ref text, day text, expires integer)')
     if 'expires' not in {r[1] for r in db.execute('pragma table_info(pending_read)')}:
         db.execute('alter table pending_read add column expires integer')
     now = int(time.time())
     db.execute('delete from pending_read where expires < ?', (now,))
-    db.execute('update pending_read set expires=? where expires is null', (now + 8 * 86400,))
+    db.execute('''update pending_read set expires=case when ref like '%"purchase": "%' then ? else ? end
+                  where expires is null''', (now + 31 * 86400, now + 8 * 86400))
     def retain_references(key, hint):
         current = pending[key]
         if current['merchant'] != hint.get('merchant'):
