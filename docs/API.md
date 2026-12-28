@@ -289,6 +289,29 @@ Categorized rows without filter_id are always protected and included in
 the protected count when matched.
 rule_id groups rows by the exact merchant rule key.
 
+## POST /api/v1/transfer
+
+The optional boolean `transfer` identifies money moved between the owner's
+accounts independently of profile categorization. Use this flag for filtering
+and for excluding transfers from income and expenses. Legacy category paths
+and account rules remain intact for v1 clients. When the flag is absent on
+older snapshots, fall back to the top-level category `Umbuchungen`.
+
+A reciprocal match requires distinct accounts in one profile, the same
+booking date and currency, opposite nonzero amounts and a unique match in
+both directions. It also needs a matching counterparty account or evidence
+of card settlement on both the current account and credit card. A category
+can coexist with this flag. Weaker matches only suggest a counterpart.
+
+Send `changes` containing up to 5,000 distinct booked entries. Set `pair` to
+true to require both ends of a reciprocal pair.
+Each entry supplies its key, previous boolean flag as `previous`, previous
+`transfer_manual` as `manual` (defaults to false on read), and `transfer`
+as true, false or null to restore automatic detection. Both sides must request
+the same value. Changes are atomic. Stale decisions, ambiguous identities,
+observations, summaries and conflicting sources return 409. Refresh the
+snapshot after a write. Category assignments remain independent.
+
 ## POST /api/v1/category
 
 Submit year, key, previous (displayed path), category (path or null to reset).
@@ -405,6 +428,6 @@ Use `?unread=all` for the interactive view to include every unread entry in prev
 Add `categories=month` to include a monthly array in each profile. Each
 element contains a category path and balances by currency. These are signed
 sums of booked entries assigned to that exact path in the current calendar
-month on the server. Pending entries, summaries and observations are excluded.
+month on the server. Transfers, pending entries, summaries and observations are excluded.
 An empty balances array means no matching entries. The month can change
 independently of the ledger revision.

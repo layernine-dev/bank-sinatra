@@ -107,8 +107,16 @@ def _resolve(rules, values):
     return hits[0], None
 
 
-def reset(rows):
+def reset_transfers(rows):
     """Undo the last publication."""
+    for row in rows:
+        if 'transfer_category' in row:
+            row['category'] = row.pop('transfer_category')
+        row.pop('transfer', None)
+
+
+def reset(rows):
+    reset_transfers(rows)
     for row in rows:
         if 'filter_id' in row:
             if 'original_category' not in row:
@@ -362,6 +370,8 @@ def owner_rules(rules, rows, choices, keys, summaries):
             row['original_category'], row['category'] = row['category'], []
         values = _rule_values(row)
         for i, (rule, matches) in enumerate(compiled):
+            if row.get('transfer') is False and rule['category'][:1] == ['Umbuchungen']:
+                continue
             if matches(values):
                 row['category'] = rule['category']
                 row['owner_rule'] = i + 1

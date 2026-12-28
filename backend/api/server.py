@@ -500,7 +500,7 @@ class Snapshot:
         for row in self.data['rows']:
             if row.get('statement_summary') or row.get('observation_only'):
                 continue
-            if month and row['booked'] and row['booking_date'].startswith(month) and row['category']:
+            if month and row['booked'] and not row.get('transfer') and row['booking_date'].startswith(month) and row['category']:
                 totals[row.get('account_key')][tuple(row['category']), row['currency']] += Decimal(row['amount'])
             if row['read']:
                 continue
@@ -751,6 +751,40 @@ def maintain_cache(stop):
         stop.wait(5)
 
 
+def update_transfer(change, snapshot):
+    entries = change['changes']
+    if not isinstance(entries, list) or not 1 <= len(entries) <= 5000:
+        raise ValueError
+    current = snapshot.choices.copy()
+    rows = []
+    seen = set()
+    for entry in entries:
+        key, value = entry['key'], entry['transfer']
+        row = snapshot.rows.get(key)
+        if (key in seen or not row or not row['booked'] or row.get('statement_summary') or row.get('observation_only')
+                or row.get('source_conflict') or row.get('transfer') is not entry['previous']
+                or bool(row.get('transfer_manual')) is not entry['manual']):
+            raise Conflict
+        seen.add(key)
+        rows.append(row)
+        if row.get('transfer_from'):
+            current.pop('transfer:' + row['transfer_from'], None)
+        if value is None:
+            current.pop('transfer:' + key, None)
+        elif type(value) is bool:
+            current['transfer:' + key] = value
+        else:
+            raise ValueError
+    if change.get('pair'):
+        if len(rows) != 2:
+            raise Conflict
+        a, b = rows
+        if (a is b or a.get('pair_key') != b['key'] or b.get('pair_key') != a['key']
+                or entries[0]['transfer'] is not entries[1]['transfer']):
+            raise Conflict
+    return snapshot.recategorize(current)
+
+
 def update(change, snapshot):
     year = int(change['year'])
     changes = change.get('changes', [change])
@@ -792,6 +826,10 @@ def update(change, snapshot):
             prior = row['settled_from']
             current.pop(prior, None)
             current.pop('pending:' + prior, None)
+        # A category edit must not implicitly cancel an existing transfer.
+        if (not item.get('rule') and row.get('booked') and row.get('transfer')
+                and not row.get('transfer_manual') and category and category[0] != 'Umbuchungen'):
+            current['transfer:' + key] = True
         if key in seen:
             raise ValueError
         seen.add(key)
@@ -1233,6 +1271,9 @@ class Handler(BaseHTTPRequestHandler):
                 elif path in ('/category', '/api/v1/category'):
                     current = snapshot()
                     updates = update(change, current)
+                elif path == '/api/v1/transfer':
+                    current = snapshot()
+                    updates = update_transfer(change, current)
                 elif path == '/api/v1/read':
                     result = snapshot().mark(change, self.scope, self.observations)
                 elif path == '/api/v1/filters':

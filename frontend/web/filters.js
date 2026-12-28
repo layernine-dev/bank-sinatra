@@ -136,7 +136,7 @@ window.createBankFilters = function(root, onChange){
       if(row.observation_only&&(c.status||c.assignment||c.transfer==='only'))return false
       if(c.status&&row.booked!==(c.status==='booked'))return false
       if(c.currency&&row.currency!==c.currency||c.source&&row.source!==c.source)return false
-      const transfer=row.category[0]==='Umbuchungen'
+      const transfer=isTransfer(row)
       if(c.transfer&&transfer!==(c.transfer==='only'))return false
       if(!category.every((name,i)=>row.category[i]===name))return false
       switch(c.assignment){
@@ -156,9 +156,13 @@ window.createBankFilters = function(root, onChange){
     for(const field of [preset,selectPreset])options(field,choices)
     preset.hidden=choices.length===1
   }
-  const categoryFields=['category','assignment','transfer']
+  const categoryFields=['category','assignment']
   function apply(c,notify=true,name=''){
     active=Object.fromEntries(Object.entries(c).filter(([,v])=>v))
+    if(active.category===JSON.stringify(['Umbuchungen'])&&!active.transfer){
+      active.transfer='only'
+      delete active.category
+    }
     if(!categoriesEnabled())for(const key of categoryFields)delete active[key]
     appliedBounds=bounds(active)
     predicate=compile(active,appliedBounds)

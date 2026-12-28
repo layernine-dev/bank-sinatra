@@ -171,7 +171,7 @@ def spending(add, data, published, config):
         # One funding debit in an account view is not another category expense.
         conflicts = sum(n > 1 for n in selected.values())
         if section == 'category':
-            conflicts += sum(bool(selected[id(r)]) and r['category'][:1] == ['Umbuchungen'] for r in rows)
+            conflicts += sum(bool(selected[id(r)]) and r.get('transfer', r['category'][:1] == ['Umbuchungen']) for r in rows)
         if conflicts:
             add('Budget · ' + label, 'warning',
                 f"{quantity(conflicts, 'Auffälligkeit', 'Auffälligkeiten')} bei den Ausgaben · "

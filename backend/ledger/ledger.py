@@ -326,7 +326,7 @@ def categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, 
         cf.owner_rules(owner_rules, managed, choices, {id(r): r['key'] for r in managed}, set())
     cf.apply(managed, accounts, choices, summaries=set())
     for order, row in zip(snapshot['orders'], rows):
-        order.update(key=row['key'], category=row['category'],
+        order.update(key=row['key'], category=row['category'], transfer=legacy_transfer(row['category']),
                      categorization=scope.enabled(row) and not row.get('ambiguous'))
         if scope.category_optional(row):
             order['category_optional'] = True
@@ -372,7 +372,7 @@ def apply(row, choices, key=None, renamed=None):
     choice = choices.get(key or identity(row))
     if not choice and not row.get('original_category', row['category']):
         choice = choices.get(effective_rule(row, choices, renamed))
-    if choice:
+    if choice and not (row.get('transfer') is False and legacy_transfer(choice)):
         row.setdefault('original_category', row['category'])
         row['category'] = choice
         return True
@@ -448,6 +448,8 @@ class CategoryIndex:
                 self.sensitive.update((key, r['decision_origin'], *rule_keys(r, self.renamed)))
 
     def project(self, rows, choices, changed):
+        if any(k.startswith('transfer:') for k in changed):
+            return None
         if not self.raw or None in rows.values() or self.sensitive.intersection(changed):
             return None
         targets = {k for k in changed if k in rows}
@@ -477,7 +479,7 @@ class CategoryIndex:
         for k, raw in work.items():
             old = rows[k]
             row = old.copy()
-            if raw.get('counterparty_account') and (old['category'] == ['Umbuchungen']) != (raw['category'] == ['Umbuchungen']):
+            if old.get('transfer') or old.get('transfer_manual') or old.get('pair_key') or legacy_transfer(raw['category']):
                 return None
             for field in ('category', 'original_category', 'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected',
                           'owner_rule'):
@@ -500,17 +502,14 @@ class CategoryIndex:
                 groups.add(merchant_group(raw))
         for group in groups:
             peers = [updates.get(k, rows[k]) for k in self.groups[group]]
-            prior = [tuple(r['category']) for r in peers if r['category'] and r['category'][0] != 'Umbuchungen']
+            prior = [tuple(r['category']) for r in peers if r['category'] and not r.get('transfer')]
             suggest = group[1] and len(prior) >= 3 and len(set(prior)) == 1
             for r in peers:
                 row = r.copy()
                 row.pop('suggestion', None)
                 row.pop('matches', None)
-                if not row['category']:
-                    if row.get('pair_key'):
-                        row['suggestion'] = ['Umbuchungen']
-                    elif suggest:
-                        row.update(suggestion=prior[0], matches=len(prior))
+                if not row['category'] and not row.get('transfer') and not row.get('pair_key') and suggest:
+                    row.update(suggestion=prior[0], matches=len(prior))
                 if r != row:
                     updates[r['key']] = row
         return updates
@@ -554,6 +553,123 @@ class ProfileScope:
         return not row['category'] and matches is not None and matches(row)
 
 
+def legacy_transfer(category):
+    return category[:1] == ['Umbuchungen']
+
+
+def transfer_decisions(rows, keys, choices):
+    """Project overrides before categories. Preserve the stored choice for reset."""
+    effective = choices.copy()
+    present = Counter(keys.values())
+    origins = Counter(r.get('transfer_origin') for r in rows if r.get('transfer_origin'))
+    for row in rows:
+        key = keys[id(row)]
+        origin = row.get('transfer_origin')
+        if (not origin or origins[origin] != 1 or present[origin] or row.get('source_conflict')
+                or 'transfer:' + key in choices):
+            origin = key
+        decision = 'transfer:' + origin
+        if decision not in choices or present[key] != 1 or not row['booked']:
+            continue
+        row.update(transfer=choices[decision], transfer_manual=True, transfer_from=origin)
+        if not row['transfer']:
+            if legacy_transfer(choices.get(key, [])):
+                effective.pop(key)
+            if 'original_category' in row:
+                row['category'] = row.pop('original_category')
+            if legacy_transfer(row['category']):
+                row['category'] = []
+    return effective
+
+
+def transfer_pairs(rows, accounts, scope, keys, summaries):
+    """Match both directions within a profile. Amount and date alone are insufficient."""
+    types = {(a['name'], a['number']): a['type'] for a in accounts}
+    unique = Counter(keys.values())
+    numbers = Counter(a['number'] for a in accounts)
+    buckets = defaultdict(list)
+    for row in rows:
+        if (row['booked'] and Decimal(row['amount'])
+                and not row.get('observation_only') and not scope.wallet(row)):
+            buckets[scope.group(row), row['currency'], abs(Decimal(row['amount'])), row['booking_date']].append(row)
+    links = {}
+    def account(r):
+        return r['account'], r['account_number']
+    def card_statement(r):
+        text = ' '.join(r.get(k) or '' for k in ('name', 'purpose', 'booking_text')).casefold()
+        return 'abrechnung' in text and any(m in text for m in ('visa', 'mastercard', 'kreditkarte'))
+    def linked(a, b):
+        return (numbers[b['account_number']] == 1 and a.get('counterparty_account')
+                and a['counterparty_account'] == b['account_number'])
+    for group in buckets.values():
+        if len(group) < 2:
+            continue
+        candidates = defaultdict(list)
+        for debit in group:
+            if Decimal(debit['amount']) >= 0:
+                continue
+            for credit in group:
+                if Decimal(credit['amount']) <= 0 or account(debit) == account(credit):
+                    continue
+                card = (types[account(debit)] == 'Girokonto' and types[account(credit)] == 'Kreditkarte'
+                        and card_statement(debit) and card_statement(credit))
+                if id(credit) in summaries and not card:
+                    continue
+                if card or linked(debit, credit) or linked(credit, debit):
+                    candidates[id(debit)].append(credit)
+                    candidates[id(credit)].append(debit)
+        for row in group:
+            matches = candidates[id(row)]
+            if len(matches) != 1 or len(candidates[id(matches[0])]) != 1:
+                continue
+            other = matches[0]
+            if any(r.get('source_conflict') or unique[keys[id(r)]] != 1 for r in (row, other)):
+                continue
+            links[id(row)] = other
+    return links
+
+
+def publish_transfers(records, accounts, scope, choices, settings):
+    """Keep the original projection recoverable for v1 category-based consumers."""
+    active = {(a['name'], a['number']) for a in accounts if 'Gelöscht' not in a['group']}
+    sources = [r for r in records if (r['account'], r['account_number']) in active and not scope.wallet(r)
+               and not r.get('observation_only') and r['booked']]
+    rows = [r.copy() for r in sources]
+    cf.reset(rows)
+    keys = {id(r): identity(r) for r in rows}
+    summaries = {id(r) for r in rows if cf.closing_summary(r)}
+    effective = transfer_decisions(rows, keys, choices)
+    renamed = previous_names(accounts)
+    retired = {tuple(c) for c in settings.get('retiredCategories', ())}
+    rules = [r for r in settings.get('rules', ()) if tuple(r['category']) not in retired]
+    for row in rows:
+        if tuple(row['category']) in retired:
+            row['category'] = []
+        if tuple(row.get('original_category') or ()) in retired:
+            row['original_category'] = []
+        apply(row, effective, keys[id(row)], renamed)
+    if rules:
+        cf.owner_rules(rules, rows, effective, keys, summaries)
+    if any(r.get('transfer_manual') and not r['transfer'] for r in rows):
+        cf.apply([r for r in rows if scope.enabled(r)], accounts, effective, summaries=summaries)
+    links = transfer_pairs(rows, accounts, scope, keys, summaries)
+    for source, row in zip(sources, rows):
+        if id(row) in summaries:
+            continue
+        transfer = row.get('transfer', id(row) in links or legacy_transfer(row['category']))
+        if not transfer and not row.get('transfer_manual'):
+            continue
+        source['transfer'] = transfer
+        # Older readers select spending by category. Undo this presentation
+        # before reapplying owner decisions on the next import or in the viewer.
+        category = ['Umbuchungen'] if transfer else row['category']
+        if transfer and legacy_transfer(source['category']):
+            continue
+        if category != source['category']:
+            source['transfer_category'] = source['category']
+            source['category'] = category
+
+
 def load(folder: Path, year, choices, extra_categories=(), reader=read,
          selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=(),
          profiles=(), retired_categories=(), merged_categories=None, scheduled=None):
@@ -581,6 +697,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             row['amount'] = Decimal(row['amount'])
             rows.append(row)
         years = sorted(set(years) | {int(r['booking_date'][:4]) for r in cards['rows']}, reverse=True)
+    cf.reset_transfers(rows)
     unlink_paypal(rows)
     cf.reset(rows)
     if merged_categories:
@@ -614,7 +731,16 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     # Recognize statement summaries from source labels before retiring categories.
     summaries = {id(r) for r in rows if cf.closing_summary(r)}
     keys = {id(r): identity(r) for r in rows}
+    choices = transfer_decisions(rows, keys, choices)
     managed = [r for r in rows if scope.enabled(r)]
+    # Evaluate historical transfer decisions even when ordinary categories are disabled.
+    disabled = [r.copy() for r in rows if not scope.enabled(r) and not scope.wallet(r)]
+    renamed = previous_names(accounts)
+    for r in disabled:
+        apply(r, choices, identity(r), renamed)
+    if owner_rules and disabled:
+        cf.owner_rules(owner_rules, disabled, choices, {id(r): identity(r) for r in disabled}, set())
+    inherited = {identity(r) for r in disabled if legacy_transfer(r['category'])}
     for row in rows:
         if not scope.enabled(row):
             row['category'] = []
@@ -625,12 +751,21 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     if category_index is not None:
         category_index.prepare(managed, accounts, keys, summaries, extra_categories, owner_rules, scope)
         category_index.sensitive.update(aliases.values())
-    renamed = previous_names(accounts)
     for row in managed:
         apply(row, choices, keys[id(row)], renamed)
     if owner_rules:
         cf.owner_rules(owner_rules, managed, choices, keys, summaries)
     cf.apply(managed, accounts, choices, summaries=summaries)
+    links = transfer_pairs(rows, accounts, scope, keys, summaries)
+    for row in rows:
+        key = keys[id(row)]
+        if not row.get('observation_only') and id(row) not in summaries:
+            row.setdefault('transfer', legacy_transfer(row['category']) or key in inherited or id(row) in links)
+            if row['transfer'] and not row['category']:
+                row['filter_protected'] = True
+        if id(row) in links and id(links[id(row)]) not in summaries and id(row) not in summaries:
+            other = links[id(row)]
+            row.update(pair=other['account'], pair_key=keys[id(other)])
     for row in rows:
         if row['booking_date'][:4] in selected:
             records.append(row)
@@ -640,9 +775,9 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         if id(row) in summaries or not scope.enabled(row):
             continue
         amount = Decimal(row['amount'])
-        if category == ('Umbuchungen',) and row.get('counterparty_account'):
+        if row.get('transfer') and row.get('counterparty_account'):
             known_transfers.add(frozenset((row['account_number'], row['counterparty_account'])))
-        if row['booked'] and category and category[0] != 'Umbuchungen':
+        if row['booked'] and category and not row.get('transfer'):
             group = merchant_group(row)
             if group[1]:
                 history[group].append(category)
@@ -659,7 +794,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
                 continue
             if (other['account'], other['account_number']) == (row['account'], row['account_number']):
                 continue
-            if frozenset((row['account_number'], other['account_number'])) not in known_transfers:
+            if id(other) in links or frozenset((row['account_number'], other['account_number'])) not in known_transfers:
                 continue
             if any(a.get('counterparty_account') and a['counterparty_account'] == b['account_number']
                    for a, b in [(row, other), (other, row)]):
@@ -695,7 +830,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         item.update(active[row['account'], row['account_number']])
         for field in ('return_reason', 'source_conflict', 'value_date', 'counterparty_account', 'counterparty_bank', 'comment',
                       'booking_text', 'creditor_id', 'end_to_end_reference', 'mandate_reference',
-                      'observation_only', 'pair', 'pair_key', 'original_category',
+                      'observation_only', 'pair', 'pair_key', 'transfer', 'transfer_manual', 'transfer_from', 'original_category',
                       'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected', 'owner_rule'):
             if field in row:
                 item[field] = row[field]
@@ -732,14 +867,12 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
                     category_index.rules[alias].add(key)
             item.update(can_rule=True, rule_id=rule, rule=choices.get(rule),
                         automatic=rule in choices and key not in choices and not row.get('original_category', row['category']))
-        if row['booked']:
+        if row['booked'] and id(row) not in links:
             matches = list(candidates(row))
             if len(matches) == 1 and len(list(candidates(matches[0]))) == 1:
                 item['pair'] = matches[0]['account']
                 item['pair_key'] = keys[id(matches[0])]
-                if not row['category']:
-                    item['suggestion'] = ['Umbuchungen']
-            elif not row['category']:
+            elif not row['category'] and not row.get('transfer'):
                 prior = history[merchant_group(row)]
                 if len(prior) >= 3 and len(set(prior)) == 1:
                     item.update(suggestion=prior[0], matches=len(prior))
