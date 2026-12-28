@@ -57,11 +57,19 @@ def settlement_hint(row):
     # DKB replaces both the id and the merchant text when it books a card payment.
     if purchase := purchase_date(row):
         hint['purchase'] = digest('purchase', purchase)
+        # Only the start of the merchant text survives the booking.
+        start = ''.join(c for c in merchant if c.isalnum())[:4]
+        if len(start) == 4:
+            hint['purchase_merchant'] = digest('purchase_merchant', [purchase, start])
     # Only versioned, corroborated references count. Older unversioned
     # lists and hints ('settlement_references', 'additional') are ignored.
     if row.get('corroborated_references') and not row.get('source_conflict'):
         hint['corroborated'] = row['corroborated_references']
     return hint
+
+
+# From the wider to the narrower evidence of a card purchase.
+PURCHASE = 'purchase', 'purchase_merchant'
 
 
 def references(hint):
@@ -76,7 +84,7 @@ def settlements(records, hints, pinned=None):
     dates = {prior: date.fromisoformat(h['day']).toordinal() for prior, h in hints.items() if prior not in pinned}
     # The purchase date is exact evidence, so holidays may delay that booking further.
     days = {day for prior, start in dates.items()
-            for day in range(start, start + (31 if hints[prior].get('purchase') else 8))}
+            for day in range(start, start + (31 if any(map(hints[prior].get, PURCHASE)) else 8))}
     present = Counter()
     candidates = defaultdict(list)
     for key, row in records:
@@ -87,7 +95,7 @@ def settlements(records, hints, pinned=None):
         if day not in days:
             continue
         hint = settlement_hint(row)
-        for token in references(hint) | {hint['merchant'], hint.get('purchase')}:
+        for token in references(hint) | {hint['merchant'], *map(hint.get, PURCHASE)}:
             if token:
                 candidates[token].append((key, day, row['booked'], bool(row.get('source_conflict'))))
     claims = defaultdict(set)
@@ -103,10 +111,15 @@ def settlements(records, hints, pinned=None):
         # records still compete, but cannot receive a new decision.
         matches = {(key, booked, conflict) for token in refs or {hint['merchant']}
                    for key, day, booked, conflict in candidates.get(token, ()) if 0 <= day - start <= 7}
-        purchase = not matches and hint.get('purchase')
-        if purchase:
-            matches = {(key, booked, conflict) for key, day, booked, conflict in candidates.get(purchase, ())
-                       if 0 <= day - start <= 30}
+        purchase = False
+        if not matches:
+            # The merchant decides only between equal purchases of one day.
+            for token in filter(None, map(hint.get, PURCHASE)):
+                purchase = True
+                matches = {(key, booked, conflict) for key, day, booked, conflict in candidates.get(token, ())
+                           if 0 <= day - start <= 30}
+                if len(matches) == 1:
+                    break
         if len(matches) == 1:
             (key, booked, conflict), = matches
             if not conflict and (refs or purchase or booked):
@@ -123,6 +136,42 @@ def sole_claims(rows, field, choices):
     return {prior: identity(group[0]) for prior, group in claims.items() if len(group) == 1}
 
 
+def equal_purchases(rows, previous, saved, choices):
+    """Pair indistinguishable card purchases if every pending one has the same category.
+
+    Which one became which booking stays unknown and does not matter for the category.
+    Any purchase that was added, dropped or left undecided keeps the group unresolved.
+    """
+    def group(items):
+        found = defaultdict(list)
+        for row in items:
+            if purchase_date(row) and not row.get('observation_only'):
+                if token := settlement_hint(row).get('purchase_merchant'):
+                    found[token].append((identity(row), row))
+        return found
+
+    before = {token: items for token, items in group(previous).items()
+              if len(items) > 1 and any(not row['booked'] for _, row in items)}
+    if not before:
+        return {}
+    after = group(rows)
+    pairs = {}
+    for token, items in before.items():
+        old, new = dict(items), dict(after.get(token, ()))
+        if not len(old) == len(items) == len(new) == len(after.get(token, ())):
+            continue
+        owners = {key: key if key in choices else row.get('settled_from')
+                  for key, row in old.items() if not row['booked']}
+        if (len(set(owners.values())) != len(owners) or any(prior not in saved for prior in owners.values())
+                or len({tuple(choices[prior]) for prior in owners.values()}) != 1):
+            continue
+        gone = [prior for key, prior in owners.items() if key not in new]
+        added = [key for key in new if key not in old]
+        if len(gone) == len(added):
+            pairs.update(zip(sorted(gone), sorted(added)))
+    return pairs
+
+
 def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=None):
     """Only the publisher can establish a new link from a previous publication."""
     saved = {k[8:]: v for k, v in choices.items() if k.startswith('pending:') and k[8:] in choices}
@@ -136,12 +185,13 @@ def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=N
         predecessors = defaultdict(list)
         pending_refs = Counter()
         purchases = Counter()
+        previous = list(previous)
         current_pending = {identity(r) for r in rows if not r['booked']}
         for row in previous:
             prior = row.get('settled_from')
             # An equal purchase that is already booked competes as well.
             if purchase_date(row):
-                purchases[settlement_hint(row)['purchase']] += 1
+                purchases.update(filter(None, map(settlement_hint(row).get, PURCHASE)))
             if not row['booked']:
                 # Count every competing authorization, including undecided
                 # ones. An explicit local choice outranks an older alias.
@@ -166,13 +216,18 @@ def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=N
                 if row.get('settled_from') == prior and identity(row) in current_pending:
                     pinned[prior] = identity(row)
                 extra = references(saved[prior]) - refs
-                if purchases[hint.get('purchase')] != 1:
-                    hint['purchase'] = None
-                if ((refs or extra or hint['purchase']) and all(pending_refs[t] == 1 for t in refs)
+                for field in PURCHASE:
+                    if purchases[hint.get(field)] != 1:
+                        hint[field] = None
+                if ((refs or extra or any(map(hint.get, PURCHASE))) and all(pending_refs[t] == 1 for t in refs)
                         and not any(pending_refs[t] for t in extra)):
                     hint['merchant'] = None
                     hint['corroborated'] = sorted((refs | extra) - {hint['reference']})
                     hints[prior] = hint
+        for prior, key in equal_purchases(rows, previous, saved, choices).items():
+            # An arbitrary pair must not pass on the reference of one payment.
+            pinned[prior] = key
+            hints.pop(prior, None)
     pinned.update(origins)
     if not hints and not pinned:
         return choices, {}

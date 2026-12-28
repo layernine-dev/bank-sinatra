@@ -249,7 +249,10 @@ between booking keys. A pending choice requires a unique, uncontested
 reference in the preceding publication or an already confirmed link. DKB changes
 both the reference and the merchant text when it books a card payment. There the
 same account, currency, amount and purchase date also link a category and the read
-state for up to 30 days, provided that no equal purchase competes.
+state for up to 30 days, provided that no equal purchase competes. Between equal
+purchases of one day the first four letters or digits of the merchant decide. If
+those match too, bookings receive the category only if every pending one had the
+same category and none was added or dropped. Their read state is not carried over.
 A matching merchant alone cannot transfer a category. An explicit choice
 on the current authorization takes precedence over an older link. A standalone viewer
 consumes published links and keeps original choices on their original keys.

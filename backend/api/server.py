@@ -25,7 +25,7 @@ import time
 import zlib
 from urllib.parse import urlsplit, parse_qs, urlencode
 
-from ledger import CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
+from ledger import PURCHASE, CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
 from storage import Changed, Index, stamp as file_stamp
 from web_assets import assets
 import positions
@@ -248,6 +248,12 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
             competitors = [r for _, r in snapshot_cache.categories.duplicates if not r.get('observation_only')]
             snapshot_cache.pending = pending_hints({k: r for k, r in metadata.items()
                                                      if r and not r.get('observation_only')}, competitors)
+            # Equal purchases can be in dispute. The publisher still needs to know
+            # that their choices were made on pending rows.
+            snapshot_cache.disputed = {
+                k: hint for k, r in metadata.items()
+                if r and not r['booked'] and r.get('source_conflict') and not r.get('observation_only')
+                and (hint := settlement_hint(r)).get('purchase_merchant')}
             attach_read_state(db, rows, metadata, snapshot_cache.pending, snapshot_cache.categories.duplicates)
             snapshot_cache.db_version = index.version()
             if snapshot_cache.inputs != input_stamps():
@@ -312,7 +318,8 @@ def attach_read_state(db, rows, metadata, pending, duplicates=()):
         db.execute('alter table pending_read add column expires integer')
     now = int(time.time())
     db.execute('delete from pending_read where expires < ?', (now,))
-    db.execute('''update pending_read set expires=case when ref like '%"purchase": "%' then ? else ? end
+    db.execute('''update pending_read set expires=case when ref like '%"purchase": "%'
+                  or ref like '%"purchase_merchant": "%' then ? else ? end
                   where expires is null''', (now + 31 * 86400, now + 8 * 86400))
     def retain_references(key, hint):
         current = pending[key]
@@ -357,8 +364,10 @@ def pending_hints(metadata, competitors=()):
         return pending
     counts = Counter(h['merchant'] for h in pending.values())
     counts.update(settlement_hint(r)['merchant'] for r in competitors if not r['booked'])
-    purchases = Counter(h.get('purchase') for h in pending.values())
-    purchases.update(settlement_hint(r).get('purchase') for r in competitors if not r['booked'])
+    purchases = Counter(h.get(field) for h in pending.values() for field in PURCHASE)
+    for r in competitors:
+        if not r['booked']:
+            purchases.update(map(settlement_hint(r).get, PURCHASE))
     # Limit hashing to possible settlements, including across New Year.
     candidates = {(r['account'], r['currency'], r['amount']) for r in metadata.values() if not r['booked']}
     booked = defaultdict(set)
@@ -366,13 +375,14 @@ def pending_hints(metadata, competitors=()):
         if r['booked'] and (r['account'], r['currency'], r['amount']) in candidates:
             hint = settlement_hint(r)
             booked[hint['merchant']].add(date.fromisoformat(r['booking_date']))
-            purchases[hint.get('purchase')] += 1
+            purchases.update(map(hint.get, PURCHASE))
     for hint in pending.values():
         day = date.fromisoformat(hint['day'])
         if counts[hint['merchant']] > 1 or any(0 <= (d - day).days <= 7 for d in booked[hint['merchant']]):
             hint['merchant'] = None
-        if purchases[hint.get('purchase')] > 1:
-            hint['purchase'] = None
+        for field in PURCHASE:
+            if purchases[hint.get(field)] > 1:
+                hint[field] = None
     return {key: hint for key, hint in pending.items() if not metadata[key].get('source_conflict')}
 
 
@@ -721,7 +731,7 @@ def update(change, snapshot):
         raise Conflict
     if any(rows[key].get('statement_summary') or rows[key].get('observation_only') for key in requested):
         raise Conflict
-    pending = snapshot.pending
+    pending = {**snapshot.disputed, **snapshot.pending}
     seen = set()
     categories = set(snapshot.data['categories'])
     for item in changes:
