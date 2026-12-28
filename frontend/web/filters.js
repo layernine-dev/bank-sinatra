@@ -132,7 +132,8 @@ window.createBankFilters = function(root, onChange){
       const amount=Number(row.amount)
       if(Math.abs(amount)<low||Math.abs(amount)>high||
         c.flow&&(!row.planned&&informational(row)||(c.flow==='in'?amount<=0:amount>=0)))return false
-      if((row.planned||row.observation_only)&&(c.status||c.assignment||c.transfer==='only'))return false
+      if(row.planned&&c.status)return false
+      if(row.observation_only&&(c.status||c.assignment||c.transfer==='only'))return false
       if(c.status&&row.booked!==(c.status==='booked'))return false
       if(c.currency&&row.currency!==c.currency||c.source&&row.source!==c.source)return false
       const transfer=row.category[0]==='Umbuchungen'

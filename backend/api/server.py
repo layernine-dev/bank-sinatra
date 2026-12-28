@@ -1,5 +1,5 @@
 """Owner-only API. Only a confirmed refresh can delegate to the separate bank reader."""
-from collections import Counter, OrderedDict, defaultdict
+from collections import ChainMap, Counter, OrderedDict, defaultdict
 import base64
 import gzip
 import hashlib
@@ -72,6 +72,30 @@ def report(name, default):
     path = os.getenv(name)
     return json.loads(Path(path).read_bytes()) if path and Path(path).is_file() else default
 
+
+
+def scheduled_report():
+    try:
+        snapshot = report('BANK_DKB_ORDERS', None)
+        if not snapshot:
+            return None
+        if (not isinstance(snapshot['account_key'], str) or not isinstance(snapshot['orders'], list)
+                or not datetime.fromisoformat(snapshot['as_of']).tzinfo):
+            raise ValueError
+        orders = []
+        for order in snapshot['orders']:
+            amount = Decimal(order['amount'])
+            if (not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal('.01'))
+                    or order['currency'] != 'EUR' or not isinstance(order['recipient'], str)
+                    or not isinstance(order['purpose'], str)):
+                raise ValueError
+            orders.append(dict(execution_date=date.fromisoformat(order['execution_date']).isoformat(),
+                               amount=format(amount, '.2f'), currency='EUR', recipient=order['recipient'],
+                               purpose=order['purpose']))
+        return dict(account_key=snapshot['account_key'], as_of=snapshot['as_of'], orders=orders)
+    except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
+        print('Scheduled transfers unavailable', file=sys.stderr)
+        return None
 
 
 def audit_report():
@@ -151,8 +175,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         paths = [path for path in index.categories(db) + paths if tuple(path) not in retired] + [r['category'] for r in ordered]
         paths = [parents.get(tuple(c), c) for c in paths]
         cards = report('BANK_CARDS', None)
+        scheduled = scheduled_report()
         data = load(folder, year, current, extra_categories=paths, reader=index.reader(db),
-                    cards=cards, owner_rules=ordered, profiles=profiles, retired_categories=retired, merged_categories=parents,
+                    scheduled=scheduled, cards=cards, owner_rules=ordered, profiles=profiles,
+                    retired_categories=retired, merged_categories=parents,
                     selected_years=selected_years,
                     year_range=year_range, metadata=metadata,
                     category_index=snapshot_cache.categories if snapshot_cache else None)
@@ -161,15 +187,9 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         assigned = set()
         groups = []
         accounts_by_key = {a['account_key']: a for a in data['accounts']}
-        try:
-            scheduled = report('BANK_DKB_ORDERS', None)
-            if scheduled and scheduled['account_key'] in accounts_by_key:
-                if not isinstance(scheduled['orders'], list) or not datetime.fromisoformat(scheduled['as_of']).tzinfo:
-                    raise ValueError
-                accounts_by_key[scheduled['account_key']]['scheduled_transfers'] = dict(
-                    as_of=scheduled['as_of'], orders=scheduled['orders'])
-        except (OSError, KeyError, TypeError, ValueError):
-            print('Scheduled transfers unavailable', file=sys.stderr)
+        if scheduled and scheduled['account_key'] in accounts_by_key:
+            accounts_by_key[scheduled['account_key']]['scheduled_transfers'] = dict(
+                as_of=scheduled['as_of'], orders=scheduled['orders'])
         for profile in profiles:
             if not profile['name'].strip():
                 raise ValueError('Invalid profile name')
@@ -409,6 +429,12 @@ class Snapshot:
         self.data = view(1, self.choices.copy(), year_range=(1, 9999), snapshot_cache=self)
         self.rows = {}
         self.counts = Counter()
+        self.planned = {}
+        for account in self.data['accounts']:
+            for order in account.get('scheduled_transfers', {}).get('orders', ()):
+                self.counts[tuple(order['category'])] += 1
+                if order['categorization']:
+                    self.planned[order['key']] = dict(order, booking_date=order['execution_date'])
         self.by_year = defaultdict(list)
         for row in self.data['rows']:
             key = row['key']
@@ -734,8 +760,8 @@ def update(change, snapshot):
     if any(not 1 <= y <= 9999 for y in targets.values()):
         raise ValueError
     current = snapshot.choices.copy()
-    rows = snapshot.rows
     requested = {item['key'] for item in changes}
+    rows = ChainMap(snapshot.planned, snapshot.rows)
     if any(not rows.get(key) or rows[key]['booking_date'][:4] != f'{targets[key]:04d}' for key in requested):
         raise Conflict
     if any(rows[key].get('statement_summary') or rows[key].get('observation_only') for key in requested):

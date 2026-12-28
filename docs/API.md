@@ -297,6 +297,20 @@ pending and booked items. When a choice follows a changed booking key after
 settlement or a provider change, `settled_from` identifies the earlier key.
 Edit or reset using the current key.
 
+Accounts may include `scheduled_transfers` with `as_of` and `orders`. Use the
+order's opaque key, execution year and displayed category for a manual choice
+when `categorization` is true. Indistinguishable orders disable individual
+edits. Scheduled transfers use the same merchant, account and conditional
+rules on the available fields. They have no read state and stay outside
+booking totals, rule preview counts and year partitions. Reload the header
+after editing an order.
+
+A manual order choice applies to a unique posted debit with the same account,
+currency, amount, recipient and purpose when the execution day matches the
+booking or value date. Text comparison ignores case and repeated whitespace.
+Conflicting sources, ambiguous matches and existing booking choices prevent
+automatic inheritance.
+
 For a merchant rule also send rule=true and previousRule (current rule or null).
 Include expected_rule_id with the exact rule_id shown during review or null
 if absent. A mismatch rejects the entire batch with 409, including when

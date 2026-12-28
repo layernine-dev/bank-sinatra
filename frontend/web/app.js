@@ -54,7 +54,7 @@ function euros(v,c){
   return currencies.get(c)(v)
 }
 function informational(row){
-  return !!row?.planned||!!row?.statement_summary||row?.observation_only===true
+  return row?.planned&&row.categorization!==true||!!row?.statement_summary||row?.observation_only===true
 }
 function lacksCategory(row){
   return !row.category.length&&!row.category_optional&&row.categorization!==false&&!informational(row)
@@ -106,7 +106,7 @@ function decimalSum(items){
 function totals(items){
   const groups=new Map()
   for(const entry of items){
-    if(informational(entry))continue
+    if(entry.planned||informational(entry))continue
     if(!groups.has(entry.currency))groups.set(entry.currency,[])
     groups.get(entry.currency).push(entry)
   }
@@ -867,7 +867,7 @@ function value(r,k){
     case 'category':return path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
     case 'status':return r.planned?(Date.now()-Date.parse(r.as_of)>86400000?'Geplant · Stand prüfen':'Geplant'):r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
-    case 'assignment':return r.planned||r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
       r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
     default:return r[k]||''
@@ -936,27 +936,27 @@ function describeSelection(panel){
   const line=node('div','','line')
   const amount=node('b',single?value(r,'amount'):'')
   if(!single)for(const [label,booked] of [['Gebucht',true],['Vorgemerkt',false]]){
-    const group=rows.filter(row=>!!row.booked===booked)
+    const group=rows.filter(row=>!row.planned&&!!row.booked===booked)
     if(!group.length)continue
     const part=node('span',label+' ','sum')
     part.append(...totals(group))
     amount.append(' ',part)
   }
-  line.append(node('strong',single?r.name||accountLabel(r):whole(rows.length)+' Buchungen ausgewählt'),
+  line.append(node('strong',single?r.name||accountLabel(r):whole(rows.length)+(rows.some(x=>x.planned)?' Einträge ausgewählt':' Buchungen ausgewählt')),
     amount,
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
   panel.scrollTop=0
-  if(r.planned){
-    panel.append(node('small',[accountLabel(r),'Terminüberweisung','Ausführung am '+value(r,'booking_date')].join(' · ')))
+  if(single&&r.planned){
+    panel.append(node('small',[accountLabel(r),'Terminüberweisung','Ausführung am '+value(r,'booking_date'),
+      value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',r.purpose))
     const stamp=new Date(r.as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})
     panel.append(node('small','FinTS · Stand '+stamp+' · Nicht im Kontostand oder in der Auswertung enthalten.'))
-    return
-  }
-  if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
+    if(r.ambiguous)panel.append(node('small','Gleichlautende Aufträge lassen sich nicht einzeln zuordnen.'))
+  }else if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
   else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))
-  if(single){
+  if(single&&!r.planned){
     panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',value(r,'purpose')))
     if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
@@ -1011,9 +1011,12 @@ function describeSelection(panel){
   if(!many)actions.append(button('Kategorie wählen …',pickCategory,true))
   if(single&&!r.category.length&&!r.pair&&r.suggestion?.length)
     actions.append(button('„'+path(r.suggestion)+'“ übernehmen',()=>assign(r.suggestion)))
-  const read=rows.some(x=>!x.read)
-  actions.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
-  if(single&&r.filter_conflict)actions.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
+  const bookings=rows.filter(x=>!x.planned)
+  if(bookings.length){
+    const read=bookings.some(x=>!x.read)
+    actions.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(bookings,read)))
+  }
+  if(single&&!r.planned&&r.filter_conflict)actions.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
   if(single&&r.filter_id)actions.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
   if(single&&r.manual)actions.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
   if(single&&r.can_rule)actions.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))

@@ -227,7 +227,7 @@ function inDrill(r){
     r.category.length===drill.category.length&&drill.category.every((v,i)=>v===r.category[i])
 }
 // Project the latest inventory into the list only. It never enters the
-// booking cache, read queue, category index or balance calculations.
+// booking cache, read queue or balance calculations.
 const bankDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'})
 function plannedTransfers(today=bankDay.format()){
   const rows=[]
@@ -236,8 +236,8 @@ function plannedTransfers(today=bankDay.format()){
     if(!snapshot||account&&!isCurrentAccount(a))continue
     for(const [i,t] of snapshot.orders.entries()){
       if(t.execution_date<today)continue
-      rows.push({planned:true,as_of:snapshot.as_of,booked:false,category:[],source:'FinTS',
-        key:'planned:'+a.account_key+':'+snapshot.as_of+':'+i,account:a.name,account_key:a.account_key,
+      rows.push({...t,planned:true,as_of:snapshot.as_of,booked:false,category:t.category||[],source:'FinTS',
+        key:t.key&&!t.ambiguous?t.key:'unassigned:'+a.account_key+':'+i,account:a.name,account_key:a.account_key,
         booking_date:t.execution_date,name:t.recipient,purpose:t.purpose,booking_text:'Terminüberweisung',
         amount:'-'+t.amount,currency:t.currency})
     }
@@ -315,14 +315,19 @@ function filterRows(held){
     searchResults.set(query,collect)
   }
   selectable=result.length-summaries-observations
-  if(!standalone&&!drill&&!category.length&&mode==='transactions'){
+  let plannedCount=0
+  if(!standalone&&!drill&&mode==='transactions'){
     const planned=plannedTransfers(today).filter(r=>advanced.matches(r)&&
-      q.every(word=>searchText(r).includes(word)||moneyMatches(r,word)))
+      category.every((v,i)=>v===r.category[i])&&q.every(word=>searchText(r).includes(word)||moneyMatches(r,word)))
     counts.planned=planned.length
-    if(filter==='all'||filter==='planned')insertPlanned(result,planned)
+    counts.open+=planned.filter(lacksCategory).length
+    counts.pairs+=planned.filter(r=>r.category[0]==='Umbuchungen').length
+    const visible=planned.filter(r=>filter==='all'||filter==='planned'||filter==='open'&&lacksCategory(r)||
+      filter==='pairs'&&r.category[0]==='Umbuchungen')
+    plannedCount=visible.length
+    insertPlanned(result,visible)
   }
   noMatch=!standalone&&!result.length&&(!!drill||isFiltered())
-  const plannedCount=filter==='all'||filter==='planned'?counts.planned:0
   if(standalone)listStatus='Diesem Depot sind keine Buchungen eindeutig zugeordnet.'
   else if(!result.length)listStatus=noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
   else listStatus=[
@@ -608,7 +613,7 @@ function mount(i){
   read.className='read'
   read.tabIndex=-1
   read.disabled=!!opening
-  if(!informational(r)){
+  if(!r.planned&&!informational(r)){
     readButton(read,r)
     cell.append(read)
   }
@@ -779,6 +784,7 @@ function mark(indices=mounted.keys()){
 const plannedReads=new Map()
 let waitingRead
 function setRead(rows,read){
+  rows=rows.filter(r=>!r.planned)
   if(opening){
     if(read)for(const r of rows)if(!r.read&&!informational(r))opening.seen.add(r.key)
     return

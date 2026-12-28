@@ -1303,6 +1303,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             profiles = json.load(stream).get('profiles', [])
     except FileNotFoundError:
         profiles = []
+    choices = banking_ledger.planned_choices(records, metadata, choices, aliases)
     scope = banking_ledger.ProfileScope(metadata, profiles)
     renamed_accounts = banking_ledger.previous_names(metadata)
     years: dict[str, list[tuple[tuple, str]]] = {}
