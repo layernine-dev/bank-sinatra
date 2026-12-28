@@ -226,13 +226,38 @@ function inDrill(r){
   return r.booked&&!informational(r)&&r.currency===drill.currency&&Math.sign(Number(r.amount))===drill.sign&&
     r.category.length===drill.category.length&&drill.category.every((v,i)=>v===r.category[i])
 }
+// Project the latest inventory into the list only. It never enters the
+// booking cache, read queue, category index or balance calculations.
+const bankDay=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Berlin'})
+function plannedTransfers(today=bankDay.format()){
+  const rows=[]
+  for(const a of profileAccounts()){
+    const snapshot=a.scheduled_transfers
+    if(!snapshot||account&&!isCurrentAccount(a))continue
+    for(const [i,t] of snapshot.orders.entries()){
+      if(t.execution_date<today)continue
+      rows.push({planned:true,as_of:snapshot.as_of,booked:false,category:[],source:'FinTS',
+        key:'planned:'+a.account_key+':'+snapshot.as_of+':'+i,account:a.name,account_key:a.account_key,
+        booking_date:t.execution_date,name:t.recipient,purpose:t.purpose,booking_text:'Terminüberweisung',
+        amount:'-'+t.amount,currency:t.currency})
+    }
+  }
+  return rows
+}
+function insertPlanned(rows,planned){
+  for(const r of planned){
+    const i=rows.findIndex(other=>other.booking_date<=r.booking_date)
+    rows.splice(i<0?rows.length:i,0,r)
+  }
+}
 // A selected booking counts as read. Keep it in the unread view while it is
 // selected, otherwise its details would close as soon as they open.
 function filterRows(held){
   const keep=filter==='unread'&&held?.size?held:null
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
   // Both full snapshots and in-place read updates advance the revision.
-  const scope=JSON.stringify([data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature(),drill?.key])
+  const today=bankDay.format()
+  const scope=JSON.stringify([today,mode,data.revision,profile?.name,unboundDepot,accountKey,account,category,advanced.signature(),drill?.key])
   const query=q.join(' '),key=JSON.stringify([scope,filter,query])
   if(!keep&&key===resultKey)return
   resultKey=keep?null:key
@@ -249,7 +274,7 @@ function filterRows(held){
   }
   const result=[]
   filteredKeys.clear()
-  counts={all:0,open:0,unread:0,read:0,pending:0,pairs:0}
+  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0,pairs:0}
   let proposals=0,summaries=0,observations=0
   const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
   for(const r of standalone?[]:candidates||data.rows){
@@ -290,11 +315,23 @@ function filterRows(held){
     searchResults.set(query,collect)
   }
   selectable=result.length-summaries-observations
+  if(!standalone&&!drill&&!category.length&&mode==='transactions'){
+    const planned=plannedTransfers(today).filter(r=>advanced.matches(r)&&
+      q.every(word=>searchText(r).includes(word)||moneyMatches(r,word)))
+    counts.planned=planned.length
+    if(filter==='all'||filter==='planned')insertPlanned(result,planned)
+  }
   noMatch=!standalone&&!result.length&&(!!drill||isFiltered())
-  listStatus=standalone?'Diesem Depot sind keine Buchungen eindeutig zugeordnet.':result.length?(selectable||!observations?counted(selectable,'Buchung','Buchungen'):'Keine gezählten Buchungen')+
-    (proposals?' · '+counted(proposals,'Vorschlag','Vorschläge'):'')+
-    (observations?' · '+counted(observations,'PayPal-Nachweis','PayPal-Nachweise'):'')+
-    (summaries?' · '+counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt':''):noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
+  const plannedCount=filter==='all'||filter==='planned'?counts.planned:0
+  if(standalone)listStatus='Diesem Depot sind keine Buchungen eindeutig zugeordnet.'
+  else if(!result.length)listStatus=noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
+  else listStatus=[
+    selectable&&counted(selectable,'Buchung','Buchungen'),
+    plannedCount&&counted(plannedCount,'Terminüberweisung','Terminüberweisungen'),
+    proposals&&counted(proposals,'Vorschlag','Vorschläge'),
+    observations&&counted(observations,'PayPal-Nachweis','PayPal-Nachweise'),
+    summaries&&counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt'
+  ].filter(Boolean).join(' · ')
   filterCounts()
   orders.clear()
   orders.set('booking_date',result)
@@ -323,33 +360,8 @@ function clearFilters(){
   // The button just used is now disabled or gone.
   ;(list.hidden?el('year'):list).focus({preventScroll:true})
 }
-function scheduledTransfers(){
-  const control=el('scheduledTransfers')
-  const sources=profileAccounts().filter(a=>a.scheduled_transfers&&(!account||isCurrentAccount(a)))
-  control.hidden=!sources.length||mode!=='transactions'
-  if(control.hidden)return
-  const count=sources.reduce((sum,a)=>sum+a.scheduled_transfers.orders.length,0)
-  const stale=sources.some(a=>Date.now()-Date.parse(a.scheduled_transfers.as_of)>86400000)
-  control.textContent='Terminüberweisungen · '+count+(stale?' · Stand prüfen':'')
-  control.onclick=()=>{
-    const panel=popup('Terminüberweisungen')
-    for(const a of sources){
-      const {as_of,orders}=a.scheduled_transfers
-      panel.append(node('h3',accountLabel(a)),node('small','FinTS · Stand '+new Date(as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})))
-      if(!orders.length)panel.append(node('p','Keine offenen Terminüberweisungen.'))
-      for(const order of orders){
-        const line=node('p','','line')
-        line.append(node('b',date(order.execution_date)),node('strong',euros(-Number(order.amount),order.currency)))
-        panel.append(line,node('div',order.recipient||'Überweisung'))
-        if(order.purpose)panel.append(node('small',order.purpose))
-      }
-    }
-    panel.append(node('p','Geplante Aufträge sind im Kontostand und in der Auswertung nicht enthalten.'))
-  }
-}
 function render(reset=true){
   if(!data)return
-  scheduledTransfers()
   if(advanced.rollForward())yearOptions()
   const a=data.accounts.find(isCurrentAccount)
   el('title').textContent=a?accountLabel(a):account||'Alle Konten'
@@ -367,7 +379,8 @@ function render(reset=true){
   if(mode!=='drill')drill=null
   // The evaluation covers all booked transactions, whether read or not, and
   // no transfers. Filters without an effect there must not narrow it unseen.
-  const idle=f=>!categoriesEnabled()&&['open','pairs'].includes(f)||mode==='breakdown'&&f!=='all'&&f!=='open'
+  const hasPlan=mode==='transactions'&&profileAccounts().some(a=>a.scheduled_transfers&&(!account||isCurrentAccount(a)))
+  const idle=f=>f==='planned'?!hasPlan:!categoriesEnabled()&&['open','pairs'].includes(f)||mode==='breakdown'&&f!=='all'&&f!=='open'
   if(idle(filter))filter='all'
   for(const [i,b] of filterButtons.entries()){
     const option=quickFilter.options[i]
@@ -584,7 +597,7 @@ function mount(i){
     copyRows([r])
   })
   copy.className='copyRow'
-  copy.title='Buchung kopieren (Strg/⌘ + C)'
+  copy.title=r.planned?'Terminüberweisung kopieren':'Buchung kopieren (Strg/⌘ + C)'
   copy.setAttribute('aria-label',copy.title)
   copy.tabIndex=-1
   cell.append(copy)
@@ -624,7 +637,11 @@ function mount(i){
       td.title+='\n'+display(r,'purpose')
     }
     if(k==='amount'){
-      if(r.observation_only){
+      if(r.planned){
+        td.classList.add('reserved')
+        if(!columns.includes('status'))td.append(node('small',value(r,'status')))
+        td.title+=' · '+value(r,'status')
+      }else if(r.observation_only){
         td.classList.add('noticeAmount')
         td.append(node('small','PayPal-Nachweis'))
         td.title+=' · Nicht mitgezählt'
