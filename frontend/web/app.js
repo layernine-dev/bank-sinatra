@@ -56,8 +56,11 @@ function euros(v,c){
 function informational(row){
   return row?.planned&&row.categorization!==true||!!row?.statement_summary||row?.observation_only===true
 }
+function isTransfer(row){
+  return row.transfer??(row.category[0]==='Umbuchungen')
+}
 function lacksCategory(row){
-  return !row.category.length&&!row.category_optional&&row.categorization!==false&&!informational(row)
+  return !isTransfer(row)&&!row.category.length&&!row.category_optional&&row.categorization!==false&&!informational(row)
 }
 // Do not attach BigInts to the serializable ledger. A replacement row can be
 // collected independently, and mutable subtotal objects may change amount.
@@ -250,7 +253,7 @@ async function request(endpoint,signal,body){
   const options={cache:'no-store',mode:'same-origin',redirect:'error',signal}
   if(body)Object.assign(options,{method:'POST',headers:{'Content-Type':'application/json'},body:encodeBody(body)})
   // Use the same observation-aware scope for snapshots, version checks and writes.
-  if(['version','data','category','categories','filters','read'].includes(endpoint.split('?',1)[0]))
+  if(['version','data','category','categories','filters','read','transfer'].includes(endpoint.split('?',1)[0]))
     endpoint+=(endpoint.includes('?')?'&':'?')+'observations=1'
   const first=endpoint==='version?observations=1'&&!body?bankCache.takeVersion(signal):null
   const response=(await first)??await fetch('/api/v1/'+endpoint,options)
@@ -836,6 +839,12 @@ function createCategory(assign){
     e.preventDefault()
     if(!input.value.trim())return
     const base=parent.value===''?[]:ordered[parent.value]
+    if(!base.length&&input.value.trim()==='Umbuchungen'){
+      input.setCustomValidity('Umbuchungen ist ein Buchungsfilter.')
+      input.reportValidity()
+      input.oninput=()=>input.setCustomValidity('')
+      return
+    }
     el('popup').close()
     const category=[...base,input.value.trim()]
     if(assigning)assign(category,true)
@@ -863,51 +872,32 @@ function value(r,k){
     case 'booking_text':return r.booking_text==='Payment'?'Zahlung':r.booking_text==='Purchase'?'Kauf':
       r.booking_text==='Transfer'?'Übertragung':r.booking_text==='Refund'?'Erstattung':r.booking_text||''
     case 'party':case 'name':return r.name||value(r,'booking_text')||'–'
-    case 'category':return path(r.category)||'–'
+    case 'category':return isTransfer(r)&&(!r.category.length||r.category[0]==='Umbuchungen')?'Umbuchung':path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
     case 'status':return r.planned?(Date.now()-Date.parse(r.as_of)>86400000?'Geplant · Stand prüfen':'Geplant'):r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
-    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+    case 'assignment':return isTransfer(r)?'Umbuchung':r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
-      r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
+      r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
     default:return r[k]||''
   }
 }
-function transferActions(panel,row,other){
-  const pair=[row,other]
-  const valid=other&&row.key!==other.key&&other.pair_key===row.key&&
-    row.pair===other.account&&other.pair===row.account&&
-    (row.account_key||row.account)!==(other.account_key||other.account)&&
-    byKey.get(row.key)===row&&
-    pair.every(r=>r.booked&&!r.source_conflict&&!informational(r))&&
-    row.currency===other.currency&&Number(row.amount)!==0&&Number(row.amount)===-Number(other.amount)
-  if(!valid){
-    panel.append(node('small','Keine eindeutige Gegenbuchung gefunden. Beide Buchungen können nicht gemeinsam zugeordnet werden.'))
-    return
+function transferActions(panel,selection){
+  const eligible=r=>r.booked&&!r.source_conflict&&!informational(r)&&byKey.get(r.key)===r
+  if(selection.length>5000||!selection.every(eligible))return
+  const row=selection[0],other=byKey.get(row.pair_key)
+  const paired=!!(selection.length===1&&other&&other!==row&&other.pair_key===row.key&&
+    eligible(other)&&other.account_key!==row.account_key&&inProfile(other))
+  const rows=paired?[row,other]:selection
+  const active=rows.every(isTransfer)
+  function save(transfer){
+    const changes=rows.map(r=>({key:r.key,previous:isTransfer(r),manual:!!r.transfer_manual,transfer}))
+    refresh({endpoint:'transfer',body:{changes,pair:paired}})
   }
-  const bothTransfers=pair.every(r=>r.category[0]==='Umbuchungen')
-  const undo=bothTransfers&&pair.every(r=>r.manual&&r.category.length===1)
-  if(bothTransfers&&!undo)return
-  if(!undo&&pair.some(r=>r.manual)){
-    panel.append(node('small','Mindestens eine Buchung hat bereits eine manuelle Kategorie. Entferne diese zuerst einzeln.'))
-    return
-  }
-  const label=undo?'Beide Zuordnungen zurücksetzen':'Beide als Umbuchung zuordnen'
-  panel.append(button(label+' …',()=>{
-    const review=popup(undo?'Umbuchung zurücksetzen':'Umbuchung prüfen')
-    for(const entry of pair){
-      const line=node('p',accountLabel(entry)+' · '+value(entry,'booking_date')+' · '+value(entry,'amount'))
-      line.append(node('small',[entry.name,value(entry,'purpose')].filter(Boolean).join(' · ')),
-        node('small','Aktuell: '+(path(entry.category)||'Ohne Kategorie')))
-      review.append(line)
-    }
-    review.append(node('p',undo?'Beide manuellen Kategorien entfernen. Danach gelten wieder die importierten Kategorien oder gespeicherten Regeln.':
-      'Beide Kategorien durch „Umbuchungen“ ersetzen. Die Buchungen zählen danach nicht als Einnahme oder Ausgabe.'))
-    review.append(button(label,()=>{
-      const changes=pair.map(r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,previous:r.category,category:undo?null:['Umbuchungen']}))
-      el('popup').close()
-      refresh({endpoint:'category',body:{year,changes}})
-    },true))
-  }))
+  const label=active?(paired?'Umbuchung für beide aufheben':rows.length>1?'Umbuchungen aufheben':'Umbuchung aufheben'):
+    (paired?'Beide als Umbuchung markieren':rows.length>1?'Auswahl als Umbuchung markieren':'Als Umbuchung markieren')
+  panel.append(button(label,()=>save(!active)))
+  if(rows.some(r=>r.transfer_manual))
+    panel.append(button(paired?'Automatik für beide verwenden':'Umbuchung automatisch erkennen',()=>save(null)))
 }
 // A read mark or a background refresh rebuilds the panel for the same booking.
 // Keep its open details and scroll position then.
@@ -948,7 +938,7 @@ function describeSelection(panel){
   panel.scrollTop=0
   if(single&&r.planned){
     panel.append(node('small',[accountLabel(r),'Terminüberweisung','Ausführung am '+value(r,'booking_date'),
-      value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
+      value(r,'assignment'),r.category[0]==='Umbuchungen'?'':path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',r.purpose))
     const stamp=new Date(r.as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})
     panel.append(node('small','FinTS · Stand '+stamp+' · Nicht im Kontostand oder in der Auswertung enthalten.'))
@@ -956,12 +946,12 @@ function describeSelection(panel){
   }else if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
   else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))
   if(single&&!r.planned){
-    panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),path(r.category)].filter(Boolean).join(' · ')))
+    panel.append(node('small',[accountLabel(r),value(r,'booking_date'),value(r,'status'),value(r,'assignment'),r.category[0]==='Umbuchungen'?'':path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',value(r,'purpose')))
     if(r.source_conflict)panel.append(node('p','Die Quellen stimmen bei dieser Buchung nicht überein. Sie könnte falsche Angaben enthalten oder doppelt erscheinen. Bitte vergleiche sie mit deinem Kontoauszug.'))
     if(r.pair&&!summary&&!opening){
       const other=byKey.get(r.pair_key)
-      const title=(r.category[0]==='Umbuchungen'?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
+      const title=(isTransfer(r)?'Gegenbuchung auf ':'Mögliche Gegenbuchung auf ')+(other?accountLabel(other):r.pair)
       panel.append(other?button(title,()=>{
         advanced.reset(false)
         yearOptions()
@@ -980,7 +970,6 @@ function describeSelection(panel){
         lastTop=list.scrollTop
         el('list').focus({preventScroll:true})
       }):node('p',title))
-      transferActions(panel,r,other)
     }
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
@@ -993,6 +982,7 @@ function describeSelection(panel){
     panel.append(fields)
   }
   if(summary||opening)return
+  transferActions(panel,rows)
   if(!categoriesEnabled()){
     const read=rows.some(x=>!x.read)
     panel.append(button(read?'Als gelesen markieren':'Als ungelesen markieren',()=>setRead(rows,read)))
@@ -1017,7 +1007,7 @@ function describeSelection(panel){
   }
   if(single&&!r.planned&&r.filter_conflict)actions.append(button('Widerspruch klären',()=>bankCategories.conflicts()))
   if(single&&r.filter_id)actions.append(button('Bedingungsregel bearbeiten',()=>bankCategories.edit(r.category)))
-  if(single&&r.manual)actions.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
+  if(single&&r.manual&&r.category[0]!=='Umbuchungen')actions.append(button('Manuelle Kategorie entfernen',()=>assign(null)))
   if(single&&r.can_rule)actions.append(button(r.rule?'Händlerregel bearbeiten':'Händlerregel anlegen',()=>bankCategories.merchant(r)))
   panel.scrollTop=0
 }

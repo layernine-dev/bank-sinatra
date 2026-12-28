@@ -44,6 +44,7 @@ window.bankCategories=(()=>{
     if(cache.has(paths))return cache.get(paths)
     const root={parts:[],key:'[]',children:new Map()}
     for(const parts of paths){
+      if(parts[0]==='Umbuchungen')continue
       let branch=root
       for(const name of parts){
         if(!branch.children.has(name)){
@@ -297,7 +298,7 @@ window.bankCategories=(()=>{
     for(const {rule,i} of entries){
       const detail=node('details')
       const count=counts.get(i+1)||0
-      detail.append(node('summary',(i+1)+'. '+path(rule.category)+' · '+whole(count)))
+      detail.append(node('summary',(i+1)+'. '+(rule.category[0]==='Umbuchungen'?'Umbuchung erkennen':path(rule.category))+' · '+whole(count)))
       for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
       if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
       detail.open=expanded

@@ -462,7 +462,7 @@ window.bankViews=(()=>{
     // The branch itself may also have bookings, including the empty path.
     const groups=new Map(),items=[]
     for(const r of rows){
-      if(!booked(r)||r.category[0]==='Umbuchungen')continue
+      if(!booked(r)||isTransfer(r))continue
       const amount=Number(r.amount)
       if(amount===0)continue
       const key=r.currency+(amount<0?'-':'+')
@@ -691,7 +691,7 @@ window.bankViews=(()=>{
     const panel=popup('Hilfe und Tastatur')
     el('popup').scrollTop=0
     const basics=section(panel,'Grundlagen')
-    basics.append(node('p','Vorgemerkte Umsätze sind noch nicht gebucht. Umbuchungen verschieben Geld zwischen eigenen Konten.'),
+    basics.append(node('p','Vorgemerkte Umsätze sind noch nicht gebucht. Umbuchungen verschieben Geld zwischen eigenen Konten. Du kannst sie in den Buchungsdetails markieren oder aufheben, auch ohne Kategorien.'),
       node('p','Bei Kartenabrechnungen zählt die Auswertung die einzelnen Zahlungen, nicht zusätzlich die Abrechnungssumme.'),
       node('p','Manuell gewählte Kategorien haben Vorrang. Bei Buchungen ohne Kategorie prüft Bank Sinatra zuerst Händlerregeln, dann Kontoregeln und zuletzt Bedingungsregeln.'))
     basics.append(node('p','Ausgewählte und vorbeigescrollte Buchungen gelten als gelesen. Beim Verlassen eines Einzelkontos gilt das für das ganze Konto über alle Jahre.'),

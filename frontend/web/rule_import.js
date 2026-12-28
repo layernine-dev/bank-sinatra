@@ -68,7 +68,7 @@ window.openRuleImport = function(){
         continue
       }
       keys.set(r.key,g)
-      if(r.pair||r.pair_key||r.suggestion?.[0]==='Umbuchungen'||r.category[0]==='Umbuchungen')
+      if(r.pair||r.pair_key||r.suggestion?.[0]==='Umbuchungen'||isTransfer(r))
         g.issues.add('Mögliche Umbuchung')
       if(r.filter_protected&&!r.category.length)g.issues.add('Geschützte Buchung ohne Kategorie, z. B. mögliche Umbuchung')
       if(r.rule)g.issues.add('Regel vorhanden für „'+path(r.rule)+'“')

@@ -221,13 +221,12 @@ function filterCounts(){
   for(const b of filterButtons){
     const {filter:f,label}=b.dataset
     const excluded=filter==='!'+f,active=filter===f||excluded
-    const count=b.disabled?'–':whole(counts[f])
+    const count=whole(counts[f])
     b.classList.toggle('active',active)
     b.classList.toggle('excluded',excluded)
     b.classList.toggle('missing',!excluded&&f==='open'&&counts[f]>0)
     b.setAttribute('aria-pressed',String(active))
-    b.title=b.disabled?'Kategorisierung in diesem Profil deaktiviert':
-      excluded?'Ausgeblendet · Alle anzeigen':active&&f!=='all'?label+' ausblenden':label+' anzeigen'
+    b.title=excluded?'Ausgeblendet · Alle anzeigen':active&&f!=='all'?label+' ausblenden':label+' anzeigen'
     b.replaceChildren((excluded?'− ':'')+label+' ',node('span',count))
     if(excluded)b.setAttribute('aria-label',label+' ausgeblendet ('+count+')')
     else b.removeAttribute('aria-label')
@@ -244,7 +243,7 @@ function filterCounts(){
 // The bookings behind one row of the evaluation. It has checked their kind and
 // amount, and its categories do not include the bookings of subcategories.
 function inDrill(r){
-  return r.booked&&!informational(r)&&r.currency===drill.currency&&Math.sign(Number(r.amount))===drill.sign&&
+  return r.booked&&!isTransfer(r)&&!informational(r)&&r.currency===drill.currency&&Math.sign(Number(r.amount))===drill.sign&&
     r.category.length===drill.category.length&&drill.category.every((v,i)=>v===r.category[i])
 }
 // Project the latest inventory into the list only. It never enters the
@@ -279,7 +278,7 @@ function filterRows(held){
   function accepts(row,state,open){
     if(name==='all')return true
     const match=name===state||name==='open'&&open||name==='pending'&&!row.planned&&!row.booked||
-      name==='planned'&&!!row.planned
+      name==='planned'&&!!row.planned||name==='transfer'&&isTransfer(row)
     return exclude?!match:match
   }
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -302,7 +301,7 @@ function filterRows(held){
   }
   const result=[]
   filteredKeys.clear()
-  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0}
+  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0,transfer:0}
   let proposals=0,summaries=0,observations=0
   const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
   for(const r of standalone?[]:candidates||data.rows){
@@ -331,6 +330,7 @@ function filterRows(held){
     counts.all++
     counts[state]++
     if(open)counts.open++
+    if(isTransfer(r))counts.transfer++
     if(!r.booked)counts.pending++
     if(accepts(r,state,open)||keep?.has(r.key)){
       result.push(r)
@@ -348,6 +348,7 @@ function filterRows(held){
       category.every((v,i)=>v===r.category[i])&&q.every(word=>searchText(r).includes(word)||moneyMatches(r,word)))
     counts.planned=planned.length
     counts.open+=planned.filter(lacksCategory).length
+    counts.transfer+=planned.filter(isTransfer).length
     const visible=planned.filter(r=>accepts(r,null,lacksCategory(r)))
     plannedCount=visible.length
     insertPlanned(result,visible)
@@ -409,18 +410,11 @@ function render(reset=true){
   if(mode!=='drill')drill=null
   // The evaluation covers all booked transactions, whether read or not, and
   // no transfers. Filters without an effect there must not narrow it unseen.
-  const hidden=f=>f==='planned'?mode!=='transactions':mode==='breakdown'&&f!=='all'&&f!=='open'
-  const disabled=f=>f==='open'&&!categoriesEnabled()
-  if(hidden(quickName())||disabled(quickName()))filter='all'
-  for(const b of filterButtons){
-    b.hidden=hidden(b.dataset.filter)
-    b.disabled=disabled(b.dataset.filter)
-  }
-  for(const option of quickFilter.options){
-    const f=quickName(option.value)
-    option.hidden=hidden(f)
-    option.disabled=option.hidden||disabled(f)
-  }
+  const hidden=f=>f==='open'&&!categoriesEnabled()||f==='planned'&&mode!=='transactions'||
+    mode==='breakdown'&&f!=='all'&&f!=='open'||mode==='drill'&&f==='transfer'
+  if(hidden(quickName()))filter='all'
+  for(const b of filterButtons)b.hidden=hidden(b.dataset.filter)
+  for(const option of quickFilter.options)option.hidden=option.disabled=hidden(quickName(option.value))
   el('resetFilters').disabled=!isFiltered()
   const previous=reset||list.hidden?null:captureSelection()
   // Only a portfolio has a history view. All others show their chart above the list.
@@ -653,7 +647,7 @@ function mount(i){
     const td=node('td',text,k+(k!=='amount'||Number(r.amount)<0?'':Number(r.amount)>0?' positive':' zero'))
     td.setAttribute('role','gridcell')
     td.title=text
-    if(k==='category'&&!informational(r)){
+    if(k==='category'&&!informational(r)&&(!isTransfer(r)||r.category.length&&r.category[0]!=='Umbuchungen')){
       const tag=button(r.category.at(-1)||(r.category_optional?'Nicht nötig':'Zuordnen …'),e=>{
         e.stopPropagation()
         if(!selected.has(i))choose(i)
@@ -666,6 +660,10 @@ function mount(i){
       tag.disabled=!!opening
       tag.title=r.category.length?text:r.category_optional?'Laut Profil ist keine Kategorie nötig':'Kategorie zuordnen'
       td.replaceChildren(tag)
+    }
+    if(k==='party'&&isTransfer(r)&&(!visibleColumns().includes('category')||r.category.length&&r.category[0]!=='Umbuchungen')){
+      td.prepend(node('span','↔ ','reserved'))
+      td.title='Umbuchung · '+td.title
     }
     if(k==='party'&&r.purpose){
       td.append(node('small',display(r,'purpose')))

@@ -278,6 +278,7 @@ def link_decisions(records, published, choices):
     before, after = defaultdict(list), defaultdict(list)
     for row in records:
         row.pop('decision_origin', None)
+        row.pop('transfer_origin', None)
         if row['booked']:
             after[bucket(row)].append(row)
     waiting, seen, carried = defaultdict(list), Counter(), set()
@@ -288,6 +289,18 @@ def link_decisions(records, published, choices):
         else:
             waiting[banking_ledger.identity(row)].append(row)
     own = {banking_ledger.identity(row) for rows in before.values() for row in rows}
+
+    def carry_transfer(prior, current, correction=False):
+        # Category and transfer decisions can originate in different publications.
+        uid = banking_ledger.identity(prior)
+        origin = uid if 'transfer:' + uid in choices else prior.get('transfer_origin')
+        if not origin or 'transfer:' + origin not in choices or (origin != uid and origin in own):
+            return
+        key = banking_ledger.identity(current)
+        if key == origin or 'transfer:' + key in choices or prior.get('source_conflict') or current.get('source_conflict'):
+            return
+        if correction or uid == key or evidence(prior) & evidence(current) or corroborated(prior, current):
+            current['transfer_origin'] = origin
 
     def origin_of(row):
         uid = banking_ledger.identity(row)
@@ -374,6 +387,7 @@ def link_decisions(records, published, choices):
             # reciprocal predecessor, then exclude the final key.
             chain = [banking_ledger.identity(prior), prior.get('previous_key'), *prior.get('previous_keys', [])]
             current['previous_keys'] = list(dict.fromkeys(k for k in chain if k))
+            carry_transfer(prior, current)
             combine_evidence(current, prior)
         if not any(k in choices for k in origins):
             continue
@@ -391,6 +405,7 @@ def link_decisions(records, published, choices):
     # The earlier keys and the owner's decision follow the corrected booking. Its own id proves the
     # link, so a conflict between sources about the rest of the bucket does not matter here.
     for prior, current in corrections.values():
+        carry_transfer(prior, current, correction=True)
         uid = banking_ledger.identity(prior)
         chain = [uid, prior.get('previous_key'), *prior.get('previous_keys', []),
                  current.get('previous_key'), *current.get('previous_keys', [])]
@@ -619,6 +634,8 @@ def _relabel(files, binding, name, choices=None):
                     # The row's own decision outranks an inherited origin, as in link_decisions.
                     if prior in choices:
                         row['decision_origin'] = prior
+                    if 'transfer:' + prior in choices:
+                        row['transfer_origin'] = prior
                 row['account'] = name
                 line, changed = encode(row) + '\n', True
             result.append(line)
@@ -689,9 +706,10 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     def protected(group):
         # A category override (including a filter) can have an empty original.
         fields = ('source_conflict_protected', 'direct_source', 'additional_sources', 'previous_key',
-                  'previous_keys', 'decision_origin', 'settled_from', 'original_category')
+                  'previous_keys', 'decision_origin', 'settled_from', 'transfer_origin', 'original_category')
         return any(r.get('source_conflict') for r in group) and any(
-            banking_ledger.identity(r) in choices or any(k in r for k in fields) for r in group)
+            banking_ledger.identity(r) in choices or 'transfer:' + banking_ledger.identity(r) in choices
+            or any(k in r for k in fields) for r in group)
 
     previous, incoming, ambiguous, by_bank = _account_bindings(accounts, existing)
     ambiguous.update(excluded)
@@ -1079,12 +1097,13 @@ def statement_balances(accounts):
         accounts[i] = encode(account) + '\n'
 
 
-def without_paypal_links(files: dict[str, str]) -> dict[str, str]:
+def without_projections(files: dict[str, str]) -> dict[str, str]:
     """Year files without what the matching of earlier publications derived."""
     result = dict(files)
     for name, text in files.items():
-        if name != ACCOUNTS and ('"paypal_' in text or 'paypal-funding:' in text):
+        if name != ACCOUNTS and ('"paypal_' in text or 'paypal-funding:' in text or '"transfer"' in text):
             rows = [json.loads(line, parse_float=Number) for line in lines(text)]
+            cf.reset_transfers(rows)
             banking_ledger.unlink_paypal(rows)
             result[name] = ''.join(encode(row) + '\n' for row in rows)
     return result
@@ -1106,7 +1125,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
             choices = json.load(stream)
     except FileNotFoundError:
         choices = {}
-    files, existing = without_paypal_links(files), without_paypal_links(existing)
+    files, existing = without_projections(files), without_projections(existing)
     # A MoneyMoney rename of a FinTS account (see _verified_rename) is published under the name
     # configured in writer.json, which finanzen's and budget's settings use:
     # - configured old name: the import's rows and account line move back to the old name, so the
@@ -1300,9 +1319,10 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
     preferences = Path(CONFIG['choices']).with_name('preferences.json')
     try:
         with os.fdopen(os.open(preferences, os.O_RDONLY | os.O_NOFOLLOW), encoding='utf-8') as stream:
-            profiles = json.load(stream).get('profiles', [])
+            settings = json.load(stream)
     except FileNotFoundError:
-        profiles = []
+        settings = {}
+    profiles = settings.get('profiles', [])
     choices = banking_ledger.planned_choices(records, metadata, choices, aliases)
     scope = banking_ledger.ProfileScope(metadata, profiles)
     renamed_accounts = banking_ledger.previous_names(metadata)
@@ -1332,10 +1352,11 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         if id(row) in carried:
             # A MoneyMoney import adds these to a carried pending row in this order;
             # a FinTS-only refresh reads them back in another. Publish one order.
-            for field in ('previous_key', 'previous_keys', 'decision_origin', 'settled_from', 'original_category'):
+            for field in ('previous_key', 'previous_keys', 'decision_origin', 'settled_from', 'transfer_origin', 'original_category'):
                 if field in row:
                     row[field] = row.pop(field)
     cf.apply([r for r in records if scope.enabled(r)], metadata, choices)
+    banking_ledger.publish_transfers(records, metadata, scope, choices, settings)
     for row in records:
         years.setdefault(row['booking_date'][:4], []).append((sort_key(row), encode(row) + '\n'))
     composed = {f'{year}.jsonl': ''.join(line for _, line in sorted(entries)) for year, entries in years.items()}
