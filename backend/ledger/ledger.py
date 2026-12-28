@@ -253,11 +253,93 @@ def settled_choices(rows, choices, previous=None, *, sensitive=None, confirmed=N
     return {**choices, **{key: choices[prior] for key, prior in aliases.items()}}, aliases
 
 
+def planned_key(account, day, row):
+    # The inventory has no common transaction ID with the posted transfer.
+    # Do not persist the recipient or remittance text in the decisions file.
+    fields = [account, day, row['currency'], format(Decimal(str(row['amount'])), '.2f'),
+              *(' '.join((row.get(k) or '').casefold().split()) for k in ('name', 'purpose'))]
+    return 'planned:' + day + ':' + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def planned_choices(rows, accounts, choices, aliases):
+    """Carry a manual order choice only on a reciprocal, exact match."""
+    saved = {k for k in choices if k.startswith('planned:')}
+    if not saved:
+        return choices
+    days = {k.split(':')[1] for k in saved}
+    bindings = {(a['name'], a['number']): account_key(a) for a in accounts}
+    matches = defaultdict(list)
+    claims = Counter()
+    present = Counter()
+    for row in rows:
+        dates = days.intersection((row['booking_date'], row.get('value_date')))
+        if not dates:
+            continue
+        key = identity(row)
+        present[key] += 1
+        account = bindings.get((row['account'], row['account_number']))
+        if not account or not row['booked'] or not usable_reference(row.get('name')):
+            continue
+        for day in dates:
+            prior = planned_key(account, day, row)
+            if prior in saved:
+                matches[prior].append((key, row))
+                claims[key] += 1
+    extra = {}
+    for prior, group in matches.items():
+        if len(group) != 1:
+            continue
+        (key, row), = group
+        if (claims[key] != 1 or present[key] != 1 or key in choices
+                or row.get('source_conflict') or row.get('observation_only')):
+            continue
+        aliases[key] = prior
+        extra[key] = choices[prior]
+    return {**choices, **extra}
+
+
+def categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, index):
+    """Use the ordinary rule precedence without adding orders to booking history."""
+    rows = []
+    for order in snapshot['orders']:
+        row = dict(id=None, planned=True, booked=False, account=account['name'], account_number=account['number'],
+                   booking_date=order['execution_date'], name=order['recipient'], purpose=order['purpose'],
+                   booking_text='Terminüberweisung', amount=-Decimal(order['amount']), currency=order['currency'],
+                   category=[])
+        row['key'] = planned_key(snapshot['account_key'], row['booking_date'], row)
+        rows.append(row)
+    counts = Counter(r['key'] for r in rows)
+    renamed = previous_names(accounts)
+    managed = [r for r in rows if scope.enabled(r)]
+    ambiguous = {key for key, count in counts.items() if count > 1}
+    if ambiguous:
+        choices = {k: v for k, v in choices.items() if k not in ambiguous}
+    for row in managed:
+        key = row['key']
+        row['ambiguous'] = key in ambiguous
+        apply(row, choices, key, renamed)
+        row['manual'] = key in choices
+        row['automatic'] = bool(row['category'] and not row['manual'])
+        if index:
+            index.sensitive.update((key, cf.KEY, *rule_keys(row, renamed)))
+    if owner_rules:
+        cf.owner_rules(owner_rules, managed, choices, {id(r): r['key'] for r in managed}, set())
+    cf.apply(managed, accounts, choices, summaries=set())
+    for order, row in zip(snapshot['orders'], rows):
+        order.update(key=row['key'], category=row['category'],
+                     categorization=scope.enabled(row) and not row.get('ambiguous'))
+        if scope.category_optional(row):
+            order['category_optional'] = True
+        for field in ('manual', 'automatic', 'owner_rule', 'filter_id', 'filter_conflict', 'ambiguous'):
+            if row.get(field):
+                order[field] = row[field]
+
+
 def rule_key(row):
     if cf.is_summary(row):
         return None
     merchant = ' '.join((row['name'] or '').casefold().split())
-    if not row['booked'] or not merchant or merchant.startswith(('paypal', 'klarna', 'sumup')):
+    if not (row['booked'] or row.get('planned')) or not merchant or merchant.startswith(('paypal', 'klarna', 'sumup')):
         return None
     fields = [row['account_number'], row['account'], merchant, row['currency'], Decimal(str(row['amount'])) < 0]
     return 'rule:' + hashlib.sha256(json.dumps(fields).encode()).hexdigest()
@@ -474,7 +556,7 @@ class ProfileScope:
 
 def load(folder: Path, year, choices, extra_categories=(), reader=read,
          selected_years=None, year_range=None, metadata=None, category_index=None, cards=None, owner_rules=(),
-         profiles=(), retired_categories=(), merged_categories=None):
+         profiles=(), retired_categories=(), merged_categories=None, scheduled=None):
     all_accounts = list(reader(folder / 'Konten.jsonl'))
     if cards:
         all_accounts.extend(cards['accounts'])
@@ -513,7 +595,14 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         record_payments(snapshot, accounts, rows)
         years = sorted(set(years) | {date.fromisoformat(p['day']).year for p in snapshot['payments']}, reverse=True)
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
+    choices = planned_choices(rows, accounts, choices, aliases)
     scope = ProfileScope(accounts, profiles)
+    if scheduled:
+        for account in accounts:
+            if account_key(account) == scheduled['account_key']:
+                categorize_orders(scheduled, account, accounts, choices, scope, owner_rules, category_index)
+                categories.update(tuple(t['category']) for t in scheduled['orders'] if t['category'])
+                break
     # Money moved into the wallet only mirrors a debit that the bank already lists.
     rows = [r for r in rows if not (scope.wallet(r) and r.get('booking_text') == 'Transfer' and r['amount'] > 0)]
     for row in rows:

@@ -145,7 +145,7 @@ def _informational(row):
 
 
 def _protected(row):
-    if (not row['booked'] or row.get('manual') or row['category']
+    if (not (row['booked'] or row.get('planned')) or row.get('manual') or row['category']
             or row.get('original_category') or row.get('source_conflict')):
         return True
     return bool(row.get('pair') or row.get('pair_key'))
