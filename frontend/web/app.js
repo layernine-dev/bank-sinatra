@@ -54,7 +54,7 @@ function euros(v,c){
   return currencies.get(c)(v)
 }
 function informational(row){
-  return !!row?.statement_summary||row?.observation_only===true
+  return !!row?.planned||!!row?.statement_summary||row?.observation_only===true
 }
 function lacksCategory(row){
   return !row.category.length&&!row.category_optional&&row.categorization!==false&&!informational(row)
@@ -362,6 +362,7 @@ function showRecent({version,scope,revision},page){
   opening={version,scope,revision,profiles,accounts:page.accounts,seen:new Set()}
   resolveProfile()
   shown=rows.filter(inProfile)
+  insertPlanned(shown,plannedTransfers())
   recentStatus()
   setOpening(true)
   profileBar()
@@ -865,8 +866,8 @@ function value(r,k){
     case 'party':case 'name':return r.name||value(r,'booking_text')||'–'
     case 'category':return path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
-    case 'status':return r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
-    case 'assignment':return r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
+    case 'status':return r.planned?(Date.now()-Date.parse(r.as_of)>86400000?'Geplant · Stand prüfen':'Geplant'):r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
+    case 'assignment':return r.planned||r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
       r.category[0]==='Umbuchungen'?'Umbuchung':r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
     default:return r[k]||''
@@ -946,6 +947,13 @@ function describeSelection(panel){
     button('Schließen',()=>{selectAll(false);el('list').focus()}))
   panel.append(line)
   panel.scrollTop=0
+  if(r.planned){
+    panel.append(node('small',[accountLabel(r),'Terminüberweisung','Ausführung am '+value(r,'booking_date')].join(' · ')))
+    if(r.purpose)panel.append(node('p',r.purpose))
+    const stamp=new Date(r.as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})
+    panel.append(node('small','FinTS · Stand '+stamp+' · Nicht im Kontostand oder in der Auswertung enthalten.'))
+    return
+  }
   if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
   else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))
   if(single){

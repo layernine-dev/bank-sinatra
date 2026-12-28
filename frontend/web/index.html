@@ -52,14 +52,13 @@
   <div id="summary">
     <div class="line"><h1 id="title">Umsätze</h1><strong id="balance"></strong></div>
     <div class="line"><span id="caption"></span><span id="available"></span></div>
-    <button id="scheduledTransfers" hidden></button>
     <div id="chart"></div>
   </div>
   <div class="toolbar">
     <div class="line">
       <div class="filters" role="group" aria-label="Buchungsfilter">
         <button data-filter="all">Alle</button><button data-filter="unread">Ungelesen</button><button data-filter="read">Gelesen</button>
-        <button data-filter="open">Ohne Kategorie</button><button data-filter="pending">Vorgemerkt</button><button data-filter="pairs">Umbuchungen</button>
+        <button data-filter="open">Ohne Kategorie</button><button data-filter="pending">Vorgemerkt</button><button data-filter="planned" hidden>Geplant</button><button data-filter="pairs">Umbuchungen</button>
       </div>
       <select id="quickFilter" aria-label="Buchungsfilter"></select>
       <button id="columns">Spalten</button>
