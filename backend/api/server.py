@@ -355,16 +355,22 @@ def pending_hints(metadata, competitors=()):
         return pending
     counts = Counter(h['merchant'] for h in pending.values())
     counts.update(settlement_hint(r)['merchant'] for r in competitors if not r['booked'])
+    purchases = Counter(h.get('purchase') for h in pending.values())
+    purchases.update(settlement_hint(r).get('purchase') for r in competitors if not r['booked'])
     # Limit hashing to possible settlements, including across New Year.
     candidates = {(r['account'], r['currency'], r['amount']) for r in metadata.values() if not r['booked']}
     booked = defaultdict(set)
     for r in [*metadata.values(), *competitors]:
         if r['booked'] and (r['account'], r['currency'], r['amount']) in candidates:
-            booked[settlement_hint(r)['merchant']].add(date.fromisoformat(r['booking_date']))
+            hint = settlement_hint(r)
+            booked[hint['merchant']].add(date.fromisoformat(r['booking_date']))
+            purchases[hint.get('purchase')] += 1
     for hint in pending.values():
         day = date.fromisoformat(hint['day'])
         if counts[hint['merchant']] > 1 or any(0 <= (d - day).days <= 7 for d in booked[hint['merchant']]):
             hint['merchant'] = None
+        if purchases[hint.get('purchase')] > 1:
+            hint['purchase'] = None
     return {key: hint for key, hint in pending.items() if not metadata[key].get('source_conflict')}
 
 
