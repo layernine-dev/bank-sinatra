@@ -664,10 +664,9 @@ function resolveProfile(){
   profile=source.profiles?.find(p=>p.name===prefs.profile)||source.profiles?.[0]
   members=profile?new Set(profile.accounts):null
   for(const id of ['tree','breakdown'])el(id).hidden=!categoriesEnabled()
-  for(const b of filterButtons)if(['open','pairs'].includes(b.dataset.filter))b.hidden=!categoriesEnabled()
   if(!categoriesEnabled()){
     category=[]
-    if(['open','pairs'].includes(filter))filter='all'
+    if(quickName()==='open')filter='all'
     if(mode==='breakdown'||mode==='drill')mode='transactions'
     drill=null
   }

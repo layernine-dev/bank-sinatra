@@ -696,6 +696,7 @@ window.bankViews=(()=>{
       node('p','Manuell gewählte Kategorien haben Vorrang. Bei Buchungen ohne Kategorie prüft Bank Sinatra zuerst Händlerregeln, dann Kontoregeln und zuletzt Bedingungsregeln.'))
     basics.append(node('p','Ausgewählte und vorbeigescrollte Buchungen gelten als gelesen. Beim Verlassen eines Einzelkontos gilt das für das ganze Konto über alle Jahre.'),
       node('p','Der Tagessaldo berücksichtigt alle gebuchten Umsätze, auch ausgeblendete. Fehlt ein verlässlicher Kontostand, bleibt der Saldo leer.'))
+    basics.append(node('p','Ein Klick auf einen Schnellfilter zeigt die Treffer. Ein zweiter blendet sie aus (−), ein dritter zeigt wieder alle Einträge. In der kompakten Liste wähle dafür „Ausblenden“.'))
     const keyboard=section(panel,'Tastatur in der Umsatzliste')
     for(const [keys,action] of [
       ['Strg/⌘ + F oder /','Suchen'],['↑ / ↓','Buchung auswählen'],['Umschalt + ↑ / ↓','Auswahl erweitern'],
