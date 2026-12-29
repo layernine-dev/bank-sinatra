@@ -54,8 +54,8 @@ module here.
 | DKB mailbox | – | Owner start with app approval. |
 | DKB scheduled transfers | Owner start in the weekly batch. The bank can ask for app approval at any login. Optionally scheduled with `SCHEDULED_DKB_ORDERS`. | – |
 | FYRST mailbox | – | Owner start with BestSign. |
-| Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. A challenge pauses the reader. | Owner start with the same FinTS login. |
-| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. A challenge pauses the reader. | Owner start with BestSign in the card portal. |
+| Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. The read waits for a requested approval. A missed one pauses the reader. | Owner start with the same FinTS login. |
+| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. The read waits for a requested approval. A missed one pauses the reader. | Owner start with BestSign in the card portal. |
 | Amazon Visa | Automatic with `CARD_LOGIN`, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
 | Amex | Automatic with `CARD_LOGIN` after device registration. A CAPTCHA can pause it. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
 | Sutor | Automatic with the stored login, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |

@@ -272,7 +272,7 @@ def inspect_state(card, *, scheduled=False):
                     and selected.description_required == DescriptionRequired.MUST
                     and not state.get('selected_tan_medium')):
                 raise EvidenceError('Missing saved approval medium')
-        policy = blocker or ('saved HKTAN process 4, stop on challenge' if offer_saved_method(card)
+        policy = blocker or ('saved HKTAN, wait for a requested approval' if offer_saved_method(card)
                              else 'plain read candidate')
         print(f"{label}: paused={marker.exists()} policy={policy}", flush=True)
         hours = site.CARD_HOURS if card else site.ACCOUNT_HOURS
@@ -375,6 +375,14 @@ def wait_for_app(client, response, allow_tan=True, *, scheduled=False):
     raise TimeoutError('App approval still pending')
 
 
+def wait_on_schedule(marker, client, response, allow_tan=True):
+    """Wait for a scheduled approval. The reader stays paused if the owner misses it."""
+    marker.touch(mode=0o600)
+    result = wait_for_app(client, response, allow_tan, scheduled=True)
+    marker.unlink(missing_ok=True)
+    return result
+
+
 def restrict_to_reads(client, approval_required, *, card=False, batch=False):
     """Guard the transport before python-fints can open even its first dialog."""
     from fints.client import SYSTEM_ID_UNASSIGNED
@@ -410,10 +418,10 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
     reads = {'HKKKU'} if card else {'HKSPA', 'HKKAZ', 'HKCAZ', 'HKSAL'}
     envelope = {'HNHBK', 'HNVSK', 'HNVSD', 'HNSHK', 'HNSHA', 'HNHBS'}
 
-    stop_codes = ('9075', '3957') if batch else ('9075', '0030', '3955', '3956', '3957')
+    stop_codes = ('9075', '3957') if offer_method else ('9075', '0030', '3955', '3956', '3957')
 
     def read_only(message):
-        # Only the confirmed batch may poll an app challenge with process S.
+        # An app challenge is polled with process S. A typed TAN is never sent here.
         if any(s.user_defined_signature.tan for s in message.find_segments('HNSHA')):
             approval_required()
         segments = [s for s in message.find_segments() if s.header.type not in envelope]
@@ -428,9 +436,9 @@ def restrict_to_reads(client, approval_required, *, card=False, batch=False):
                 commands.pop()
                 if not commands or tan.segment_type != commands[0] or commands[0] not in reads | {'HKIDN'}:
                     approval_required()
-            elif not batch or tan.tan_process != 'S' or commands != ['HKTAN'] or not tan.task_reference:
+            elif tan.tan_process != 'S' or commands != ['HKTAN'] or not tan.task_reference:
                 approval_required()
-        if not (commands in (['HKIDN', 'HKVVB'], ['HKEND']) or (batch and commands == ['HKTAN'])
+        if not (commands in (['HKIDN', 'HKVVB'], ['HKEND']) or (offer_method and commands == ['HKTAN'])
                 or (len(commands) == 1 and commands[0] in reads)):
             approval_required()
         if not batch and commands[0] in reads and plain_read_blocker(client.bpd, card):
@@ -489,9 +497,10 @@ def read_accounts(batch):
         restrict_to_reads(client, require_owner, batch=batch)
 
     core.bootstrap_client = bootstrap
-    if batch:
-        core.ask_for_tan = wait_for_app
-    core.sync('sync', allow_tan=batch)
+    waits = batch or offer_saved_method(False)
+    if waits:
+        core.ask_for_tan = wait_for_app if batch else partial(wait_on_schedule, ACCOUNT_PAUSE)
+    core.sync('sync', allow_tan=waits)
 
 
 def private_worker(operation):

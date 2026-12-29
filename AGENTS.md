@@ -26,7 +26,8 @@ use `SCHEDULED_PORTAL_LOGINS` with `tr` (remembered device PIN only) or
 `raisin`. Pause an unconfirmed login until an owner read. Keep interactive
 document collection owner-started. `SCHEDULED_DOCUMENTS` allows documents only
 for readers whose scheduled login needs no approval. FinTS uses the private settings
-`SCHEDULED_ACCOUNT_HKTAN` and `SCHEDULED_CARD_HKTAN` and stops on a challenge.
+`SCHEDULED_ACCOUNT_HKTAN` and `SCHEDULED_CARD_HKTAN`, waits for a requested
+approval and pauses if it is missed.
 Verify a changed reader with one regular read on the owner's installation where
 the owner's private instructions allow it. Otherwise do not contact a bank. Never
 repeat a rejected login, and leave approvals to the owner. Check syntax and
