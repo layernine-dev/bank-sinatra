@@ -911,20 +911,25 @@ def request_refresh(client, change):
     global refresh_ticket
     if isinstance(change, dict) and change.get('action') == 'answer':
         return batch_request(change)
-    if change in ({'action': 'prepare'}, {'action': 'prepare_batch'}):
+    # An optional reader limits the start to one entry of the proposed list.
+    reader = change.get('reader') if isinstance(change, dict) and change.get('action') == 'prepare_batch' else None
+    if change in ({'action': 'prepare'}, {'action': 'prepare_batch'}) or (
+            isinstance(reader, str) and change == {'action': 'prepare_batch', 'reader': reader}):
         preview = batch_request({'action': 'preview'}) if change['action'] == 'prepare_batch' else {}
+        if reader is not None and reader not in preview['readers']:
+            raise Conflict
         code = secrets.token_urlsafe(32)
-        refresh_ticket = (client, code, time.monotonic() + 60, preview.get('version'))
+        refresh_ticket = (client, code, time.monotonic() + 60, preview.get('version'), reader)
         return {'nonce': code, 'readers': preview.get('readers')}
     if not isinstance(change, dict) or change.get('action') != 'confirm':
         raise ValueError
     if (not refresh_ticket or refresh_ticket[0] != client or time.monotonic() >= refresh_ticket[2]
             or not hmac.compare_digest(refresh_ticket[1], change.get('nonce', ''))):
         raise Conflict
-    version = refresh_ticket[3]
+    version, reader = refresh_ticket[3:]
     refresh_ticket = None
     if version:
-        return batch_request(dict(action='submit', version=version))
+        return batch_request(dict(action='submit', version=version, **({'reader': reader} if reader else {})))
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(5)
         peer.connect(str(refresh_dir / 'request'))

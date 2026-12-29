@@ -62,10 +62,9 @@ def transfer(entry, iban):
 class Orders(Mailbox):
     def resolve(self, result):
         if isinstance(result, NeedTANResponse):
+            # The pause outlives a missed approval. Only a complete read clears it.
             self.pause.touch(mode=0o600)
-            if not self.owner:
-                raise FinTSSCARequiredError('Owner approval required')
-            result = wait_for_app(self, result)
+            result = wait_for_app(self, result, scheduled=not self.owner)
         return result
 
     def inventory(self, iban):

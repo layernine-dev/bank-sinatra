@@ -336,13 +336,17 @@ def require_batch():
         raise SystemExit('FinTS batch requires a fresh owner request')
 
 
-def wait_for_app(client, response, allow_tan=True):
-    """Poll only a requested decoupled approval. Never print the challenge."""
+def wait_for_app(client, response, allow_tan=True, *, scheduled=False):
+    """Poll only a requested decoupled approval. Never print the challenge.
+
+    A scheduled caller needs the owner's private opt-in and must pause before it waits.
+    """
     from fints.camt_parser import camt053_to_dict
     from fints.models import Transaction
     import fints_backup as core
 
-    require_batch()
+    if not scheduled:
+        require_batch()
     method = client.get_tan_mechanisms()[client.get_current_tan_mechanism()]
     if not allow_tan or not response.decoupled or not method.automated_polling_allowed:
         raise RuntimeError('Manual approval required')

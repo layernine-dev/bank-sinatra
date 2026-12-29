@@ -32,7 +32,7 @@ def main():
     daytime = ', '.join(f'{h:02}' for h in site.DAYTIME) + ' Uhr'
     deadline = planning.weekly_deadline()
     weekly_due = set(site.WEEKLY) & pending
-    if not pending and deadline and deadline <= now:
+    if (not pending or 'bundle_started_at' in batch) and deadline and deadline <= now:
         weekly_due.update(site.WEEKLY)
 
     paused_readers = set()

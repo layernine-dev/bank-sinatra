@@ -216,8 +216,10 @@ name and `DKB_ORDER_FILE` to a private, viewer-readable file. Set
 saved app method and lock in `PRIVATE`. Only enable `SCHEDULED_DKB_ORDERS` with
 owner consent to possible app requests. Run `dkb_orders.py --scheduled` with
 the FinTS interpreter. Register `DKB · Terminüberweisungen` in `COMMANDS`
-with `dkb_orders.py --owner-started` for the confirmed batch. A challenge
-pauses scheduled reads until that batch succeeds.
+with `dkb_orders.py --owner-started` for the confirmed batch. A scheduled read
+may request an approval and waits for it like the batch does. A missed approval
+pauses scheduled reads until the batch succeeds. To read weekly with the other
+approvals instead, add the label to `WEEKLY` and do not schedule the reader.
 
 The reader replaces the entire inventory after a complete HKCSB response.
 Cancelled or executed orders disappear on the next successful read. The
