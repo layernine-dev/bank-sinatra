@@ -1101,7 +1101,8 @@ def without_projections(files: dict[str, str]) -> dict[str, str]:
     """Year files without what the matching of earlier publications derived."""
     result = dict(files)
     for name, text in files.items():
-        if name != ACCOUNTS and ('"paypal_' in text or 'paypal-funding:' in text or '"transfer"' in text):
+        if name != ACCOUNTS and ('"paypal_' in text or 'paypal-funding:' in text or '"transfer"' in text
+                                 or '"rule_category"' in text):
             rows = [json.loads(line, parse_float=Number) for line in lines(text)]
             cf.reset_transfers(rows)
             banking_ledger.unlink_paypal(rows)
@@ -1356,7 +1357,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
                 if field in row:
                     row[field] = row.pop(field)
     cf.apply([r for r in records if scope.enabled(r)], metadata, choices)
-    banking_ledger.publish_transfers(records, metadata, scope, choices, settings)
+    banking_ledger.publish_projection(records, metadata, scope, choices, settings)
     for row in records:
         years.setdefault(row['booking_date'][:4], []).append((sort_key(row), encode(row) + '\n'))
     composed = {f'{year}.jsonl': ''.join(line for _, line in sorted(entries)) for year, entries in years.items()}

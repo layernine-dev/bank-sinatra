@@ -31,9 +31,8 @@ Install `category_filters.py` alongside the ledger
 on both the server and publisher. Run `reset(rows)` after merging saved rows
 and before settlement.
 Then resolve manual decisions and existing merchant rules as usual.
-The viewer also applies its private [account rules](RULES.md#ordered-account-rules)
-before filters. The publisher does not know them, so Budget can receive a
-filter's category for a booking that an account rule assigns in the viewer.
+The viewer also applies the private [account rules](RULES.md#ordered-account-rules)
+before filters. The publisher gives them the same precedence in its files.
 Run `apply(rows, accounts, choices)` once over all years before serializing.
 For the ledger, always pass `summaries` as a set of confirmed row object IDs
 (empty if none). Copy `filter_protected`, `filter_conflict`, `filter_ids` and

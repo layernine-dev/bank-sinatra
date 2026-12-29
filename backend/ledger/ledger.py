@@ -629,11 +629,14 @@ def transfer_pairs(rows, accounts, scope, keys, summaries):
     return links
 
 
-def publish_transfers(records, accounts, scope, choices, settings):
-    """Keep the original projection recoverable for v1 category-based consumers."""
+def publish_projection(records, accounts, scope, choices, settings):
+    """Show transfers and account rules to consumers that read only the category.
+
+    The category underneath stays recoverable (see category_filters.reset_transfers).
+    """
     active = {(a['name'], a['number']) for a in accounts if 'Gelöscht' not in a['group']}
     sources = [r for r in records if (r['account'], r['account_number']) in active and not scope.wallet(r)
-               and not r.get('observation_only') and r['booked']]
+               and not r.get('observation_only')]
     rows = [r.copy() for r in sources]
     cf.reset(rows)
     keys = {id(r): identity(r) for r in rows}
@@ -648,16 +651,24 @@ def publish_transfers(records, accounts, scope, choices, settings):
         if tuple(row.get('original_category') or ()) in retired:
             row['original_category'] = []
         apply(row, effective, keys[id(row)], renamed)
+    ruled = {}
     if rules:
+        before = [row['category'] for row in rows]
         cf.owner_rules(rules, rows, effective, keys, summaries)
+        # A rechecked booking can also lose its category.
+        ruled = {id(row): row['category'] for row, category in zip(rows, before)
+                 if row['category'] != category and scope.enabled(row)}
     if any(r.get('transfer_manual') and not r['transfer'] for r in rows):
         cf.apply([r for r in rows if scope.enabled(r)], accounts, effective, summaries=summaries)
     links = transfer_pairs(rows, accounts, scope, keys, summaries)
     for source, row in zip(sources, rows):
         if id(row) in summaries:
             continue
-        transfer = row.get('transfer', id(row) in links or legacy_transfer(row['category']))
+        transfer = row['booked'] and row.get('transfer', id(row) in links or legacy_transfer(row['category']))
         if not transfer and not row.get('transfer_manual'):
+            if id(row) in ruled and ruled[id(row)] != source['category']:
+                source['rule_category'] = source['category']
+                source['category'] = ruled[id(row)]
             continue
         source['transfer'] = transfer
         # Older readers select spending by category. Undo this presentation
