@@ -379,7 +379,19 @@ the observed position value divided by shares, dated on the observation day.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
-Only missing archive documents require PDF generation.
+Missing archive documents require PDF generation.
+
+The linked cash feed has no names or descriptions. An owner-started read
+therefore also creates the cash statement when published bookings lack them,
+and stages the PDF only if the archive expects it. The reader checks the
+account IBAN, every running balance and the totals, then keeps the
+descriptions in `tr/details.json` in the writer's store. The writer fills
+only bookings without any text, and only if both sources hold the same number
+of bookings for that day and signed amount with one common description. Keys,
+categories, manual decisions and existing texts stay unchanged. Recognized are
+interest, dividends, dividend reinvestments, purchases, sales and transfers.
+Other events stay open. A failed or unknown statement does not affect the
+portfolio read. Scheduled reads never create statements.
 
 ## FYRST
 

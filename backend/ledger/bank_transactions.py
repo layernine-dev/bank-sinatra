@@ -38,6 +38,8 @@ STORE = Path(CONFIG['store'])
 MILES = STORE / 'miles' / 'window.json'
 AMEX = STORE / 'amex' / 'window.json'
 AMAZON = STORE / 'amazon' / 'window.json'
+TR_DETAILS = STORE / 'tr' / 'details.json'
+TR_PLACEHOLDER = 'Trade Republic · Buchung ohne Verwendungszweck'
 
 
 @dataclass(frozen=True)
@@ -521,7 +523,7 @@ def linked_lines(data: dict, account: dict) -> tuple[list[str], str]:
             entries.append(encode(dict(booking_date=day, value_date=t['value_date'] or day,
                 account=account['name'], account_number=iban, amount=signed, currency=currency,
                 id=f'{key}:{occurrences[key]}', booked=True, name=None,
-                purpose='Trade Republic · Buchung ohne Verwendungszweck', category=[])) + '\n')
+                purpose=TR_PLACEHOLDER, category=[])) + '\n')
         return entries, encode(account) + '\n'
     balance = next((x['balance_amount'] for x in data['balances']['balances']
                     if x['balance_type'] == 'CLBD' and x['balance_amount']['currency'] == account['currency']), None)
@@ -1056,6 +1058,59 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     return categories
 
 
+def tr_details(iban=None):
+    """The descriptions read from cash statements, optionally only for this account."""
+    try:
+        details = json.loads(TR_DETAILS.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return None
+    return details if iban in (None, details['number']) else None
+
+
+def undescribed(row):
+    return str(row['id']).startswith('tr:') and not row.get('name') and row.get('purpose') == TR_PLACEHOLDER
+
+
+def tr_undescribed(name):
+    """The account number if bookings lack a description that no statement read has covered yet."""
+    content = current()
+    numbers = {a['number'] for a in map(json.loads, lines(content.get(ACCOUNTS, ''))) if a['name'] == name}
+    if len(numbers) != 1:
+        return None
+    iban, = numbers
+    # A statement can miss later bookings of its last day.
+    since = (tr_details(iban) or {}).get('until', '')
+    if any(row['account_number'] == iban and row['booking_date'] >= since and undescribed(row)
+           for row in map(json.loads, year_lines(content))):
+        return iban
+    return None
+
+
+def describe(records):
+    """Fill in bookings without any text from the account's statement.
+
+    A day and signed amount must have the same number of bookings in both sources and a
+    single description. The key, category and existing texts stay as they are.
+    """
+    details = tr_details()
+    if not details:
+        return
+    reported, published = defaultdict(list), defaultdict(list)
+    for item in details['bookings']:
+        reported[item['booking_date'], Decimal(item['amount']), item['currency']].append(item)
+    for row in records:
+        if row.get('account_number') == details['number'] and row['booked']:
+            published[row['booking_date'], Decimal(row['amount']), row['currency']].append(row)
+    for key, rows in published.items():
+        items = reported.get(key, [])
+        if len(items) != len(rows) or 'name' not in items[0] or any(item != items[0] for item in items):
+            continue
+        for row in rows:
+            if undescribed(row):
+                row.update({k: v for k, v in items[0].items() if k in ('name', 'purpose', 'counterparty_account')})
+                row['enriched_by'] = list(dict.fromkeys([*(row.get('enriched_by') or []), 'Trade Republic']))
+
+
 def statement_balances(accounts):
     """Apply a newer verified statement without changing the PSD2 available amount or bookings."""
     if not site.TR_CASH:
@@ -1272,6 +1327,7 @@ def compose(files: dict[str, str], existing: dict[str, str], notes: list[str] | 
         # Unversioned lists may stem from a merchant-only union. They never
         # supported a decision on their own; drop them on republication.
         row.pop('settlement_references', None)
+    describe(records)
     if categories:
         transfers = cf._transfers(records, {json.loads(line)['number'] for line in accounts})
         groups = defaultdict(list)
