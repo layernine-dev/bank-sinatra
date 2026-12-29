@@ -375,6 +375,7 @@ dialog>.line{position:sticky;top:0;padding:1rem;background:var(--page);border-bo
 .readRow.current{background:var(--hover)}
 .readRow small{display:block;color:var(--debit)}
 .readRow .readPhase{color:var(--muted)}
+.readSide{display:flex;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:.5rem}
 .readHistory{color:var(--muted);font-size:.9rem;line-height:1.55;margin:1rem 0}
 .readHistory b{color:var(--ink)}
 @media(width<620px){

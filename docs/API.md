@@ -402,7 +402,9 @@ them, or the delivery that follows. One explicit start click can prepare
 and confirm if the proposed list still matches the displayed scope. POST
 `{"action":"prepare_batch"}` returns the proposed reader list and a short-lived
 nonce. Show the list before sending the existing confirm action. A changed
-scope invalidates confirmation. For an active SMS challenge, POST the action
+scope invalidates confirmation. An optional `reader` from the `next` list
+limits the start to this reader. `only` names it while it runs. A single
+read keeps the deadline of the next complete batch. For an active SMS challenge, POST the action
 `answer` with its `challenge` identifier and the six-digit `code` string.
 Never persist challenge responses in browser storage or logs. A confirmation
 queues collection. Poll for completion and never retry a confirmation on

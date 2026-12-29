@@ -324,6 +324,25 @@ def read(command, env, folder):
         raise subprocess.CalledProcessError(status, command)
 
 
+def select_reader(state, candidate, bank):
+    """Limit a confirmed start to one reader. An unfinished batch keeps its other open readers."""
+    unfinished = state.get('status') in ('ready', 'failed')
+    # Without a statement plan a finished month offers nothing again, so the others must stay open.
+    rest = [b for b in (state if unfinished else candidate)['pending'] if b != bank] if (
+        unfinished or not site.STATEMENT_PLAN) else []
+    for name in ('counts', 'outcomes'):
+        values = candidate.setdefault(name, {})
+        # Undo the reset of readers that this start leaves alone.
+        for other in set(candidate['pending']) - {bank, *rest}:
+            values.pop(other, None)
+            if not unfinished and state.get('month') == candidate['month'] and other in state.get(name, {}):
+                values[other] = state[name][other]
+    started = state['bundle_started_at'] if 'bundle_started_at' in state else state.get('started_at')
+    candidate.update(pending=[bank, *rest], only=[bank], bundle_started_at=started)
+    if rest:
+        candidate['resume'] = state['status'] if unfinished else 'ready'
+
+
 def collect(state):
     # The request stays visible until the state shows the run. Otherwise the viewer offers another start in between.
     try:
@@ -338,14 +357,15 @@ def collect(state):
         # These readers run even if no statement is missing.
         balances = {*site.WEEKLY, *(site.WEEKLY_READS() if site.WEEKLY_READS else ()), *paused_readers(),
                     *(bank for bank, result in state.get('outcomes', {}).items() if result == 'failed')}
-        readers = state['pending'].copy()
+        selected = [bank for bank in state['pending'] if bank in state.get('only', state['pending'])]
+        readers = selected.copy()
         if site.BUNDLE_WEEKLY:
             # A fresh batch starts without readers. Keep the scope of all attempts
             # so later previews can exclude successes from every previous retry.
             readers = list(dict.fromkeys([*state.get('readers', []), *readers]))
         state.update(status='running', nonce=secrets.token_urlsafe(), readers=readers,
                      started_at=int(time.time()), failures={}, running=[])
-        for bank in state['pending']:
+        for bank in selected:
             state.get('outcomes', {}).pop(bank, None)
         save(state)
     finally:
@@ -437,7 +457,7 @@ def collect(state):
                 site.batch_file(name, bank).unlink(missing_ok=True)
 
     lanes = {}
-    for bank in state['pending']:
+    for bank in selected:
         lanes.setdefault(lane(bank), []).append(bank)
     if lanes:
         with ThreadPoolExecutor(len(lanes)) as pool:
@@ -481,7 +501,10 @@ def collect(state):
             errors.append('Unable to queue archive sync')
     state.pop('active', None)
     state.pop('running', None)
-    state['status'] = 'failed' if errors or state['pending'] else 'done'
+    state.pop('only', None)
+    resume = state.pop('resume', 'failed')
+    state['status'] = ('failed' if errors or set(selected) & set(state['pending']) else
+                       resume if state['pending'] else 'done')
     save(state)
     if errors:
         raise SystemExit('\n'.join(errors))
@@ -514,7 +537,7 @@ def viewer_batch(change):
         state.pop('active', None)
         state.pop('running', None)
     if action == 'status' or action == 'answer':
-        result = {key: state.get(key) for key in ('status', 'active', 'pending', 'outcomes', 'readers', 'started_at', 'failures')}
+        result = {key: state.get(key) for key in ('status', 'active', 'pending', 'only', 'outcomes', 'readers', 'started_at', 'failures')}
         if REQUEST.exists():
             result['status'] = 'queued'
         reply = site.STORE / 'challenge.reply'
@@ -579,6 +602,13 @@ def viewer_batch(change):
             return dict(version=version, readers=readers)
         if version != change.get('version'):
             return {}
+        for name in ('only', 'resume', 'bundle_started_at'):
+            candidate.pop(name, None)
+        single = change.get('reader')
+        if single is not None:
+            if single not in readers:
+                return {}
+            select_reader(state, candidate, single)
         candidate.update(status='ready', nonce=secrets.token_urlsafe())
         candidate.pop('active', None)
         candidate.pop('running', None)

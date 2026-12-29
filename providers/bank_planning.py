@@ -22,7 +22,8 @@ def weekly_deadline():
     if site.BUNDLE_WEEKLY:
         # Automatic reads must not postpone the owner's document collection.
         state = json.loads(site.STATE.read_text()) if site.STATE.exists() else {}
-        started = state.get('started_at')
+        # A single read keeps the deadline of the last complete batch.
+        started = state['bundle_started_at'] if 'bundle_started_at' in state else state.get('started_at')
         if not started:
             return now
         return datetime.fromtimestamp(started, timezone.utc) + timedelta(hours=site.WEEKLY_HOURS)

@@ -1211,7 +1211,7 @@ el('bankRefresh').onclick=()=>{
   const status=node('div'),message=node('div'),challenge=node('div')
   status.setAttribute('aria-live','polite')
   status.tabIndex=-1
-  const start=button('Abruf starten',startRead,true)
+  const start=button('Abruf starten',()=>startRead(),true)
   const queue=node('div','','readQueue')
   const history=node('div','','readHistory')
   const plan=node('details')
@@ -1424,7 +1424,7 @@ el('bankRefresh').onclick=()=>{
   }
   function showBatch(batch,running){
     const pending=batch.pending||[], results=batch.outcomes||{}
-    const readers=running?(batch.status==='queued'?pending:batch.readers||pending):batch.next
+    const readers=running?batch.only||(batch.status==='queued'?pending:batch.readers||pending):batch.next
     // Several readers run side by side, each with its own step and prompt.
     const active=running?batch.running||{}:{}
     const promptFor=bank=>{
@@ -1460,7 +1460,7 @@ el('bankRefresh').onclick=()=>{
       if(deadline<=Date.now())title='Sammelabruf fällig'
       else if(deadline)title='Nächster Sammelabruf: '+new Date(deadline).toLocaleDateString('de-DE',{weekday:'long',day:'2-digit',month:'2-digit'})
       hint='Holt die Daten und Auszüge der Banken unten. Halte deine Bank-Apps für die Freigaben bereit.'+
-        (deadline>Date.now()?' Ein früherer Start setzt den nächsten Termin neu.':'')
+        (deadline>Date.now()?' Ein früherer Start aller Abrufe setzt den nächsten Termin neu.':'')
     }
     if(!running&&batch.scheduled_prompt){
       title='Automatischer Abruf · Freigabe nötig'
@@ -1472,28 +1472,38 @@ el('bankRefresh').onclick=()=>{
       status.replaceChildren(node('strong',title),...hints.map(text=>node('div',text)))
       status.dataset.title=title+hints.join()
     }
-    queue.replaceChildren()
-    for(const bank of readers||[]){
-      const {name,what,auth}=running?{name:task(bank,batch)[0],what:task(bank,batch)[1]}:upcoming(bank,batch)
-      const current=bank in active, prompt=current&&promptFor(bank), phase=current&&steps[active[bank].step]
-      const result=batch.status==='queued'?null:results[bank]
-      const failed=(running||retry)&&['failed','missing','deferred'].includes(result)
-      const outcome=resultLabel(bank,result)
-      const label=current?(prompt?'Freigabe':'Läuft'):failed?outcome:running?(outcome||'Wartet'):auth
-      const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
-      const row=node('div','','readRow'+(current?' current':''))
-      const info=node('div',what)
-      if(phase)info.append(node('small',phase,'readPhase'))
-      if(failed){
-        const step=batch.failures?.[bank]
-        const oldLogin=bank==='Raisin'&&step==='login'?'raisinLogin':bank==='Trade Republic'&&step==='read'?'phone':step
-        const reason=failureText[oldLogin]||(steps[step]?'Fehler bei „'+steps[step]+'“':'Abruf nicht abgeschlossen.')
-        info.append(node('small',reason))
+    keepFocus(queue,()=>{
+      queue.replaceChildren()
+      for(const bank of readers||[]){
+        const {name,what,auth}=running?{name:task(bank,batch)[0],what:task(bank,batch)[1]}:upcoming(bank,batch)
+        const current=bank in active, prompt=current&&promptFor(bank), phase=current&&steps[active[bank].step]
+        const result=batch.status==='queued'?null:results[bank]
+        const failed=(running||retry)&&['failed','missing','deferred'].includes(result)
+        const outcome=resultLabel(bank,result)
+        const label=current?(prompt?'Freigabe':'Läuft'):failed?outcome:running?(outcome||'Wartet'):auth
+        const tone=current?(prompt?'late':'action'):failed?'error':running&&result&&result!=='paused'?'ok':'unknown'
+        const row=node('div','','readRow'+(current?' current':''))
+        const info=node('div',what)
+        if(phase)info.append(node('small',phase,'readPhase'))
+        if(failed){
+          const step=batch.failures?.[bank]
+          const oldLogin=bank==='Raisin'&&step==='login'?'raisinLogin':bank==='Trade Republic'&&step==='read'?'phone':step
+          const reason=failureText[oldLogin]||(steps[step]?'Fehler bei „'+steps[step]+'“':'Abruf nicht abgeschlossen.')
+          info.append(node('small',reason))
+        }
+        row.append(node('b',name),info)
+        const side=node('span','','readSide')
+        if(label)side.append(node('span',label,'refreshPill '+tone))
+        if(!running&&readers.length>1){
+          const single=button('Nur diesen starten',()=>startRead(bank))
+          single.setAttribute('aria-label',name+' · '+what+' · Nur diesen starten')
+          single.disabled=start.disabled
+          side.append(single)
+        }
+        row.append(side)
+        queue.append(row)
       }
-      row.append(node('b',name),info)
-      if(label)row.append(node('span',label,'refreshPill '+tone))
-      queue.append(row)
-    }
+    },status)
     history.replaceChildren()
     if(!running){
       const completed=batch.readers||Object.keys(results)
@@ -1544,17 +1554,18 @@ el('bankRefresh').onclick=()=>{
   async function post(body){
     return (await request('fints',undefined,body)).json()
   }
-  async function startRead(){
+  async function startRead(reader){
     if(working||start.disabled||!live())return
     working=true
     revision++
     clearTimeout(timer)
     start.disabled=true
+    for(const b of queue.querySelectorAll('button'))b.disabled=true
     status.focus({preventScroll:true})
     message.textContent='Start läuft …'
     const group=latest.batch_enabled
     try{
-      const {nonce,readers}=await post({action:group?'prepare_batch':'prepare'})
+      const {nonce,readers}=await post({action:group?'prepare_batch':'prepare',...(reader&&{reader})})
       if(!live())return
       if(group&&(!readers||JSON.stringify(readers)!==JSON.stringify(latest.batch.next))){
         message.textContent='Die Auswahl hat sich geändert. Bitte erneut prüfen.'
