@@ -15,7 +15,7 @@ sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().pare
 import fints_backup as core
 import provider_settings as site
 import bank_transactions as bank
-from fints_sync import CARD_NOTICE, offer_saved_method, private_worker, require_batch, restrict_to_reads, wait_for_app
+from fints_sync import CARD_NOTICE, offer_saved_method, private_worker, require_batch, restrict_to_reads, wait_for_app, wait_on_schedule
 
 
 def signed(amount, sign):
@@ -55,7 +55,9 @@ def fetch(client, account, allow_tan, batch):
         if batch:
             return wait_for_app(client, request)
         if not allow_tan:
-            require_owner()
+            if not offer_saved_method(True):
+                require_owner()
+            return wait_on_schedule(Path('approval-required').absolute(), client, request)
         return core.ask_for_tan(client, request)
 
     offer_method = allow_tan or batch or offer_saved_method(True)

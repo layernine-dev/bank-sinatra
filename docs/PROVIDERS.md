@@ -165,6 +165,10 @@ delivers it through `PUBLISH` at once. A failed document leaves the finished
 data read valid and is tried again at the next slot. The owner batch offers
 these documents only when the reader is paused or the statement is overdue.
 
+Sutor's server omits its intermediate certificate. A browser that cannot fetch
+it shows a certificate error instead of the login. Give Chromium the issuing
+CA through the `CAHintCertificates` policy. It is a hint and adds no trust.
+
 For scheduled data with automatic sign-in, use `portals.py sutor --transactions` or
 `portals.py schwaebisch --transactions`. Neither opens the mailbox
 without [scheduled documents](#scheduled-documents). The
@@ -265,8 +269,9 @@ nor a dry run prevents the first request.
   90 calendar days. Only with explicit owner authorization for possible
   app notifications, set `SCHEDULED_ACCOUNT_HKTAN` alongside `RECENT_CAMT`
   to offer the saved decoupled method (process 4) at login and on account
-  reads. The default is off. Scheduled reads never send a TAN or poll
-  a challenge. A challenge pauses the reader. `SCHEDULED_CARD_HKTAN` does the
+  reads. The default is off. Scheduled reads never send a typed TAN. They
+  wait for a requested app approval like the owner batch. A missed approval
+  pauses the reader until an owner start. `SCHEDULED_CARD_HKTAN` does the
   same for the card, whose saved state must come from an owner-started read.
 * An explicit HKTAN requirement with a saved decoupled method allows the hourly
   check to report a skip without contacting the bank. This requires a verified
