@@ -112,6 +112,8 @@ def reset_transfers(rows):
     for row in rows:
         if 'transfer_category' in row:
             row['category'] = row.pop('transfer_category')
+        if 'rule_category' in row:
+            row['category'] = row.pop('rule_category')
         row.pop('transfer', None)
 
 

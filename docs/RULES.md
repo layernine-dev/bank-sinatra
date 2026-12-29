@@ -102,13 +102,16 @@ matches any sequence. Signed `amount` supports >0, <0, >=0 and <=0.
 
 The first matching account rule wins after manual and merchant choices,
 before conditional filters. Explicit transfer targets are allowed. Pending
-items, confirmed summaries, source conflicts, observations and matched
+items without a category are included. Confirmed summaries, source conflicts, observations and matched
 payment funding are excluded. Existing source categories are retained by
 default. Set `recheck` to true only with owner instructions to reassess every
 booking whose imported category equals the `category` of that rule. All account
 rules then apply to these rows in order. They keep the original value separately and
-may become uncategorized. The projection is viewer-only. It never rewrites
-the source, publisher decisions or other consumers. Inspect priorities,
+may become uncategorized. The publisher reads the same rules from the
+`preferences.json` next to `choices` and writes their result as `category`,
+including on pending rows. The category underneath stays in `rule_category`
+and returns before the next import and in the viewer. Run the publisher after
+changing a rule. The projection never rewrites the source. Inspect priorities,
 alternatives and assignment counts in **Regeln → Kontoregeln**.
 **Regeln** next to a category lists the alternatives, assignment count and rank
 of its account rules.
