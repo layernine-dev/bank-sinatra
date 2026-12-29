@@ -16,4 +16,6 @@ assets = {
     '/style.css': 'text/css',
     '/filters.css': 'text/css',
     '/logo.svg': 'image/svg+xml',
+    '/icon.png': 'image/png',
+    '/app.webmanifest': 'application/manifest+json',
 }

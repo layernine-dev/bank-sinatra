@@ -54,7 +54,7 @@ def validate(home, config):
                  'daisy.css', 'bank-cache.js', 'transactions.js', 'views.js', 'views.css',
                  'categories.js', 'categories.css',
                  'index.html', 'app.js', 'filters.js', 'rule_import.js', 'theme.js',
-                 'style.css', 'filters.css', 'logo.svg'):
+                 'style.css', 'filters.css', 'logo.svg', 'icon.png', 'app.webmanifest'):
         path = RELEASE / name
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
             raise ValueError(f'Missing or invalid release file {name}')

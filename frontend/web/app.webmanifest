@@ -1,0 +1,13 @@
+{
+  "id": "/",
+  "name": "Bank Sinatra",
+  "short_name": "Bank Sinatra",
+  "lang": "de",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "icons": [
+    {"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/icon.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
