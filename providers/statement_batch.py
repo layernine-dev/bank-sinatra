@@ -602,6 +602,8 @@ def viewer_batch(change):
             return dict(version=version, readers=readers)
         if version != change.get('version'):
             return {}
+        # The proposal can be the stored state itself.
+        candidate = dict(candidate)
         for name in ('only', 'resume', 'bundle_started_at'):
             candidate.pop(name, None)
         single = change.get('reader')
