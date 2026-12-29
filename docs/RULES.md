@@ -9,8 +9,8 @@ records change. The tree and category pickers share this order.
 
 ## Conditional rules
 
-Select **Regel** next to a category or open **Bedingungsregeln** in the rule
-manager. Choose a target and combine up to ten conditions with all or any.
+Select **+ Regel** next to a category without rules, **Regeln** next to one with
+rules, or open **Bedingungsregeln** in the rule manager. Choose a target and combine up to ten conditions with all or any.
 Name and purpose support normalized equality and substring matching. Account
 conditions use the opaque account key. Amount comparisons use unsigned euro
 amounts, with no thousands separators. Zero matches neither direction.
@@ -110,3 +110,5 @@ rules then apply to these rows in order. They keep the original value separately
 may become uncategorized. The projection is viewer-only. It never rewrites
 the source, publisher decisions or other consumers. Inspect priorities,
 alternatives and assignment counts in **Regeln → Kontoregeln**.
+**Regeln** next to a category lists the alternatives, assignment count and rank
+of its account rules.

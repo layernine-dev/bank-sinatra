@@ -90,10 +90,10 @@ window.bankCategories=(()=>{
       const b=item(child.name,child.parts)
       b.dataset.tone=tone(child.parts)
       line.append(b)
-      const n=rules.get(child.key)?.length||0
-      if(n||child.target&&eligible(child.parts)){
-        const editButton=action(n?'Regeln · '+n:'Regeln','Regeln für '+path(child.parts)+(n?' · '+n:''),()=>edit(child.parts))
-        editButton.className=n?'catEdit used':'catEdit'
+      const used=rules.has(child.key)
+      if(used||child.target&&eligible(child.parts)){
+        const editButton=action(used?'Regeln':'+ Regel',(used?'Regeln für ':'Regel anlegen für ')+path(child.parts),()=>edit(child.parts))
+        editButton.className=used?'catEdit used':'catEdit'
         line.append(editButton)
       }
     },categoryFolds.save)
@@ -290,18 +290,29 @@ window.bankCategories=(()=>{
     }
     return groups
   }
-  function ownerList(box,entries,expanded){
+  function ownerList(box,entries,single){
     const counts=new Map()
     for(const row of data.rows)if(row.owner_rule)counts.set(row.owner_rule,(counts.get(row.owner_rule)||0)+1)
     const fields={local_account:'Konto',remote_account:'Gegenkonto',text:'Text',purpose:'Verwendungszweck',
       name:'Name',amount:'Betrag',booking_text:'Buchungstext'}
     for(const {rule,i} of entries){
-      const detail=node('details')
       const count=counts.get(i+1)||0
+      const terms=rule.any.map(all=>all.map(([key,v])=>fields[key]+' „'+v+'“').join(' und '))
+      const recheck=rule.recheck&&node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.')
+      if(single){
+        const list=node('ul')
+        list.append(...terms.map(text=>node('li',text)))
+        const block=node('div','','catOwner')
+        block.append(node('p',terms.length>1?'Eine dieser Bedingungen genügt:':'Diese Bedingung muss zutreffen:'),list,
+          node('small',counted(count,'Buchung','Buchungen')+' automatisch zugeordnet · Rang '+(i+1)))
+        if(recheck)block.append(recheck)
+        box.append(block)
+        continue
+      }
+      const detail=node('details')
       detail.append(node('summary',(i+1)+'. '+(rule.category[0]==='Umbuchungen'?'Umbuchung erkennen':path(rule.category))+' · '+whole(count)))
-      for(const terms of rule.any)detail.append(node('p',terms.map(([key,v])=>fields[key]+' „'+v+'“').join(' und ')))
-      if(rule.recheck)detail.append(node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.'))
-      detail.open=expanded
+      detail.append(...terms.map(text=>node('p',text)))
+      if(recheck)detail.append(recheck)
       box.append(detail)
     }
   }
@@ -320,10 +331,6 @@ window.bankCategories=(()=>{
       box.append(node('strong','Bedingungsregeln'))
       for(const {rule} of filters)box.append(ruleButton(rule,labels))
     }
-    if(eligible(c)&&data.categories.some(parts=>id(parts)===id(c))){
-      if((data.filters?.length||0)<100)box.append(button('+ Bedingungsregel anlegen',()=>editor(c),true))
-      else box.append(node('small','Das Limit von 100 Bedingungsregeln ist erreicht.'))
-    }
     const merchants=entries.filter(e=>e.type==='merchant').sort((a,b)=>compare(a.r.name,b.r.name))
     if(merchants.length){
       box.append(node('strong','Händlerregeln'))
@@ -333,6 +340,10 @@ window.bankCategories=(()=>{
         b.append(node('strong',r.name),node('small',merchantText(r)))
         return b
       })
+    }
+    if(eligible(c)&&data.categories.some(parts=>id(parts)===id(c))){
+      if((data.filters?.length||0)<100)box.append(button('+ Bedingungsregel anlegen',()=>editor(c)))
+      else box.append(node('small','Das Limit von 100 Bedingungsregeln ist erreicht.'))
     }
   }
 
