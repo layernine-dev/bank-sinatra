@@ -28,6 +28,8 @@
 .catView :is(select,input){width:100%}
 .catView input[type=checkbox]{width:auto;min-height:0}
 .catView p{margin:0}
+.catOwner{display:grid;gap:.35rem}
+.catOwner ul{margin:0;padding-inline-start:1.2rem;overflow-wrap:anywhere}
 .catView p:empty,.catResult:empty{display:none}
 .catView .catSort{border-bottom:1px solid var(--line);padding:.26rem 0;cursor:grab}
 .catSort span{flex:1}
