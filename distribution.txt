@@ -21,12 +21,14 @@ docs/PROVIDERS.md
 docs/RULES.md
 docs/WRITER.md
 frontend/web/app.js
+frontend/web/app.webmanifest
 frontend/web/bank-cache.js
 frontend/web/categories.css
 frontend/web/categories.js
 frontend/web/daisy.css
 frontend/web/filters.css
 frontend/web/filters.js
+frontend/web/icon.png
 frontend/web/index.html
 frontend/web/logo.svg
 frontend/web/rule_import.js

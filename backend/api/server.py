@@ -1094,7 +1094,7 @@ class Handler(BaseHTTPRequestHandler):
         if year_blocks:
             self.send_header('Bank-Sinatra-Rows', 'years-v1')
         self.send_header('Vary', 'Accept-Encoding')
-        self.send_header('Content-Type', mime if mime.startswith('font/') else mime + '; charset=utf-8')
+        self.send_header('Content-Type', mime if mime.startswith(('font/', 'image/png')) else mime + '; charset=utf-8')
         self.send_header('Content-Length', str(len(body)))
         self.end_headers()
         view = memoryview(body)

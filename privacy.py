@@ -1,6 +1,7 @@
 """Check staged blobs, commit messages and pushed history without logging their contents."""
 import argparse
 import ast
+import hashlib
 from pathlib import Path
 import re
 import subprocess
@@ -25,6 +26,9 @@ SITE_BINDINGS = dict.fromkeys('HALL FYRST MILES AMEX AMAZON ADVANZIA SUTOR RAISI
 SITE_BINDINGS.update(BANKS={}, PAGES={}, COMMANDS={}, PUBLIC_URL='', NOTIFY=[], BOT=[],
                      PUBLISH=[], SYNC=[], AMEX_COMMAND=[], GROUP=None, EXTRA_ARCHIVES=[],
                      MILES_ENABLED=False, STATEMENT_MIN_PDFS={}, FINTS_READERS={}, WEEKLY={})
+
+# Reviewed binary files, pinned by SHA-256. Any other binary or a changed file is refused.
+BINARIES = {'frontend/web/icon.png': '1cc6a4d84ab9f0e379525b0f726e8f92479c7af3a040074cf1066d08ce57e329'}
 
 
 def search(name, content):
@@ -74,12 +78,15 @@ def check_index():
                 or path.name in ('banking_site.py', 'access-token') or path.name.startswith('.env')
                 or name not in {'.githooks/pre-commit', '.githooks/commit-msg', '.githooks/pre-push', '.gitignore',
                                 'menubar/build.sh', 'menubar/Menu.swift', 'menubar/Overview.swift', 'menubar/package.blood', 'menubar/src/menu.blood',
-                                'LICENSE', 'distribution.txt', 'examples/writer.example',
-                                '.github/workflows/privacy.yml', '.github/dependabot.yml'}
+                                'LICENSE', 'distribution.txt', 'frontend/web/app.webmanifest', 'examples/writer.example',
+                                '.github/workflows/privacy.yml', '.github/dependabot.yml', *BINARIES}
                 and path.suffix not in {'.py', '.md', '.css', '.js', '.html', '.svg'}):
             raise SystemExit('Unexpected path or file type in the index. Review staged files locally.')
         content = git('cat-file', 'blob', digest)
-        if b'\0' in content:
+        if name in BINARIES:
+            if hashlib.sha256(content).hexdigest() != BINARIES[name]:
+                raise SystemExit(f'Review {name} and update its digest')
+        elif b'\0' in content:
             raise SystemExit('Unexpected binary content in the index')
         review(name, content)
 

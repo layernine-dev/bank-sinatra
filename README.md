@@ -112,6 +112,13 @@ the same ledger revision and a unique match.
 The distribution includes local daisyUI and Tailwind CSS styles. Keep both
 MIT notices in `daisy.css` when redistributing it.
 
+### Home screen app
+
+On an iPhone open the viewer in Safari and choose Share, then Add to Home
+Screen. Keep Open as Web App enabled. The app opens without browser controls
+and needs the same connection to the server as the browser. It does not work
+offline.
+
 ### 3. Run at login
 
 Stop the foreground viewer with Ctrl+C first. The following command writes

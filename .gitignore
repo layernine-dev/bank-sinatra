@@ -34,3 +34,4 @@ private/
 exports/
 downloads/
 .venv/
+!/frontend/web/icon.png
