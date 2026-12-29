@@ -118,6 +118,117 @@ def tr_statement(tab, label):
         run("await page.click('[aria-label=Back]');await sleep(700);return true")
 
 
+AMOUNT = r'-?\d{1,3}(?:\.\d{3})*,\d{2}'
+MONTHS = {'jan': 1, 'feb': 2, 'mär': 3, 'mrz': 3, 'apr': 4, 'mai': 5, 'jun': 6,
+          'jul': 7, 'aug': 8, 'sep': 9, 'okt': 10, 'nov': 11, 'dez': 12}
+MONTH = r'(?:Jan|Feb|Mär|Mrz|Apr|Mai|Jun|Jul|Aug|Sep|Okt|Nov|Dez)[a-zä]*\.?'
+
+
+def statement_date(day, month, year):
+    return date(int(year), MONTHS[month[:3].casefold()], int(day))
+
+
+def statement_rows(text, iban):
+    """The period and every booking of a cash statement, proven by its running balance."""
+    def euros(value):
+        return Decimal(value.replace('.', '').replace(',', '.'))
+
+    head, _, table = text.partition('UMSATZÜBERSICHT')
+    table = table.partition('BARMITTELÜBERSICHT')[0]
+    if re.findall(r'\bIBAN\s+([A-Z]{2}\d{2}[A-Z0-9]+)', head) != [iban]:
+        raise ValueError('Unexpected statement account')
+    period = re.search(rf'(\d{{2}}) ({MONTH}) (\d{{4}}) - (\d{{2}}) ({MONTH}) (\d{{4}})', head)
+    totals = re.search(r'Cashkonto' + rf'\s+({AMOUNT}) €' * 4, head)
+    if not period or not totals:
+        raise ValueError('Unexpected statement summary')
+    since, until = statement_date(*period.groups()[:3]), statement_date(*period.groups()[3:])
+    balance, credits, debits, closing = map(euros, totals.groups())
+    opening = balance
+    rows, parts, content = [], [], []
+    # The date column spans several lines, from the day to the year. Text outside such a
+    # block is a page header or footer. A missed booking breaks the running balance.
+    for line in table.replace('\f', '').splitlines():
+        for part in ([r'\d{2}', MONTH, r'\d{4}'][len(parts):]):
+            found = re.match(rf'\s{{0,3}}({part})(?=\s|$)', line)
+            if not found:
+                break
+            parts.append(found[1])
+            line = line[found.end():]
+        if not parts:
+            continue
+        content.append(line.strip())
+        if len(parts) < 3:
+            continue
+        day = statement_date(*parts)
+        amounts = [(i, m) for i, item in enumerate(content)
+                   if (m := re.fullmatch(rf'(.*?)\s+({AMOUNT}) €\s+({AMOUNT}) €', item))]
+        if len(amounts) != 1 or not since <= day <= until:
+            raise ValueError('Unexpected statement booking')
+        (index, found), = amounts
+        kind, _, content[index] = found[1].partition('  ')
+        after = euros(found[3])
+        amount = after - balance
+        if not amount or abs(amount) != euros(found[2]):
+            raise ValueError('Unexpected statement balance')
+        rows.append((day, amount, kind, ' '.join(' '.join(content).split())))
+        balance, parts, content = after, [], []
+    if (parts or balance != closing or sum(r[1] for r in rows if r[1] > 0) != credits
+            or opening + credits - debits != closing):
+        raise ValueError('Incomplete statement')
+    return since, until, rows
+
+
+def statement_details(text, iban, names):
+    """Descriptions for the cash feed. An unknown event keeps its place without a description."""
+    since, until, rows = statement_rows(text, iban)
+    names = dict(names)
+    trade = re.compile(r'(Buy|Sell) trade ([A-Z]{2}[A-Z0-9]{9}\d) (.+), quantity: [\d.,]+')
+    dividend = re.compile(r'Cash Dividend for ISIN ([A-Z]{2}[A-Z0-9]{9}\d)')
+    transfer = re.compile(r'(?:Incoming|Outgoing) transfer (?:from|to|for) (.+) \(([A-Z]{2}\d{2}[A-Z0-9]+)\)')
+    dividends = set()
+    for day, amount, _, description in rows:
+        if found := trade.fullmatch(description):
+            names.setdefault(found[2], found[3])
+        elif (found := dividend.fullmatch(description)) and amount > 0:
+            dividends.add((day, found[1], amount))
+    result = []
+    for day, amount, kind, description in rows:
+        item = dict(booking_date=day.isoformat(), amount=str(amount), currency='EUR')
+        if kind == 'Zinsen' and description == 'Interest payment' and amount > 0:
+            item.update(name='Zinsen', purpose='Zinsen')
+        elif kind == 'Ertrag' and (found := dividend.fullmatch(description)) and amount > 0:
+            name = names.get(found[1], found[1])
+            item.update(name=name, purpose=f'Dividende · {name}')
+        elif (kind == 'Handel' and (found := trade.fullmatch(description))
+              and (found[1] == 'Sell') == (amount > 0)):
+            name = names[found[2]]
+            event = ('Verkauf' if amount > 0 else 'Wiederanlage Dividende'
+                     if (day, found[2], -amount) in dividends else 'Kauf')
+            item.update(name=name, purpose=f'{event} · {name}')
+        elif (kind == 'Überweisung' and (found := transfer.fullmatch(description))
+              and description.startswith('Incoming') == (amount > 0)):
+            item.update(name=found[1], purpose='Überweisung', counterparty_account=found[2])
+        result.append(item)
+    return dict(number=iban, since=since.isoformat(), until=until.isoformat(), bookings=result)
+
+
+def save_details(text, iban, names):
+    """Keep the descriptions of earlier periods and publish. Never log booking text."""
+    current = statement_details(text, iban, names)
+    path = bank.TR_DETAILS
+    prior = bank.tr_details(iban)
+    if prior:
+        current['bookings'] += [r for r in prior['bookings']
+                                if not current['since'] <= r['booking_date'] <= current['until']]
+        current['bookings'].sort(key=lambda r: r['booking_date'])
+        current['until'] = max(current['until'], prior['until'])
+        current['since'] = min(current['since'], prior['since'])
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    bank.write(path, bank.encode(current).encode(), 0o600)
+    print(f"{len(current['bookings'])} statement bookings", flush=True)
+    bank.install(None)
+
+
 def tr_click(label):
     wait(f"""[...document.querySelectorAll('body *')].some(e=>{{
       if(!e.offsetWidth||e.innerText?.trim()!=={json.dumps(label)})return false
@@ -209,25 +320,43 @@ def tr(*, session_only=False, scheduled=False):
         return
     day = date.today()
     targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-    reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT),
-               ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)]
+    cash = ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)
+    reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT), cash]
     if targets is not None:
         reports = [report for report in reports if report[3] in targets]
+    # The cash feed has no descriptions. A statement supplies them, even if none is due.
+    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
+    due = {report[0] for report in reports}
+    if iban and 'cash' not in due:
+        reports.append(cash)
     if not reports:
         return
     command('tab', tab)
     run("await page.press('Escape');await sleep(650);return true")
     for step, control, label, name in reports:
-        if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
-            site.batch_step('statementMenu')
-            run("await page.click('.appProfileButton');return true")
-            tr_click('Statements')
-        site.batch_step(step)
-        pdf, text = tr_statement(tab, control)
-        if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
-                or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
-            raise ValueError('Unexpected statement')
-        target = Path(f'{day} Trade Republic {label}.pdf')
-        if target.exists() and target.read_bytes() != pdf:
-            raise ValueError('Conflicting staged Trade Republic statement')
-        bank.write(target, pdf, 0o600)
+        try:
+            if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
+                site.batch_step('statementMenu')
+                run("await page.click('.appProfileButton');return true")
+                tr_click('Statements')
+            site.batch_step(step)
+            pdf, text = tr_statement(tab, control)
+            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
+                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+                raise ValueError('Unexpected statement')
+        except Exception as error:
+            if step in due:
+                raise
+            # Only descriptions are missing. Holdings and due documents are complete.
+            print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
+            continue
+        if step in due:
+            target = Path(f'{day} Trade Republic {label}.pdf')
+            if target.exists() and target.read_bytes() != pdf:
+                raise ValueError('Conflicting staged Trade Republic statement')
+            bank.write(target, pdf, 0o600)
+        if step == 'cash' and iban:
+            try:
+                save_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']})
+            except Exception as error:
+                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
