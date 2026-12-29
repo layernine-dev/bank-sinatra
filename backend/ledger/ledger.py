@@ -645,7 +645,12 @@ def publish_projection(records, accounts, scope, choices, settings):
     renamed = previous_names(accounts)
     retired = {tuple(c) for c in settings.get('retiredCategories', ())}
     rules = [r for r in settings.get('rules', ()) if tuple(r['category']) not in retired]
+    # As in the viewer, a rule sees the consolidated path of a merged category.
+    merged = {tuple(c): c[:-1] for c in settings.get('mergedCategories', ())}
     for row in rows:
+        for field in ('category', 'original_category'):
+            if parent := merged.get(tuple(row.get(field) or ())):
+                row[field] = parent.copy()
         if tuple(row['category']) in retired:
             row['category'] = []
         if tuple(row.get('original_category') or ()) in retired:
