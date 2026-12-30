@@ -61,13 +61,15 @@ affected rows from the full snapshot. Deletion can uncover an account or conditi
 preview identifies potential changes without predicting a replacement.
 Manual decisions and original assignments remain intact.
 
-After a background refresh, saving rechecks only the selected merchant
-groups, their account identities and target categories. Changes to group
+After a background refresh, saving rechecks the merchant's rows, their
+account identity and the target category. The server itself checks only one
+representative row and the current rule. Changes to group
 membership, evidence or protection flags require a new review. Changes to
 read markers or unrelated bookings leave the preview usable.
 
 The category picker offers **Immer für „…“** if the selected bookings share one
-merchant. It saves the rule together with the choice. Selected bookings with
+merchant rule ID. The option is missing if the rule would also cover possible
+transfers or conflicting sources. Use the preview for those. It saves the rule together with the choice. Selected bookings with
 a manual or imported category receive a manual choice as well.
 
 **Vorschläge** appears only while at least one merchant qualifies. A merchant

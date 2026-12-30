@@ -261,7 +261,7 @@ window.bankCategories=(()=>{
   function booking(r){
     const line=node('div','','catBooking')
     line.append(bar(node('strong',r.name||'Ohne Namen'),node('b',euros(r.amount,r.currency))),
-      node('small',[date(r.booking_date+'T12:00:00'),r.account_key?accountLabel(r):r.account,value(r,'purpose')].filter(Boolean).join(' · ')))
+      node('small',[date(r.booking_date+'T12:00:00'),r.booked===false&&'Vorgemerkt',r.account_key?accountLabel(r):r.account,value(r,'purpose')].filter(Boolean).join(' · ')))
     if(Array.isArray(r.after))line.append(node('span',(path(r.category)||'Ohne Kategorie')+' → '+(path(r.after)||'Ohne Kategorie')))
     return line
   }
@@ -514,15 +514,15 @@ window.bankCategories=(()=>{
     return id([r.rule_id,r.account_key,r.account,r.group_path,r.name,r.booking_date,r.purpose,
       r.amount,r.currency,r.booked,r.can_rule,informational(r),r.category,
       r.original_category||[],r.owner_rule,r.rule,!!r.manual,!!r.automatic,r.filter_id,r.filter_ids,!!r.filter_conflict,
-      !!r.filter_protected,!!r.source_conflict,r.pair,r.pair_key,r.suggestion?.[0]==='Umbuchungen'])
+      !!r.filter_protected,!!r.source_conflict,r.pair,r.pair_key,isTransfer(r),!!r.transfer_manual,!!r.category_optional])
   }
-  function merchantReviewCurrent(snapshot,body){
+  function merchantReviewCurrent(snapshot,key,category){
     if(snapshot===data)return true
     if(snapshot.scope!==data.scope||data.loaded_years.join()!==data.years.join())return false
-    if(body.category&&!data.categories.some(c=>id(c)===id(body.category)))return false
+    if(category&&!data.categories.some(c=>id(c)===id(category)))return false
     const accounts=new Map()
     for(const a of data.accounts)accounts.set(a.account_key,accounts.has(a.account_key)?null:a.name)
-    const key=body.expected_rule_id, rows=merchantGroups(snapshot).groups.get(key)
+    const rows=merchantGroups(snapshot).groups.get(key)
     if(!rows||rows.length!==merchantGroups().groups.get(key)?.length)return false
     // byKey belongs to the current snapshot and maps ambiguous keys to null.
     return rows.every(row=>{
@@ -533,58 +533,66 @@ window.bankCategories=(()=>{
   }
   // A merchant rule decides these rows. Manual and imported categories outrank it.
   function followsMerchantRule(r){
-    return !r.manual&&(!r.category.length||r.automatic||!!r.filter_id||!!r.owner_rule&&!r.original_category?.length)
+    return !r.manual&&!r.original_category?.length&&(!r.category.length||r.automatic||!!r.filter_id||!!r.owner_rule)
   }
-  // The rows one new or changed merchant rule would cover, if it covers all of `rows`.
+  function reviewReason(r){
+    return r.source_conflict?'Widersprüchliche Buchungsdaten':
+      r.pair||r.pair_key||isTransfer(r)||r.filter_protected&&!r.category.length?'Mögliche Umbuchung':''
+  }
+  // All rows of the merchant, if a rule can be set without reviewing them first.
   function merchantRows(rows){
     const key=rows[0].rule_id
-    if(!key||rows.some(r=>!r.can_rule||r.rule_id!==key||isTransfer(r)))return null
-    return merchantGroups().groups.get(key)
+    if(!key||rows.some(r=>r.rule_id!==key||isTransfer(r)))return null
+    const group=merchantGroups().groups.get(key)
+    return group?.some(r=>followsMerchantRule(r)&&reviewReason(r))?null:group
+  }
+  function merchantChange(rows,category){
+    // The key of a pending row can change when it is booked.
+    const r=rows.find(x=>x.booked)||rows[0]
+    return {key:r.key,year:Number(r.booking_date.slice(0,4)),previous:r.category,category,
+      rule:true,previousRule:r.rule??null,expected_rule_id:r.rule_id}
   }
   function merchantEditor(rows,proposed){
     const r=rows[0], box=view('Händlerregel'), snapshot=data
     const target=targets(proposed||r.rule), result=node('div','','catResult')
-    const preview=button('Vorschau',()=>review(JSON.parse(target.value)),true)
     result.setAttribute('aria-live','polite')
-    const actions=bar(preview)
-    if(r.rule)actions.append(button('Löschen (Vorschau)',()=>review(null)))
-    actions.append(button('Abbrechen',()=>el('popup').close()),button('Alle Händlerregeln',()=>manageRules('merchant')))
-    box.append(node('strong',r.name),node('small',merchantText(r)),
-      node('p',r.rule?'Bisherige Kategorie · '+path(r.rule):'Noch keine Händlerregel'),target,actions,result)
+    const actions=bar(button(proposed?'← Vorschläge':'← Händlerregeln',()=>manageRules(proposed?'proposals':'merchant')))
+    if(r.rule)actions.append(button('Regel löschen …',()=>{target.value=id(r.rule);review(null)}))
+    box.append(node('strong',r.name),node('small',merchantText(r)))
+    if(r.rule)box.append(node('p','Bisher · '+path(r.rule)))
+    box.append(target,actions,result)
     target.onchange=()=>{
-      result.replaceChildren()
-      preview.disabled=!target.value||target.value===id(r.rule)
+      if(!target.value||target.value===id(r.rule))result.replaceChildren()
+      else review(JSON.parse(target.value))
     }
-    target.onchange()
     function review(category){
-      const body={key:r.key,year:Number(r.booking_date.slice(0,4)),previous:r.category,category,
-        rule:true,previousRule:r.rule??null,expected_rule_id:r.rule_id??null}
       const eligibleRows=rows.filter(followsMerchantRule)
       const affected=eligibleRows.filter(x=>!category||id(x.category)!==id(category))
-      const save=button(category?'Händlerregel speichern':'Händlerregel löschen',()=>{
+      const save=button(category?'Regel speichern':'Regel löschen',()=>{
         save.disabled=true
-        if(!merchantReviewCurrent(snapshot,body)){
+        if(!merchantReviewCurrent(snapshot,r.rule_id,category)){
           result.replaceChildren(node('p','Die Buchungen haben sich geändert. Bitte öffne die Händlerregel erneut.'))
           result.scrollIntoView({block:'nearest'})
           return
         }
-        el('popup').close()
-        const saved=refresh({endpoint:'category',body})
-        if(proposed)saved.then(ok=>{if(ok&&!el('popup').open&&proposals().length)manageRules('proposals')})
+        const saved=refresh({endpoint:'category',body:merchantChange(rows,category)})
+        if(!proposed)return el('popup').close()
+        saved.then(ok=>{
+          if(!box.isConnected||!el('popup').open)return
+          if(ok&&proposals().length)manageRules('proposals')
+          else el('popup').close()
+        })
       },true)
-      result.replaceChildren(node('strong',category?'Neue Kategorie · '+path(category):'Regel für „'+path(r.rule)+'“ löschen'),
-        node('p',(category?'Die Regel gilt für alle Jahre. ':'Die Regel entfällt für alle Jahre. ')+'Manuelle Zuordnungen und importierte Kategorien bleiben erhalten.'),
-        node('small',category?'Diese Regel hat Vorrang vor Konto- und Bedingungsregeln. Wenn du sie später löschst, greifen passende Konto- und Bedingungsregeln wieder.':
-          'Passende Konto- oder Bedingungsregeln können die Kategorie übernehmen. Sonst bleibt sie leer.'),
-        node('p','Alle Jahre · Betroffene Buchungen · '+whole(affected.length)+' von '+whole(rows.length)))
-      if(eligibleRows.length>affected.length)result.append(node('small','Bereits in dieser Kategorie · '+whole(eligibleRows.length-affected.length)))
-      if(category&&affected.some(x=>x.pair||x.source_conflict||x.filter_protected))
-        result.append(node('p','Bitte prüfe die Buchungen genau. Diese Händlerregel kann auch mögliche Umbuchungen oder andere Buchungen erfassen, die von Bedingungsregeln ausgenommen sind.'))
+      result.replaceChildren(node('p',!affected.length?category?'Gilt für künftige Buchungen.':'Keine Buchung ändert sich.':
+        (category?'Ändert ':'Betrifft ')+whole(affected.length)+' von '+counted(rows.length,'Buchung','Buchungen')+
+          (category?'.':'. Danach gelten andere passende Regeln.')))
+      if(rows.length>eligibleRows.length)result.append(node('small','Manuelle und importierte Kategorien bleiben erhalten.'))
       result.append(save)
-      moreRows(result,affected,x=>{
-        const row=booking({...x,after:category})
-        if(category&&(x.filter_protected||x.pair||x.source_conflict))row.append(node('small','Bitte prüfe diese Buchung vor der Zuordnung.'))
-        if(!category)row.append(node('span',(path(x.category)||'Ohne Kategorie')+' → Passende Konto- oder Bedingungsregel oder ohne Kategorie'))
+      // Without a change, show the earlier bookings as evidence.
+      moreRows(result,affected.length?affected:rows,x=>{
+        const row=booking(category&&affected.length?{...x,after:category}:x)
+        const reason=category&&affected.length&&reviewReason(x)
+        if(reason)row.append(node('small',reason))
         return row
       })
       result.scrollIntoView({block:'nearest'})
@@ -649,22 +657,20 @@ window.bankCategories=(()=>{
   }
   // Merchants that still need manual work although earlier bookings agree on a category.
   function proposals(){
-    const index=merchantGroups()
-    if(index.proposals)return index.proposals
-    const since=new Date()
-    since.setFullYear(since.getFullYear()-1)
-    const start=since.toLocaleDateString('sv')
+    if(data.loaded_years.join()!==data.years.join())return []
+    const index=merchantGroups(), [start,end]=advanced.range('rolling12')
+    if(index.proposals&&index.day===end)return index.proposals
     const known=new Set(data.categories.filter(eligible).map(c=>id(c)))
     const blocked=r=>r.rule||r.automatic||r.filter_id||r.filter_conflict||r.owner_rule&&!r.original_category?.length||
-      r.source_conflict||r.pair||r.pair_key||isTransfer(r)||r.filter_protected&&!r.category.length||
-      r.original_category?.length&&id(r.original_category)!==id(r.category)||byKey.get(r.key)!==r
+      reviewReason(r)||r.original_category?.length&&id(r.original_category)!==id(r.category)||byKey.get(r.key)!==r
+    index.day=end
     index.proposals=[]
     for(const rows of index.groups.values()){
-      if(!rows.some(r=>r.booking_date>=start&&(r.manual||lacksCategory(r)))||rows.some(blocked))continue
+      if(!rows.some(r=>r.booking_date>=start&&r.booking_date<=end&&(r.manual||lacksCategory(r)))||rows.some(blocked))continue
       const evidence=rows.filter(r=>r.booked&&r.category.length&&!r.owner_rule)
       const category=evidence[0]?.category
-      if(evidence.length>=3&&known.has(id(category))&&evidence.every(r=>id(r.category)===id(category)))
-        index.proposals.push({rows,category,n:evidence.length})
+      if(evidence.length>=3&&known.has(id(category))&&rows.every(r=>!r.category.length||id(r.category)===id(category)))
+        index.proposals.push({rows,category,n:evidence.length,open:rows.filter(lacksCategory).length})
     }
     index.proposals.sort((a,b)=>b.n-a.n||compare(a.rows[0].name,b.rows[0].name))
     return index.proposals
@@ -672,7 +678,7 @@ window.bankCategories=(()=>{
   const conflictCache=new WeakMap()
   function manageRules(tab=data?.ownerRules?.length?'owner':'filters'){
     if(!data)return
-    const suggested=data.loaded_years.join()===data.years.join()?proposals():[]
+    const suggested=proposals()
     if(tab==='owner'&&!data.ownerRules?.length||tab==='proposals'&&!suggested.length)tab='filters'
     const box=view('Automatische Regeln')
     const snapshot=data
@@ -698,12 +704,11 @@ window.bankCategories=(()=>{
     }
     if(tab==='merchant')return merchantList(box)
     if(tab==='proposals'){
-      box.append(node('p','In den letzten 12 Monaten von Hand zugeordnet oder noch ohne Kategorie:'))
-      moreRows(box,suggested,({rows,category,n})=>{
+      moreRows(box,suggested,({rows,category,n,open})=>{
         const b=button('',()=>snapshot===data?merchantEditor(rows,category):manageRules('proposals'))
         b.className='catRule'
         b.append(node('strong',rows[0].name+' → '+path(category)),
-          node('small',merchantText(rows[0])+' · bisher '+whole(n)+'-mal so zugeordnet'))
+          node('small',merchantText(rows[0])+' · '+whole(n)+'-mal zugeordnet'+(open?' · '+whole(open)+' offen':'')))
         return b
       })
       return
@@ -770,5 +775,5 @@ window.bankCategories=(()=>{
     rendered=null
     cache=new WeakMap()
   }
-  return {render:showTree,picker,dispose,ordered,eligible,merchantRows,followsMerchantRule,manageRules:()=>manageRules(),edit,settings,merchant,conflicts:()=>manageRules('conflicts')}
+  return {render:showTree,picker,dispose,ordered,merchantRows,merchantChange,merchantReviewCurrent,followsMerchantRule,manageRules:()=>manageRules(),edit,settings,merchant,conflicts:()=>manageRules('conflicts')}
 })()

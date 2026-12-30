@@ -821,7 +821,7 @@ function accountList(){
     nav.append(heading,body)
   }
 }
-function createCategory(assign){
+function createCategory(assign,option){
   const assigning=typeof assign==='function'
   const panel=popup('Neue Kategorie')
   const form=node('form'),input=node('input')
@@ -834,7 +834,7 @@ function createCategory(assign){
   parent.add(new Option('Hauptkategorie',''))
   const ordered=bankCategories.ordered(data.categories)
   ordered.forEach((c,i)=>parent.add(new Option('Unter '+path(c),i)))
-  form.append(parent,input,node('button',assigning?'Anlegen und zuordnen':'Anlegen','active'))
+  form.append(parent,input,...option?[option]:[],node('button',assigning?'Anlegen und zuordnen':'Anlegen','active'))
   form.onsubmit=e=>{
     e.preventDefault()
     if(!input.value.trim())return
@@ -1614,13 +1614,18 @@ function pickCategory(explicit){
   search.setAttribute('aria-label',search.placeholder)
   const list=node('div','','pickList')
   const covered=rows.length<5000&&bankCategories.merchantRows(rows)
-  let always
+  const snapshot=data
+  let always,option
   const apply=(c,create=false)=>{
     const change=r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,category:c,previous:r.category})
     const rule=c&&always?.checked
     const changes=rows.filter(r=>!rule||!bankCategories.followsMerchantRule(r)).map(change)
-    if(rule)changes.push({...change(rows[0]),rule:true,previousRule:rows[0].rule??null,expected_rule_id:rows[0].rule_id})
     el('popup').close()
+    if(rule){
+      if(!bankCategories.merchantReviewCurrent(snapshot,rows[0].rule_id,create?null:c))
+        return announce('Die Daten wurden inzwischen aktualisiert. Bitte prüfe die Auswahl.',el('info'),true)
+      changes.push(bankCategories.merchantChange(covered,c))
+    }
     refresh({endpoint:'category',body:{year,changes},create:create?c:null})
   }
   const choices=bankCategories.ordered(data.categories)
@@ -1659,16 +1664,18 @@ function pickCategory(explicit){
   }
   panel.append(search)
   if(covered){
-    const chosen=new Set(rows), label=node('label','','pickAlways')
+    const chosen=new Set(rows), current=rows[0].rule
     const others=covered.filter(r=>!chosen.has(r)&&bankCategories.followsMerchantRule(r)).length
     always=node('input')
     always.type='checkbox'
-    label.append(always,'Immer für „'+rows[0].name+'“'+(others?' · auch '+counted(others,'weitere Buchung','weitere Buchungen'):''))
-    panel.append(label)
+    option=node('label','','pickAlways')
+    option.append(always,current?'Regel für „'+rows[0].name+'“ ändern · bisher '+path(current):
+      'Immer für „'+rows[0].name+'“'+(others?' · auch für '+counted(others,'weitere Buchung','weitere Buchungen'):''))
+    panel.append(option)
   }
   panel.append(list)
   if(rows.every(r=>r.manual))panel.append(button('Manuelle Kategorie entfernen',()=>apply(null)))
-  panel.append(button('Neue Kategorie …',()=>createCategory(apply)))
+  panel.append(button('Neue Kategorie …',()=>createCategory(apply,option)))
   draw()
   search.focus()
 }
