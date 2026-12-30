@@ -862,6 +862,12 @@ function sourceLabel(source){
     default:return source||'Unbekannt'
   }
 }
+// Show the age only once a weekly read is overdue. Count calendar days at the bank.
+function plannedStatus(stamp){
+  if(Date.now()-Date.parse(stamp)<=8*86400000)return 'Geplant'
+  const days=Math.round((Date.parse(bankDay.format(new Date(stamp)))-Date.parse(bankDay.format()))/86400000)
+  return 'Geplant · Stand '+new Intl.RelativeTimeFormat('de').format(days,'day')
+}
 function value(r,k){
   switch(k){
     case 'booking_date':case 'value_date':return r[k]?date(r[k]+'T12:00:00'):''
@@ -874,7 +880,7 @@ function value(r,k){
     case 'party':case 'name':return r.name||value(r,'booking_text')||'–'
     case 'category':return isTransfer(r)&&(!r.category.length||r.category[0]==='Umbuchungen')?'Umbuchung':path(r.category)||'–'
     case 'source':return sourceLabel(r.source)
-    case 'status':return r.planned?(Date.now()-Date.parse(r.as_of)>86400000?'Geplant · Stand prüfen':'Geplant'):r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
+    case 'status':return r.planned?plannedStatus(r.as_of):r.observation_only?'PayPal-Nachweis':r.booked?'Gebucht':'Vorgemerkt'
     case 'assignment':return isTransfer(r)?'Umbuchung':r.observation_only?'Nicht mitgezählt':r.categorization===false?'':r.statement_summary?'Abrechnungssumme':r.manual?'Manuell':
       r.owner_rule?'Kontoregel '+r.owner_rule:r.filter_conflict?'Widerspruch':r.filter_id?'Bedingungsregel':r.automatic?'Händlerregel':
       r.category.length?'Mit Kategorie':r.suggestion?'Vorschlag':r.category_optional?'Keine Kategorie nötig':'Ohne Kategorie'
