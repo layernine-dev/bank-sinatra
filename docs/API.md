@@ -323,7 +323,8 @@ Accounts may include `scheduled_transfers` with `as_of` and `orders`. Use the
 order's opaque key, execution year and displayed category for a manual choice
 when `categorization` is true. Indistinguishable orders disable individual
 edits. Scheduled transfers use the same merchant, account and conditional
-rules on the available fields. They have no read state and stay outside
+rules on the available fields. An optional `rule_id` names the matching
+merchant rule key. They have no read state and stay outside
 booking totals, rule preview counts and year partitions. Reload the header
 after editing an order.
 

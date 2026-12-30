@@ -536,19 +536,23 @@ window.bankCategories=(()=>{
     return !r.manual&&!r.original_category?.length&&(!r.category.length||r.automatic||!!r.filter_id||!!r.owner_rule)
   }
   function reviewReason(r){
-    return r.source_conflict?'Widersprüchliche Buchungsdaten':
+    return r.source_conflict?'Widersprüchliche Buchungsdaten':r.filter_conflict?'Widersprüchliche Bedingungsregeln':
       r.pair||r.pair_key||isTransfer(r)||r.filter_protected&&!r.category.length?'Mögliche Umbuchung':''
   }
   // All rows of the merchant, if a rule can be set without reviewing them first.
   function merchantRows(rows){
     const key=rows[0].rule_id
-    if(!key||rows.some(r=>r.rule_id!==key||isTransfer(r)))return null
+    if(!key||rows.some(r=>!r.can_rule||r.rule_id!==key||isTransfer(r)))return null
     const group=merchantGroups().groups.get(key)
-    return group?.some(r=>followsMerchantRule(r)&&reviewReason(r))?null:group
+    if(!group?.some(r=>byKey.get(r.key)===r)||group.some(r=>followsMerchantRule(r)&&reviewReason(r)))return null
+    // The rule would also outrank the account rule behind a scheduled transfer.
+    const orders=data.accounts.flatMap(a=>a.scheduled_transfers?.orders||[])
+    return orders.some(o=>o.rule_id===key&&o.transfer&&!o.manual)?null:group
   }
   function merchantChange(rows,category){
     // The key of a pending row can change when it is booked.
-    const r=rows.find(x=>x.booked)||rows[0]
+    const unique=rows.filter(x=>byKey.get(x.key)===x)
+    const r=unique.find(x=>x.booked)||unique[0]||rows[0]
     return {key:r.key,year:Number(r.booking_date.slice(0,4)),previous:r.category,category,
       rule:true,previousRule:r.rule??null,expected_rule_id:r.rule_id}
   }
@@ -575,6 +579,7 @@ window.bankCategories=(()=>{
           result.scrollIntoView({block:'nearest'})
           return
         }
+        target.disabled=true
         const saved=refresh({endpoint:'category',body:merchantChange(rows,category)})
         if(!proposed)return el('popup').close()
         saved.then(ok=>{
@@ -585,7 +590,7 @@ window.bankCategories=(()=>{
       },true)
       result.replaceChildren(node('p',!affected.length?category?'Gilt für künftige Buchungen.':'Keine Buchung ändert sich.':
         (category?'Ändert ':'Betrifft ')+whole(affected.length)+' von '+counted(rows.length,'Buchung','Buchungen')+
-          (category?'.':'. Danach gelten andere passende Regeln.')))
+          (category?'.':'. Ohne andere passende Regel entfällt die Kategorie.')))
       if(rows.length>eligibleRows.length)result.append(node('small','Manuelle und importierte Kategorien bleiben erhalten.'))
       result.append(save)
       // Without a change, show the earlier bookings as evidence.
@@ -593,6 +598,7 @@ window.bankCategories=(()=>{
         const row=booking(category&&affected.length?{...x,after:category}:x)
         const reason=category&&affected.length&&reviewReason(x)
         if(reason)row.append(node('small',reason))
+        if(!affected.length&&x.category.length)row.append(node('span',path(x.category)))
         return row
       })
       result.scrollIntoView({block:'nearest'})
@@ -661,13 +667,13 @@ window.bankCategories=(()=>{
     const index=merchantGroups(), [start,end]=advanced.range('rolling12')
     if(index.proposals&&index.day===end)return index.proposals
     const known=new Set(data.categories.filter(eligible).map(c=>id(c)))
-    const blocked=r=>r.rule||r.automatic||r.filter_id||r.filter_conflict||r.owner_rule&&!r.original_category?.length||
+    const blocked=r=>r.rule||r.automatic||r.filter_id||r.owner_rule||
       reviewReason(r)||r.original_category?.length&&id(r.original_category)!==id(r.category)||byKey.get(r.key)!==r
     index.day=end
     index.proposals=[]
     for(const rows of index.groups.values()){
       if(!rows.some(r=>r.booking_date>=start&&r.booking_date<=end&&(r.manual||lacksCategory(r)))||rows.some(blocked))continue
-      const evidence=rows.filter(r=>r.booked&&r.category.length&&!r.owner_rule)
+      const evidence=rows.filter(r=>r.booked&&r.category.length)
       const category=evidence[0]?.category
       if(evidence.length>=3&&known.has(id(category))&&rows.every(r=>!r.category.length||id(r.category)===id(category)))
         index.proposals.push({rows,category,n:evidence.length,open:rows.filter(lacksCategory).length})

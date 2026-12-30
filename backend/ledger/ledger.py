@@ -328,6 +328,8 @@ def categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, 
     for order, row in zip(snapshot['orders'], rows):
         order.update(key=row['key'], category=row['category'], transfer=legacy_transfer(row['category']),
                      categorization=scope.enabled(row) and not row.get('ambiguous'))
+        if rule := scope.enabled(row) and effective_rule(row, choices, renamed):
+            order['rule_id'] = rule
         if scope.category_optional(row):
             order['category_optional'] = True
         for field in ('manual', 'automatic', 'owner_rule', 'filter_id', 'filter_conflict', 'ambiguous'):

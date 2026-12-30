@@ -493,7 +493,7 @@ function mergeDelta(base,result){
   const rows=changes.size?base.rows.map(r=>changes.get(r.key)||r):base.rows
   return {...base,rows,revision:result.revision,categories:result.categories,filters:result.filters}
 }
-function acceptDelta(snapshot){
+function acceptDelta(snapshot,rulesChanged){
   const changedRows=snapshot.rows!==data.rows
   const changedTree=JSON.stringify(snapshot.categories)!==JSON.stringify(data.categories)||
     JSON.stringify(snapshot.filters)!==JSON.stringify(data.filters)
@@ -502,8 +502,8 @@ function acceptDelta(snapshot){
   if(changedRows)indexRows()
   if(changedTree){
     advanced.update(data,year)
-    categoryTree()
   }
+  if(changedTree||rulesChanged)categoryTree()
   render(false)
   cacheRevision(snapshot.revision)
 }
@@ -564,7 +564,7 @@ async function synchronize(change,requested,background){
       }else{
         const snapshot=mergeDelta(base,result)
         if(snapshot){
-          acceptDelta(snapshot)
+          acceptDelta(snapshot,[body,...body.changes||[]].some(c=>c.rule))
           return true
         }
       }
@@ -1669,8 +1669,8 @@ function pickCategory(explicit){
     always=node('input')
     always.type='checkbox'
     option=node('label','','pickAlways')
-    option.append(always,current?'Regel für „'+rows[0].name+'“ ändern · bisher '+path(current):
-      'Immer für „'+rows[0].name+'“'+(others?' · auch für '+counted(others,'weitere Buchung','weitere Buchungen'):''))
+    option.append(always,(current?'Regel für „'+rows[0].name+'“ ändern · bisher '+path(current):
+      'Immer für „'+rows[0].name+'“')+(others?' · auch für '+counted(others,'weitere Buchung','weitere Buchungen'):''))
     panel.append(option)
   }
   panel.append(list)
