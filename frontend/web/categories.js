@@ -484,7 +484,7 @@ window.bankCategories=(()=>{
           node('p','Alle Jahre · '+counted(report.count,'Änderung','Änderungen')),
           node('small','Manuelle Zuordnungen und importierte Kategorien bleiben erhalten. Händlerregeln haben Vorrang.'))
         if(report.protected)result.append(node('p',(report.protected===1?'Eine Buchung bleibt':whole(report.protected)+' Buchungen bleiben')+
-          ' unverändert, z. B. bei manueller Zuordnung, Vormerkung oder Umbuchung.'))
+          ' unverändert, z. B. bei manueller Zuordnung oder Umbuchung.'))
         if(report.conflicts)result.append(node('p',(report.conflicts===1?'Eine Buchung bleibt':whole(report.conflicts)+' Buchungen bleiben')+
           ' ohne Kategorie, weil mehrere Regeln verschiedene Kategorien vorschlagen.'))
         if(!report.count&&!deleting)result.append(node('p','Die Regel kann trotzdem künftige Buchungen zuordnen.'))

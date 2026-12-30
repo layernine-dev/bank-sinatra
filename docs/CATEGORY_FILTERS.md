@@ -31,15 +31,15 @@ Install `category_filters.py` alongside the ledger
 on both the server and publisher. Run `reset(rows)` after merging saved rows
 and before settlement.
 Then resolve manual decisions and existing merchant rules as usual.
-The viewer also applies the private [account rules](RULES.md#ordered-account-rules)
-before filters. The publisher gives them the same precedence in its files.
+The [order of all rules](RULES.md#which-assignment-wins) is the same in the
+viewer and the publisher.
 Run `apply(rows, accounts, choices)` once over all years before serializing.
 For the ledger, always pass `summaries` as a set of confirmed row object IDs
 (empty if none). Copy `filter_protected`, `filter_conflict`, `filter_ids` and
 `filter_id` into API rows when present. Only empty protected rows need the flag.
 
-- Filters only fill empty booked rows. Source categories, manual assignments,
-  merchant rules, account rules, source conflicts and ambiguous accounts stay untouched.
+- Filters only fill rows without a category, whether booked, pending or scheduled.
+  Source conflicts and ambiguous accounts stay untouched.
   A manual decision sets a nonempty category. Clearing it deletes the decision
   and makes an otherwise eligible row available to filters again.
 - Exclude PayPal wallet rows (`observation_only`) and confirmed
@@ -50,7 +50,7 @@ For the ledger, always pass `summaries` as a set of confirmed row object IDs
 - Both paths protect possible card closing credits and omit them as transfer
   evidence. Every confirmed summary must pass `is_summary`. Unconfirmed candidates are ordinary protected
   bookings in the preview.
-- Protect transfers including pending rows pointing to an active account and
+- Protect transfers, meaning rows pointing to an active account and
   possible opposite legs within three days at the inverse amount in the same currency.
   This conservative check can also exclude an unrelated equal amount. Both
   paths use only active accounts as evidence. Deleted accounts and their

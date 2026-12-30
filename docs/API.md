@@ -117,7 +117,7 @@ of year. The response includes these members.
 | scope, revision | Authenticated view identifiers as in the version endpoint |
 | filters | Ordered conditional category filters |
 | profiles | Optional ordered groups with name, accounts (account keys in display order) and badge default. Optional categorization defaults to true. All groups share one authenticated scope |
-| ownerRules | Optional ordered account rules also apply to uncategorized pending transactions. A row’s owner_rule is the one-based winning index |
+| ownerRules | Optional ordered [account rules](RULES.md#ordered-account-rules). A row’s owner_rule is the one-based winning index |
 | accounts | Optional display_name and display_group override presentation only. Optional booked_balance indicates support for closing balances. Other fields include name, account_key, group, group_path, updated timestamp or null, balances (amount, currency), nullable direct (method, at), available and available_at |
 | rows | Opaque key, account, account_key, group_path, booking_date, booked, amount, currency, name, purpose, category, manual, read, source, sources, enriched_by. Nullable or absent bank details, return_reason and value_date. Optional statement_summary, observation_only, source_conflict, original_category, settled_from, day_balance, pair, pair_key, suggestion, matches, can_rule, rule_id, rule, automatic, filter_id, filter_conflict, filter_ids, filter_protected and category_optional |
 | categories | Ordered arrays of category path components. Empty row path means uncategorized unless the row has categorization set to false. A true category_optional marks an uncategorized row that the owner's profile does not expect to have a category. It still accepts one. Rows with categorization set to false reject category writes and remain eligible for read state changes |
@@ -281,8 +281,7 @@ to ten conditions with field, op and string value. Up to 100 filters can exist.
 The preview returns count, conflicts, protected, up to 100 changed rows
 with category and after, and a revision. Repeat with preview=false and
 that revision to save. A stale preview returns 409. Filters apply across all
-years to eligible booked items. Original categories, explicit choices and
-merchant rules take priority. Identical destinations use the first filter_id.
+years in the [order of all rules](RULES.md#which-assignment-wins). Identical destinations use the first filter_id.
 Different destinations leave the category empty and set filter_conflict and
 filter_ids with the matching IDs. filter_protected marks excluded empty rows.
 Categorized rows without filter_id are always protected and included in
@@ -339,9 +338,9 @@ Include expected_rule_id with the exact rule_id shown during review or null
 if absent. A mismatch rejects the entire batch with 409, including when
 the booking key is unchanged. Earlier v1 clients may omit this precondition.
 Possible card closing credits are excluded from merchant rules.
-Rules require a booked row with can_rule and cannot create transfers. They fill
+Merchant rules require a row with can_rule and cannot create transfers. They fill
 uncategorized rows across years for the same account, normalized merchant,
-currency and direction. An explicit row choice wins. The [rule import](RULES.md)
+currency and direction. The [rule import](RULES.md)
 uses this same endpoint with representative rows. No expressions are submitted.
 Saved browser filter presets stay in browser storage.
 

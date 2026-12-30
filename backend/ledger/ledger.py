@@ -339,7 +339,7 @@ def rule_key(row):
     if cf.is_summary(row):
         return None
     merchant = ' '.join((row['name'] or '').casefold().split())
-    if not (row['booked'] or row.get('planned')) or not merchant or merchant.startswith(('paypal', 'klarna', 'sumup')):
+    if not merchant or merchant.startswith(('paypal', 'klarna', 'sumup')):
         return None
     fields = [row['account_number'], row['account'], merchant, row['currency'], Decimal(str(row['amount'])) < 0]
     return 'rule:' + hashlib.sha256(json.dumps(fields).encode()).hexdigest()

@@ -13,13 +13,13 @@ from uuid import UUID
 
 
 def is_summary(row):
-    return (type(row['id']) is int and row['booked'] and row['currency'] == 'EUR'
+    return (type(row['id']) is int and row['currency'] == 'EUR'
             and Decimal(str(row['amount'])) > 0
             and re.match(r'(?:kredit)?kartenabrechnung\b', row.get('name') or '', re.I))
 
 
 def closing_summary(row):
-    return (is_summary(row) and row.get('category') == ['Automatisch', 'Einseitige Umbuchungen']
+    return (row['booked'] and is_summary(row) and row.get('category') == ['Automatisch', 'Einseitige Umbuchungen']
             and re.fullmatch(r'Kreditkartenabrechnung [a-zA-ZäöüÄÖÜ]+ [0-9]{4}', row['name']))
 
 
@@ -155,8 +155,7 @@ def _informational(row):
 
 
 def _protected(row):
-    if (not (row['booked'] or row.get('planned')) or row.get('manual') or row['category']
-            or row.get('original_category') or row.get('source_conflict')):
+    if (row.get('manual') or row['category'] or row.get('original_category') or row.get('source_conflict')):
         return True
     return bool(row.get('pair') or row.get('pair_key'))
 
@@ -367,7 +366,7 @@ def owner_rules(rules, rows, choices, keys, summaries):
                 or row.get('source_conflict') or row.get('observation_only')):
             continue
         if row['category']:
-            if not row['booked'] or tuple(row['category']) not in review or 'original_category' in row:
+            if tuple(row['category']) not in review or 'original_category' in row:
                 continue
             row['original_category'], row['category'] = row['category'], []
         values = _rule_values(row)
