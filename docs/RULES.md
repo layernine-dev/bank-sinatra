@@ -7,6 +7,20 @@ order. Reset one level or all levels with the A–Z buttons. Only **Reihenfolge
 speichern** commits the draft to this browser's local storage. No ledger
 records change. The tree and category pickers share this order.
 
+## Which assignment wins
+
+All rules apply equally to booked, pending and scheduled items in all years.
+The first of these that supplies a category wins:
+
+1. Manual choice
+2. Imported category, unless an account rule with `recheck` reassesses it
+3. Merchant rule
+4. Account rule
+5. Conditional rule
+
+No rule applies to confirmed statement summaries or PayPal wallet rows.
+The sections below list only the further exclusions of each kind.
+
 ## Conditional rules
 
 Select **+ Regel** next to a category without rules, **Regeln** next to one with
@@ -23,9 +37,8 @@ removals. At most the first 100 changed bookings are returned. The other
 counts cover protected bookings and remaining conflicts in the match sets.
 A rule with no changes can still affect future bookings.
 
-Manual choices, source categories, merchant rules and account rules take precedence. Pending
-items, statement summaries, likely internal transfers and other protected
-bookings are excluded. If several matching rules agree on a category it is
+Likely internal transfers, possible card closing credits and source conflicts
+are excluded. If several matching rules agree on a category it is
 applied once. Different targets leave the booking uncategorized. Use
 **Widersprüche** to open the competing rules. Narrow a rule or assign
 the booking manually. Deleting a rule also requires a preview and can
@@ -41,9 +54,9 @@ dialog before confirmation cancels the draft. No bank collection is requested.
 **Händlerregeln** lists eligible payment partners across all years, grouped
 by the server's rule ID. Include partners without rules to
 create a rule. The same account, normalized name, currency and direction
-(negative or nonnegative) match across all years. Pending items, possible card
-closing credits, PayPal wallet rows and names starting with PayPal,
-Klarna or SumUp are not eligible. The preview lists potentially
+(negative or nonnegative) match across all years. Possible card
+closing credits and names starting with PayPal, Klarna or SumUp are not
+eligible. The preview lists potentially
 affected rows from the full snapshot. Deletion can uncover an account or conditional rule, so the
 preview identifies potential changes without predicting a replacement.
 Manual decisions and original assignments remain intact.
@@ -62,7 +75,7 @@ bookings before approving a broader match.
 - The review uses the full authenticated snapshot independently of visible
   date and list filters. It refuses an incomplete range. No extra reads are
   needed. The batch sends the year of each representative booking.
-- Require three distinct bookings with the same manual or original category.
+- Require three distinct booked items with the same manual or original category.
   Suggestions and automatic assignments supply no evidence. Conflicting
   assignments or sources, existing rules, automatic assignments, rule
   conflicts, protected uncategorized bookings, possible transfers, changed
@@ -100,16 +113,12 @@ Use `name`, `purpose`, `booking_text` or `text` (all three together) for
 case-insensitive substring searches with normalized whitespace. An asterisk
 matches any sequence. Signed `amount` supports >0, <0, >=0 and <=0.
 
-The first matching account rule wins after manual and merchant choices,
-before conditional filters. Explicit transfer targets are allowed. Pending
-items without a category are included. Confirmed summaries, source conflicts, observations and matched
-payment funding are excluded. Existing source categories are retained by
-default. Set `recheck` to true only with owner instructions to reassess every
-booking whose imported category equals the `category` of that rule. All account
+The first matching account rule wins. Explicit transfer targets are allowed.
+Source conflicts are excluded. Set `recheck` to true only with owner
+instructions to reassess every item whose imported category equals the `category` of that rule. All account
 rules then apply to these rows in order. They keep the original value separately and
 may become uncategorized. The publisher reads the same rules from the
-`preferences.json` next to `choices` and writes their result as `category`,
-including on pending rows. The category underneath stays in `rule_category`
+`preferences.json` next to `choices` and writes their result as `category`. The category underneath stays in `rule_category`
 and returns before the next import and in the viewer. Run the publisher after
 changing a rule. The projection never rewrites the source. Inspect priorities,
 alternatives and assignment counts in **Regeln → Kontoregeln**.

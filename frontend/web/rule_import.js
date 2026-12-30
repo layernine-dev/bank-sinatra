@@ -46,7 +46,7 @@ window.openRuleImport = function(){
     }
     for(const r of snapshot.rows){
       if(r.categorization===false)continue
-      if(!r.booked||informational(r))continue
+      if(informational(r))continue
       if(!r.can_rule||!r.name||!r.currency||!r.account)continue
       if(!r.rule_id||!r.account_key||accounts.get(r.account_key)!==r.account){
         ambiguousRows++
@@ -61,6 +61,8 @@ window.openRuleImport = function(){
       }
       if(!groups.has(id))groups.set(id,{anchor:r,rows:[],categories:new Map(),open:0,issues:new Set()})
       const g=groups.get(id)
+      // The key of a pending row can change when it is booked.
+      if(!g.anchor.booked&&r.booked)g.anchor=r
       if(g.anchor.account!==r.account)g.issues.add('Kontobezeichnung hat sich geändert')
       if(!r.key||keys.has(r.key)){
         keys.get(r.key)?.issues.add('Buchung lässt sich nicht eindeutig erkennen')
@@ -78,9 +80,12 @@ window.openRuleImport = function(){
       if(r.original_category?.length&&JSON.stringify(r.original_category)!==JSON.stringify(r.category))
         g.issues.add('Abweichung von der importierten Kategorie „'+path(r.original_category)+'“')
       if(r.category.length&&!r.owner_rule&&!r.automatic&&!r.filter_id){
-        const key=JSON.stringify(r.category)
-        if(!g.categories.has(key))g.categories.set(key,{category:r.category,n:0})
-        g.categories.get(key).n++
+        // Pending rows receive the rule's category but are no evidence for it.
+        if(r.booked){
+          const key=JSON.stringify(r.category)
+          if(!g.categories.has(key))g.categories.set(key,{category:r.category,n:0})
+          g.categories.get(key).n++
+        }
       }else if(!r.category.length&&!r.manual&&!r.automatic&&!r.filter_protected)g.open++
       g.rows.push(r)
     }
@@ -100,7 +105,7 @@ window.openRuleImport = function(){
           const conflicts=[...g.categories.values()].filter(c=>c.category!==category)
           reasons.push('Auch zugeordnet zu '+conflicts.map(c=>path(c.category)+' ('+c.n+')').join(', '))
         }
-        if(n<3)reasons.push('Weniger als drei Buchungen')
+        if(n<3)reasons.push('Weniger als drei gebuchte Umsätze')
         target.items.push({g,category,n,reasons})
       }
     }
@@ -209,7 +214,7 @@ window.openRuleImport = function(){
     box.append(node('p','Vorschläge für Empfänger und Auftraggeber, die in deinen Buchungen immer wieder vorkommen.'),
       node('p',counted(available,'auswählbare Händlerregel','auswählbare Händlerregeln')+
         (blocked?' · '+counted(blocked,'Vorschlag nicht auswählbar','Vorschläge nicht auswählbar'):'')))
-    const notes=['Vorgeschlagen werden Kategorien aus importierten Regelvorlagen. Dafür braucht es mindestens drei Buchungen mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Vorgemerkte Umsätze zählen nicht.',
+    const notes=['Vorgeschlagen werden Kategorien aus importierten Regelvorlagen. Dafür braucht es mindestens drei gebuchte Umsätze mit derselben Kategorie, demselben Namen, demselben Konto, derselben Umsatzart und Währung. Die Regel gilt danach auch für vorgemerkte Umsätze.',
       limits,conditions]
     if(conflictRows)notes.push(counted(conflictRows,'Buchung','Buchungen')+
       ' mit widersprüchlichen Angaben ausgeschlossen. Betroffene Vorschläge sind nicht auswählbar.')
