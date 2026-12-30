@@ -69,7 +69,8 @@ read markers or unrelated bookings leave the preview usable.
 
 The category picker offers **Immer für „…“** if the selected bookings share one
 merchant rule ID. The option is missing if the rule would also cover possible
-transfers or conflicting sources. Use the preview for those. It saves the rule together with the choice. Selected bookings with
+or scheduled transfers, conflicting sources or conflicting conditional rules.
+Use the preview for those. It saves the rule together with the choice. Selected bookings with
 a manual or imported category receive a manual choice as well.
 
 **Vorschläge** appears only while at least one merchant qualifies. A merchant

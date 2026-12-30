@@ -516,9 +516,14 @@ window.bankCategories=(()=>{
       r.original_category||[],r.owner_rule,r.rule,!!r.manual,!!r.automatic,r.filter_id,r.filter_ids,!!r.filter_conflict,
       !!r.filter_protected,!!r.source_conflict,r.pair,r.pair_key,isTransfer(r),!!r.transfer_manual,!!r.category_optional])
   }
+  // A merchant rule would outrank the account rule behind such a scheduled transfer.
+  function coversPlannedTransfer(key,source=data){
+    return source.accounts.some(a=>a.scheduled_transfers?.orders.some(o=>o.rule_id===key&&o.transfer&&!o.manual))
+  }
   function merchantReviewCurrent(snapshot,key,category){
     if(snapshot===data)return true
     if(snapshot.scope!==data.scope||data.loaded_years.join()!==data.years.join())return false
+    if(category&&coversPlannedTransfer(key)&&!coversPlannedTransfer(key,snapshot))return false
     if(category&&!data.categories.some(c=>id(c)===id(category)))return false
     const accounts=new Map()
     for(const a of data.accounts)accounts.set(a.account_key,accounts.has(a.account_key)?null:a.name)
@@ -545,13 +550,11 @@ window.bankCategories=(()=>{
     if(!key||rows.some(r=>!r.can_rule||r.rule_id!==key||isTransfer(r)))return null
     const group=merchantGroups().groups.get(key)
     if(!group?.some(r=>byKey.get(r.key)===r)||group.some(r=>followsMerchantRule(r)&&reviewReason(r)))return null
-    // The rule would also outrank the account rule behind a scheduled transfer.
-    const orders=data.accounts.flatMap(a=>a.scheduled_transfers?.orders||[])
-    return orders.some(o=>o.rule_id===key&&o.transfer&&!o.manual)?null:group
+    return coversPlannedTransfer(key)?null:group
   }
   function merchantChange(rows,category){
     // The key of a pending row can change when it is booked.
-    const unique=rows.filter(x=>byKey.get(x.key)===x)
+    const unique=rows.filter(x=>byKey.get(x.key))
     const r=unique.find(x=>x.booked)||unique[0]||rows[0]
     return {key:r.key,year:Number(r.booking_date.slice(0,4)),previous:r.category,category,
       rule:true,previousRule:r.rule??null,expected_rule_id:r.rule_id}
@@ -592,6 +595,7 @@ window.bankCategories=(()=>{
         (category?'Ändert ':'Betrifft ')+whole(affected.length)+' von '+counted(rows.length,'Buchung','Buchungen')+
           (category?'.':'. Ohne andere passende Regel entfällt die Kategorie.')))
       if(rows.length>eligibleRows.length)result.append(node('small','Manuelle und importierte Kategorien bleiben erhalten.'))
+      if(category&&coversPlannedTransfer(r.rule_id))result.append(node('small','Betrifft auch eine geplante Umbuchung.'))
       result.append(save)
       // Without a change, show the earlier bookings as evidence.
       moreRows(result,affected.length?affected:rows,x=>{
@@ -664,8 +668,10 @@ window.bankCategories=(()=>{
   // Merchants that still need manual work although earlier bookings agree on a category.
   function proposals(){
     if(data.loaded_years.join()!==data.years.join())return []
+    // Scheduled transfers can change without new rows.
+    const allowed=()=>index.proposals.filter(p=>!coversPlannedTransfer(p.rows[0].rule_id))
     const index=merchantGroups(), [start,end]=advanced.range('rolling12')
-    if(index.proposals&&index.day===end)return index.proposals
+    if(index.proposals&&index.day===end)return allowed()
     const known=new Set(data.categories.filter(eligible).map(c=>id(c)))
     const blocked=r=>r.rule||r.automatic||r.filter_id||r.owner_rule||
       reviewReason(r)||r.original_category?.length&&id(r.original_category)!==id(r.category)||byKey.get(r.key)!==r
@@ -679,7 +685,7 @@ window.bankCategories=(()=>{
         index.proposals.push({rows,category,n:evidence.length,open:rows.filter(lacksCategory).length})
     }
     index.proposals.sort((a,b)=>b.n-a.n||compare(a.rows[0].name,b.rows[0].name))
-    return index.proposals
+    return allowed()
   }
   const conflictCache=new WeakMap()
   function manageRules(tab=data?.ownerRules?.length?'owner':'filters'){
