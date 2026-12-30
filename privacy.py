@@ -28,7 +28,7 @@ SITE_BINDINGS.update(BANKS={}, PAGES={}, COMMANDS={}, PUBLIC_URL='', NOTIFY=[], 
                      MILES_ENABLED=False, STATEMENT_MIN_PDFS={}, FINTS_READERS={}, WEEKLY={})
 
 # Reviewed binary files, pinned by SHA-256. Any other binary or a changed file is refused.
-BINARIES = {'frontend/web/icon.png': '1cc6a4d84ab9f0e379525b0f726e8f92479c7af3a040074cf1066d08ce57e329'}
+BINARIES = {'frontend/web/icon.png': '9ae01255b8079e1c44f4b5552efe15943468b04c1edba43581dd38c03ad03523'}
 
 
 def search(name, content):

@@ -60,7 +60,6 @@ header,.brand,.line,nav button,.filters,.settingActions{display:flex;align-items
 .line{justify-content:space-between}
 header{flex-wrap:wrap;padding:.62rem .95rem;border-bottom:1px solid var(--divider);background:var(--page)}
 #bankRefresh{min-height:30px}
-header img{background:light-dark(transparent,#f1f2f4);border-radius:24%;padding:2px}
 header strong{letter-spacing:-.45px;font-size:1.11rem;white-space:nowrap}
 .brand{width:clamp(10rem,100vw - 61rem,var(--rail) - .55rem)}
 .modes{padding:2px;background:var(--track);border-radius:8px;gap:2px}
