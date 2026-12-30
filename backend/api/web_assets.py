@@ -12,7 +12,6 @@ assets = {
     '/app.js': 'text/javascript',
     '/theme.js': 'text/javascript',
     '/filters.js': 'text/javascript',
-    '/rule_import.js': 'text/javascript',
     '/style.css': 'text/css',
     '/filters.css': 'text/css',
     '/logo.svg': 'image/svg+xml',

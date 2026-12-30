@@ -340,8 +340,8 @@ the booking key is unchanged. Earlier v1 clients may omit this precondition.
 Possible card closing credits are excluded from merchant rules.
 Merchant rules require a row with can_rule and cannot create transfers. They fill
 uncategorized rows across years for the same account, normalized merchant,
-currency and direction. The [rule import](RULES.md)
-uses this same endpoint with representative rows. No expressions are submitted.
+currency and direction. The viewer
+sends a representative row. No expressions are submitted.
 Saved browser filter presets stay in browser storage.
 
 Alternatively submit year and changes, an array of up to 5000 operations

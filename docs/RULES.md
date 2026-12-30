@@ -66,26 +66,17 @@ groups, their account identities and target categories. Changes to group
 membership, evidence or protection flags require a new review. Changes to
 read markers or unrelated bookings leave the preview usable.
 
-**Regelvorschläge prüfen** offers optional batch review for
-categories with historical expressions. Only the paths are used. Expressions
-are never shown or executed. Historical assignments do not prove which rule
-caused them. Merchant rules ignore the amount and purpose, so inspect the
-bookings before approving a broader match.
+The category picker offers **Immer für „…“** if the selected bookings share one
+merchant. It saves the rule together with the choice. Selected bookings with
+a manual or imported category receive a manual choice as well.
 
-- The review uses the full authenticated snapshot independently of visible
-  date and list filters. It refuses an incomplete range. No extra reads are
-  needed. The batch sends the year of each representative booking.
-- Require three distinct booked items with the same manual or original category.
-  Suggestions and automatic assignments supply no evidence. Conflicting
-  assignments or sources, existing rules, automatic assignments, rule
-  conflicts, protected uncategorized bookings, possible transfers, changed
-  account names, ambiguous identities and invalid categories block a proposal.
-- Nothing is preselected. Search retains selections. Preview the entire batch
-  before saving. Only the final confirmation posts to /api/v1/category.
-  The [v1 API](API.md) limits batches to 5,000 changes and 2 MiB.
-- The server checks representative bookings and current rules. Other evidence
-  can change before saving. After a conflict or uncertain write outcome, reload
-  and review again. Remove individual rules in **Händlerregeln**.
+**Vorschläge** appears only while at least one merchant qualifies. A merchant
+qualifies if a booking of the last 12 months lacks a category or has a manual
+one, and at least three booked items of any year agree on the same manual or
+imported category. Merchants with an automatic assignment, differing
+categories, conflicting sources or possible transfers are left out. Each
+proposal opens the preview of its merchant rule. Merchant rules ignore the
+amount and purpose.
 
 ## Ordered account rules
 

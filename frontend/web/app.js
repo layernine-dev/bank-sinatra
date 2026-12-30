@@ -1613,8 +1613,13 @@ function pickCategory(explicit){
   search.placeholder='Kategorie suchen'
   search.setAttribute('aria-label',search.placeholder)
   const list=node('div','','pickList')
+  const covered=rows.length<5000&&bankCategories.merchantRows(rows)
+  let always
   const apply=(c,create=false)=>{
-    const changes=rows.map(r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,category:c,previous:r.category}))
+    const change=r=>({year:Number(r.booking_date.slice(0,4)),key:r.key,category:c,previous:r.category})
+    const rule=c&&always?.checked
+    const changes=rows.filter(r=>!rule||!bankCategories.followsMerchantRule(r)).map(change)
+    if(rule)changes.push({...change(rows[0]),rule:true,previousRule:rows[0].rule??null,expected_rule_id:rows[0].rule_id})
     el('popup').close()
     refresh({endpoint:'category',body:{year,changes},create:create?c:null})
   }
@@ -1652,7 +1657,16 @@ function pickCategory(explicit){
     if(e.key==='ArrowDown')buttons[index+1]?.focus()
     else (buttons[index-1]||search).focus()
   }
-  panel.append(search,list)
+  panel.append(search)
+  if(covered){
+    const chosen=new Set(rows), label=node('label','','pickAlways')
+    const others=covered.filter(r=>!chosen.has(r)&&bankCategories.followsMerchantRule(r)).length
+    always=node('input')
+    always.type='checkbox'
+    label.append(always,'Immer für „'+rows[0].name+'“'+(others?' · auch '+counted(others,'weitere Buchung','weitere Buchungen'):''))
+    panel.append(label)
+  }
+  panel.append(list)
   if(rows.every(r=>r.manual))panel.append(button('Manuelle Kategorie entfernen',()=>apply(null)))
   panel.append(button('Neue Kategorie …',()=>createCategory(apply)))
   draw()

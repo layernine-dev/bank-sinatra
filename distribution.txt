@@ -31,7 +31,6 @@ frontend/web/filters.js
 frontend/web/icon.png
 frontend/web/index.html
 frontend/web/logo.svg
-frontend/web/rule_import.js
 frontend/web/style.css
 frontend/web/theme.js
 frontend/web/transactions.js
