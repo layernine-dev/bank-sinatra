@@ -359,7 +359,7 @@ function filterRows(held){
   else listStatus=[
     selectable&&counted(selectable,'Buchung','Buchungen'),
     plannedCount&&counted(plannedCount,'Terminüberweisung','Terminüberweisungen'),
-    proposals&&counted(proposals,'Vorschlag','Vorschläge'),
+    proposals&&counted(proposals,'Kategorievorschlag','Kategorievorschläge'),
     observations&&counted(observations,'PayPal-Nachweis','PayPal-Nachweise'),
     summaries&&counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt'
   ].filter(Boolean).join(' · ')

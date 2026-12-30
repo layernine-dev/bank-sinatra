@@ -318,6 +318,7 @@ window.createBankFilters = function(root, onChange){
   syncPresets()
   root.hidden=true
   return {
+    range,
     rollForward(){
       if(active.period!=='rolling12'||appliedBounds[1]===bounds(active)[1])return false
       apply(active,false,preset.value)

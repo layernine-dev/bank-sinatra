@@ -65,10 +65,9 @@ python3 import_money.py "$inputs/accounts.plist" "$inputs/transactions.plist" "$
 Include all accounts and years. Conversion cannot detect a partial time range.
 The CLI always writes `reference.json` with the original JSONL text. Optional
 inputs add the category catalog, rule text and holdings. Keep the reference
-alongside the matching JSONL files. Original
-MoneyMoney expressions are displayed for review and never executed. Use
-[rule review](docs/RULES.md) to inspect the evidence before explicitly saving
-native merchant rules. [Conditional category filters](docs/CATEGORY_FILTERS.md)
+alongside the matching JSONL files. The API returns original MoneyMoney
+expressions as text and never executes them. The viewer suggests
+[merchant rules](docs/RULES.md#merchant-rules) from the booking history. [Conditional category filters](docs/CATEGORY_FILTERS.md)
 can fill uncategorized bookings across all years. Preview the changes before
 saving, including conflicts and protected rows.
 

@@ -53,7 +53,7 @@ def validate(home, config):
                  'category_filters.py', 'docs/CATEGORY_FILTERS.md', 'web_assets.py',
                  'daisy.css', 'bank-cache.js', 'transactions.js', 'views.js', 'views.css',
                  'categories.js', 'categories.css',
-                 'index.html', 'app.js', 'filters.js', 'rule_import.js', 'theme.js',
+                 'index.html', 'app.js', 'filters.js', 'theme.js',
                  'style.css', 'filters.css', 'logo.svg', 'icon.png', 'app.webmanifest'):
         path = RELEASE / name
         if path.is_symlink() or not path.is_file() or not path.stat().st_size:
