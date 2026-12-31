@@ -9,6 +9,9 @@ import re
 from pathlib import Path
 import category_filters as cf
 
+# A loan or card account can book its side of a transfer days before the bank account.
+TRANSFER_DAYS = 7
+
 
 def account_key(account):
     fields = ['uuid', account['uuid']] if account.get('uuid') else [
@@ -631,6 +634,60 @@ def transfer_pairs(rows, accounts, scope, keys, summaries):
     return links
 
 
+def unmatched_transfers(rows, accounts, scope, summaries, links, archived=()):
+    """Find booked transfers without an opposite transfer nearby.
+
+    Looser than transfer_pairs: the result is only a hint for review. A transfer
+    may also be offset on its own account when money is passed on. Entries of
+    archived accounts only serve as counterparts, whatever their category.
+    """
+    numbers = {a['number'] for a in accounts}
+    groups = defaultdict(list)
+    def paired(row):
+        other = links.get(id(row))
+        return other is not None and (id(other) in summaries or other.get('transfer'))
+    for row in rows:
+        if (row['booked'] and row.get('transfer') and Decimal(row['amount'])
+                and not row.get('observation_only') and id(row) not in summaries and not paired(row)):
+            groups[row['currency'], abs(Decimal(row['amount']))].append(row)
+    closed = {id(r) for r in archived}
+    for row in archived:
+        key = row['currency'], abs(Decimal(row['amount']))
+        if row['booked'] and key in groups:
+            groups[key].append(row)
+    result = set()
+    for group in groups.values():
+        debits = [r for r in group if Decimal(r['amount']) < 0]
+        credits = [r for r in group if Decimal(r['amount']) > 0]
+        days = {id(r): date.fromisoformat(r['booking_date']).toordinal() for r in group}
+        options = []
+        for i, debit in enumerate(debits):
+            for j, credit in enumerate(credits):
+                distance = abs(days[id(debit)] - days[id(credit)])
+                archives = (id(debit) in closed) + (id(credit) in closed)
+                # Archived accounts have no profile binding.
+                if (distance > TRANSFER_DAYS or archives == 2
+                        or not archives and scope.group(debit) != scope.group(credit)):
+                    continue
+                sides = [(debit, credit), (credit, debit)]
+                if (debit['account'], debit['account_number']) == (credit['account'], credit['account_number']):
+                    rank = 2
+                elif any(a.get('counterparty_account') in numbers - {b['account_number']} for a, b in sides):
+                    # The bank names another of the owner's accounts.
+                    continue
+                else:
+                    rank = 0 if any(a.get('counterparty_account') == b['account_number'] for a, b in sides) else 1
+                options.append((rank, distance, i, j))
+        open_debits, open_credits = set(range(len(debits))), set(range(len(credits)))
+        for _, _, i, j in sorted(options):
+            if i in open_debits and j in open_credits:
+                open_debits.remove(i)
+                open_credits.remove(j)
+        result.update(id(debits[i]) for i in open_debits)
+        result.update(id(credits[j]) for j in open_credits)
+    return result - closed
+
+
 def publish_projection(records, accounts, scope, choices, settings):
     """Show transfers and account rules to consumers that read only the category.
 
@@ -708,8 +765,10 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     known_transfers = set()
     # A range filters output only. Suggestions and their validation on save
     # must use the same history even when the save targets just one year.
-    rows = [r for y in years
-            for r in reader(folder / f'{y}.jsonl') if (r['account'], r['account_number']) in active]
+    rows, archived = [], []
+    for y in years:
+        for r in reader(folder / f'{y}.jsonl'):
+            (rows if (r['account'], r['account_number']) in active else archived).append(r)
     if cards:
         for row in cards['rows']:
             row['amount'] = Decimal(row['amount'])
@@ -784,6 +843,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         if id(row) in links and id(links[id(row)]) not in summaries and id(row) not in summaries:
             other = links[id(row)]
             row.update(pair=other['account'], pair_key=keys[id(other)])
+    unmatched = unmatched_transfers(rows, accounts, scope, summaries, links, archived)
     for row in rows:
         if row['booking_date'][:4] in selected:
             records.append(row)
@@ -870,6 +930,8 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             continue
         if balance is not None and row['booked']:
             item['day_balance'] = balance
+        if id(row) in unmatched:
+            item['transfer_unmatched'] = True
         if key in aliases:
             item['settled_from'] = aliases[key]
         if not scope.enabled(row):

@@ -302,6 +302,15 @@ both directions. It also needs a matching counterparty account or evidence
 of card settlement on both the current account and credit card. A category
 can coexist with this flag. Weaker matches only suggest a counterpart.
 
+`transfer_unmatched` is true on a booked, nonzero transfer without an opposite
+transfer of the same amount and currency in the same profile within seven
+days. The check prefers entries that name each other's account, then the
+nearest date, and uses each entry once. It rejects a counterpart if the bank
+names another active account. Money passed on from the same account counts as
+offset. Entries of archived accounts count as counterparts in any category.
+On active accounts the counterpart needs the transfer flag too. The flag is
+a review hint across all years and changes no total.
+
 Send `changes` containing up to 5,000 distinct booked entries. Set `pair` to
 true to require both ends of a reciprocal pair.
 Each entry supplies its key, previous boolean flag as `previous`, previous

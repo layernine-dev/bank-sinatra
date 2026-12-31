@@ -278,7 +278,7 @@ function filterRows(held){
   function accepts(row,state,open){
     if(name==='all')return true
     const match=name===state||name==='open'&&open||name==='pending'&&!row.planned&&!row.booked||
-      name==='planned'&&!!row.planned||name==='transfer'&&isTransfer(row)
+      name==='planned'&&!!row.planned||name==='transfer'&&isTransfer(row)||name==='unmatched'&&!!row.transfer_unmatched
     return exclude?!match:match
   }
   const q=el('search').value.toLowerCase().trim().split(/\s+/).filter(Boolean)
@@ -301,7 +301,7 @@ function filterRows(held){
   }
   const result=[]
   filteredKeys.clear()
-  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0,transfer:0}
+  counts={all:0,open:0,unread:0,read:0,pending:0,planned:0,transfer:0,unmatched:0}
   let proposals=0,summaries=0,observations=0
   const standalone=unboundDepot||account&&!accountKey&&!data.accounts.some(isCurrentAccount)
   for(const r of standalone?[]:candidates||data.rows){
@@ -331,6 +331,7 @@ function filterRows(held){
     counts[state]++
     if(open)counts.open++
     if(isTransfer(r))counts.transfer++
+    if(r.transfer_unmatched)counts.unmatched++
     if(!r.booked)counts.pending++
     if(accepts(r,state,open)||keep?.has(r.key)){
       result.push(r)
@@ -411,7 +412,7 @@ function render(reset=true){
   // The evaluation covers all booked transactions, whether read or not, and
   // no transfers. Filters without an effect there must not narrow it unseen.
   const hidden=f=>f==='open'&&!categoriesEnabled()||f==='planned'&&mode!=='transactions'||
-    mode==='breakdown'&&f!=='all'&&f!=='open'||mode==='drill'&&f==='transfer'
+    mode==='breakdown'&&f!=='all'&&f!=='open'||mode==='drill'&&(f==='transfer'||f==='unmatched')
   if(hidden(quickName()))filter='all'
   for(const b of filterButtons)b.hidden=hidden(b.dataset.filter)
   for(const option of quickFilter.options)option.hidden=option.disabled=hidden(quickName(option.value))
