@@ -977,6 +977,7 @@ function describeSelection(panel){
         el('list').focus({preventScroll:true})
       }):node('p',title))
     }
+    if(r.transfer_unmatched&&!opening)panel.append(node('p','Keine Gegenbuchung innerhalb von 7 Tagen gefunden. Sie kann noch fehlen, oder die Buchung ist keine Umbuchung.'))
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
     fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
