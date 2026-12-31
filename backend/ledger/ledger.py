@@ -9,8 +9,11 @@ import re
 from pathlib import Path
 import category_filters as cf
 
-# A loan or card account can book its side of a transfer days before the bank account.
-TRANSFER_DAYS = 7
+# A loan or card account can book its side of a transfer weeks before the bank account.
+# Stay below a month so that monthly transfers do not offset each other's gaps.
+TRANSFER_DAYS = 21
+# The owner confirmed that a transfer has no counterpart in the ledger.
+ONE_SIDED = 'one-sided'
 
 
 def account_key(account):
@@ -576,7 +579,9 @@ def transfer_decisions(rows, keys, choices):
         decision = 'transfer:' + origin
         if decision not in choices or present[key] != 1 or not row['booked']:
             continue
-        row.update(transfer=choices[decision], transfer_manual=True, transfer_from=origin)
+        row.update(transfer=bool(choices[decision]), transfer_manual=True, transfer_from=origin)
+        if choices[decision] == ONE_SIDED:
+            row['transfer_one_sided'] = True
         if not row['transfer']:
             if legacy_transfer(choices.get(key, [])):
                 effective.pop(key)
@@ -634,12 +639,14 @@ def transfer_pairs(rows, accounts, scope, keys, summaries):
     return links
 
 
-def unmatched_transfers(rows, accounts, scope, summaries, links, archived=()):
+def unmatched_transfers(rows, accounts, scope, summaries, links, archived=(), retired=()):
     """Find booked transfers without an opposite transfer nearby.
 
     Looser than transfer_pairs: the result is only a hint for review. A transfer
     may also be offset on its own account when money is passed on. Entries of
-    archived accounts only serve as counterparts, whatever their category.
+    archived accounts only serve as counterparts.
+    Skip transfers that the owner confirmed as one-sided, and those naming an
+    own account whose records do not cover the booking date.
     """
     numbers = {a['number'] for a in accounts}
     groups = defaultdict(list)
@@ -648,12 +655,16 @@ def unmatched_transfers(rows, accounts, scope, summaries, links, archived=()):
         return other is not None and (id(other) in summaries or other.get('transfer'))
     for row in rows:
         if (row['booked'] and row.get('transfer') and Decimal(row['amount'])
-                and not row.get('observation_only') and id(row) not in summaries and not paired(row)):
+                and not row.get('observation_only') and id(row) not in summaries
+                and not row.get('transfer_one_sided') and not paired(row)):
             groups[row['currency'], abs(Decimal(row['amount']))].append(row)
     closed = {id(r) for r in archived}
     for row in archived:
         key = row['currency'], abs(Decimal(row['amount']))
-        if row['booked'] and key in groups:
+        # Spending is no counterpart. A transfer can carry a retired category.
+        category = row['category']
+        moved = not category or legacy_transfer(category) or tuple(category) in retired
+        if row['booked'] and moved and key in groups:
             groups[key].append(row)
     result = set()
     for group in groups.values():
@@ -685,7 +696,19 @@ def unmatched_transfers(rows, accounts, scope, summaries, links, archived=()):
                 open_credits.remove(j)
         result.update(id(debits[i]) for i in open_debits)
         result.update(id(credits[j]) for j in open_credits)
-    return result - closed
+    covered = {}
+    for row in (*rows, *archived):
+        if row['booked']:
+            first, last = covered.get(row['account_number'], (row['booking_date'],) * 2)
+            covered[row['account_number']] = min(first, row['booking_date']), max(last, row['booking_date'])
+    def uncovered(row):
+        number = row.get('counterparty_account')
+        if number not in covered:
+            return False
+        first, last = covered[number]
+        # An active account can be quiet at the end. Only an archived one has a last day.
+        return row['booking_date'] < first or number not in numbers and row['booking_date'] > last
+    return {id(r) for r in rows if id(r) in result and not uncovered(r)}
 
 
 def publish_projection(records, accounts, scope, choices, settings):
@@ -843,7 +866,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         if id(row) in links and id(links[id(row)]) not in summaries and id(row) not in summaries:
             other = links[id(row)]
             row.update(pair=other['account'], pair_key=keys[id(other)])
-    unmatched = unmatched_transfers(rows, accounts, scope, summaries, links, archived)
+    unmatched = unmatched_transfers(rows, accounts, scope, summaries, links, archived, retired_categories)
     for row in rows:
         if row['booking_date'][:4] in selected:
             records.append(row)
@@ -908,7 +931,8 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         item.update(active[row['account'], row['account_number']])
         for field in ('return_reason', 'source_conflict', 'value_date', 'counterparty_account', 'counterparty_bank', 'comment',
                       'booking_text', 'creditor_id', 'end_to_end_reference', 'mandate_reference',
-                      'observation_only', 'pair', 'pair_key', 'transfer', 'transfer_manual', 'transfer_from', 'original_category',
+                      'observation_only', 'pair', 'pair_key', 'transfer', 'transfer_manual', 'transfer_from', 'transfer_one_sided',
+                      'original_category',
                       'filter_id', 'filter_ids', 'filter_conflict', 'filter_protected', 'owner_rule'):
             if field in row:
                 item[field] = row[field]

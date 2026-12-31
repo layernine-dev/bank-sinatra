@@ -895,10 +895,15 @@ function transferActions(panel,selection){
     eligible(other)&&other.account_key!==row.account_key&&inProfile(other))
   const rows=paired?[row,other]:selection
   const active=rows.every(isTransfer)
-  function save(transfer){
-    const changes=rows.map(r=>({key:r.key,previous:isTransfer(r),manual:!!r.transfer_manual,transfer}))
+  function save(transfer,one_sided=false){
+    const changes=rows.map(r=>({key:r.key,previous:isTransfer(r),manual:!!r.transfer_manual,transfer,one_sided}))
     refresh({endpoint:'transfer',body:{changes,pair:paired}})
   }
+  if(rows.every(r=>r.transfer_unmatched)){
+    const confirm=button('Ohne Gegenstelle',()=>save(true,true))
+    confirm.title='Bleibt eine Umbuchung, erscheint aber nicht mehr unter „Ohne Gegenbuchung“'
+    panel.append(confirm)
+  }else if(rows.every(r=>r.transfer_one_sided))panel.append(button('Gegenbuchung wieder suchen',()=>save(true)))
   const label=active?(paired?'Umbuchung für beide aufheben':rows.length>1?'Umbuchungen aufheben':'Umbuchung aufheben'):
     (paired?'Beide als Umbuchung markieren':rows.length>1?'Auswahl als Umbuchung markieren':'Als Umbuchung markieren')
   panel.append(button(label,()=>save(!active)))
@@ -977,7 +982,8 @@ function describeSelection(panel){
         el('list').focus({preventScroll:true})
       }):node('p',title))
     }
-    if(r.transfer_unmatched&&!opening)panel.append(node('p','Keine Gegenbuchung innerhalb von 7 Tagen gefunden. Sie kann noch fehlen, oder die Buchung ist keine Umbuchung.'))
+    if(r.transfer_unmatched&&!opening)panel.append(node('p','Keine Gegenbuchung innerhalb von drei Wochen gefunden. Sie kann noch fehlen, oder die Buchung ist keine Umbuchung.'))
+    if(r.transfer_one_sided&&!opening)panel.append(node('p','Als Umbuchung ohne Gegenstelle bestätigt.'))
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
     fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
