@@ -25,7 +25,7 @@ import time
 import zlib
 from urllib.parse import urlsplit, parse_qs, urlencode
 
-from ledger import PURCHASE, CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
+from ledger import ONE_SIDED, PURCHASE, CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
 from storage import Changed, Index, stamp as file_stamp
 from web_assets import assets
 import positions
@@ -760,10 +760,14 @@ def update_transfer(change, snapshot):
     seen = set()
     for entry in entries:
         key, value = entry['key'], entry['transfer']
+        one_sided = entry.get('one_sided', False)
+        if type(one_sided) is not bool or one_sided and value is not True:
+            raise ValueError
         row = snapshot.rows.get(key)
         if (key in seen or not row or not row['booked'] or row.get('statement_summary') or row.get('observation_only')
                 or row.get('source_conflict') or row.get('transfer') is not entry['previous']
-                or bool(row.get('transfer_manual')) is not entry['manual']):
+                or bool(row.get('transfer_manual')) is not entry['manual']
+                or bool(row.get('transfer_one_sided')) is not entry.get('previous_one_sided', False)):
             raise Conflict
         seen.add(key)
         rows.append(row)
@@ -772,7 +776,7 @@ def update_transfer(change, snapshot):
         if value is None:
             current.pop('transfer:' + key, None)
         elif type(value) is bool:
-            current['transfer:' + key] = value
+            current['transfer:' + key] = ONE_SIDED if one_sided else value
         else:
             raise ValueError
     if change.get('pair'):

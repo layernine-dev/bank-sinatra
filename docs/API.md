@@ -303,19 +303,27 @@ of card settlement on both the current account and credit card. A category
 can coexist with this flag. Weaker matches only suggest a counterpart.
 
 `transfer_unmatched` is true on a booked, nonzero transfer without an opposite
-transfer of the same amount and currency in the same profile within seven
+transfer of the same amount and currency in the same profile within 21
 days. The check prefers entries that name each other's account, then the
 nearest date, and uses each entry once. It rejects a counterpart if the bank
 names another active account. Money passed on from the same account counts as
-offset. Entries of archived accounts count as counterparts in any category.
+offset. Entries of archived accounts count as counterparts unless they have a
+spending category.
 On active accounts the counterpart needs the transfer flag too. The flag is
-a review hint across all years and changes no total.
+a review hint across all years and changes no total. It is absent if the bank
+names an own account without records for that date, meaning before its first
+booking or after the last one of an archived account. It is also absent on
+entries with `transfer_one_sided`, which the owner confirmed as transfers
+without a counterpart.
 
 Send `changes` containing up to 5,000 distinct booked entries. Set `pair` to
 true to require both ends of a reciprocal pair.
 Each entry supplies its key, previous boolean flag as `previous`, previous
 `transfer_manual` as `manual` (defaults to false on read), and `transfer`
-as true, false or null to restore automatic detection. Both sides must request
+as true, false or null to restore automatic detection. Add `one_sided` as true
+to confirm a transfer without a counterpart. A write without it removes the
+confirmation. Send the previous `transfer_one_sided` as `previous_one_sided`
+(defaults to false). Both sides must request
 the same value. Changes are atomic. Stale decisions, ambiguous identities,
 observations, summaries and conflicting sources return 409. Refresh the
 snapshot after a write. Category assignments remain independent.
