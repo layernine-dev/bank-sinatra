@@ -450,7 +450,8 @@ def fetch(bank, *, repeated=False):
         uid = account['uid']
         prefix = f'accounts/{uid}/'
         balances = api(prefix + 'balances')
-        params = dict(date_from=start, date_to=today.isoformat())
+        # Banks date bookings made after the last business day ahead. An end date would drop them.
+        params = dict(date_from=start)
         rows = []
         while True:
             page = api(prefix + 'transactions?' + urlencode(params))
