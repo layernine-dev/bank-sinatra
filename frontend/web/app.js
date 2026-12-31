@@ -896,7 +896,8 @@ function transferActions(panel,selection){
   const rows=paired?[row,other]:selection
   const active=rows.every(isTransfer)
   function save(transfer,one_sided=false){
-    const changes=rows.map(r=>({key:r.key,previous:isTransfer(r),manual:!!r.transfer_manual,transfer,one_sided}))
+    const changes=rows.map(r=>({key:r.key,previous:isTransfer(r),manual:!!r.transfer_manual,
+      previous_one_sided:!!r.transfer_one_sided,transfer,one_sided}))
     refresh({endpoint:'transfer',body:{changes,pair:paired}})
   }
   if(rows.every(r=>r.transfer_unmatched)){

@@ -766,7 +766,8 @@ def update_transfer(change, snapshot):
         row = snapshot.rows.get(key)
         if (key in seen or not row or not row['booked'] or row.get('statement_summary') or row.get('observation_only')
                 or row.get('source_conflict') or row.get('transfer') is not entry['previous']
-                or bool(row.get('transfer_manual')) is not entry['manual']):
+                or bool(row.get('transfer_manual')) is not entry['manual']
+                or bool(row.get('transfer_one_sided')) is not entry.get('previous_one_sided', False)):
             raise Conflict
         seen.add(key)
         rows.append(row)

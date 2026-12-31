@@ -322,7 +322,8 @@ Each entry supplies its key, previous boolean flag as `previous`, previous
 `transfer_manual` as `manual` (defaults to false on read), and `transfer`
 as true, false or null to restore automatic detection. Add `one_sided` as true
 to confirm a transfer without a counterpart. A write without it removes the
-confirmation. Both sides must request
+confirmation. Send the previous `transfer_one_sided` as `previous_one_sided`
+(defaults to false). Both sides must request
 the same value. Changes are atomic. Stale decisions, ambiguous identities,
 observations, summaries and conflicting sources return 409. Refresh the
 snapshot after a write. Category assignments remain independent.
