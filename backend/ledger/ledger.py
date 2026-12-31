@@ -634,7 +634,7 @@ def transfer_pairs(rows, accounts, scope, keys, summaries):
     return links
 
 
-def unmatched_transfers(rows, accounts, scope, summaries, archived=()):
+def unmatched_transfers(rows, accounts, scope, summaries, links, archived=()):
     """Find booked transfers without an opposite transfer nearby.
 
     Looser than transfer_pairs: the result is only a hint for review. A transfer
@@ -643,18 +643,18 @@ def unmatched_transfers(rows, accounts, scope, summaries, archived=()):
     """
     numbers = {a['number'] for a in accounts}
     groups = defaultdict(list)
+    def paired(row):
+        other = links.get(id(row))
+        return other is not None and (id(other) in summaries or other.get('transfer'))
     for row in rows:
         if (row['booked'] and row.get('transfer') and Decimal(row['amount'])
-                and not row.get('observation_only') and id(row) not in summaries):
-            groups[scope.group(row), row['currency'], abs(Decimal(row['amount']))].append(row)
+                and not row.get('observation_only') and id(row) not in summaries and not paired(row)):
+            groups[row['currency'], abs(Decimal(row['amount']))].append(row)
     closed = {id(r) for r in archived}
-    amounts = defaultdict(list)
     for row in archived:
-        if row['booked']:
-            amounts[row['currency'], abs(Decimal(row['amount']))].append(row)
-    for (_, currency, amount), group in groups.items():
-        # Closed accounts have no profile binding.
-        group.extend(amounts.get((currency, amount), ()))
+        key = row['currency'], abs(Decimal(row['amount']))
+        if row['booked'] and key in groups:
+            groups[key].append(row)
     result = set()
     for group in groups.values():
         debits = [r for r in group if Decimal(r['amount']) < 0]
@@ -664,7 +664,10 @@ def unmatched_transfers(rows, accounts, scope, summaries, archived=()):
         for i, debit in enumerate(debits):
             for j, credit in enumerate(credits):
                 distance = abs(days[id(debit)] - days[id(credit)])
-                if distance > TRANSFER_DAYS or id(debit) in closed and id(credit) in closed:
+                archives = (id(debit) in closed) + (id(credit) in closed)
+                # Archived accounts have no profile binding.
+                if (distance > TRANSFER_DAYS or archives == 2
+                        or not archives and scope.group(debit) != scope.group(credit)):
                     continue
                 sides = [(debit, credit), (credit, debit)]
                 if (debit['account'], debit['account_number']) == (credit['account'], credit['account_number']):
@@ -840,7 +843,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
         if id(row) in links and id(links[id(row)]) not in summaries and id(row) not in summaries:
             other = links[id(row)]
             row.update(pair=other['account'], pair_key=keys[id(other)])
-    unmatched = unmatched_transfers(rows, accounts, scope, summaries, archived)
+    unmatched = unmatched_transfers(rows, accounts, scope, summaries, links, archived)
     for row in rows:
         if row['booking_date'][:4] in selected:
             records.append(row)
