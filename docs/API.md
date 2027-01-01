@@ -316,7 +316,8 @@ a review hint across all years and changes no total. It is absent if the bank
 names an own account without records for that date, meaning before its first
 booking or after the last one of an archived account. It is also absent on
 entries with `transfer_one_sided`, which the owner confirmed as transfers
-without a counterpart.
+without a counterpart or an account rule with `one_sided` recognized as such.
+`transfer_manual` distinguishes the two.
 
 Send `changes` containing up to 5,000 distinct booked entries. Set `pair` to
 true to require both ends of a reciprocal pair.
@@ -324,7 +325,8 @@ Each entry supplies its key, previous boolean flag as `previous`, previous
 `transfer_manual` as `manual` (defaults to false on read), and `transfer`
 as true, false or null to restore automatic detection. Add `one_sided` as true
 to confirm a transfer without a counterpart. A write without it removes the
-confirmation. Send the previous `transfer_one_sided` as `previous_one_sided`
+confirmation, and `transfer` as true also overrides an account rule with
+`one_sided`. Send the previous `transfer_one_sided` as `previous_one_sided`
 (defaults to false). Both sides must request
 the same value. Changes are atomic. Stale decisions, ambiguous identities,
 observations, summaries and conflicting sources return 409. Refresh the

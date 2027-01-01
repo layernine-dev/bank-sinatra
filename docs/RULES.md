@@ -108,6 +108,10 @@ case-insensitive substring searches with normalized whitespace. An asterisk
 matches any sequence. Signed `amount` supports >0, <0, >=0 and <=0.
 
 The first matching account rule wins. Explicit transfer targets are allowed.
+Set `one_sided` to true on a rule with the category `["Umbuchungen"]` if the
+other account is not in the export. Its bookings then count as transfers without
+a counterpart and need no confirmation. A transfer decision on the booking itself
+takes precedence, and a counterpart that is found is linked as usual.
 Source conflicts are excluded. Set `recheck` to true only with owner
 instructions to reassess every item whose imported category equals the `category` of that rule. All account
 rules then apply to these rows in order. They keep the original value separately and

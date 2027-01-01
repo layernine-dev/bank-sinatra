@@ -645,7 +645,7 @@ def unmatched_transfers(rows, accounts, scope, summaries, links, archived=(), re
     Looser than transfer_pairs: the result is only a hint for review. A transfer
     may also be offset on its own account when money is passed on. Entries of
     archived accounts only serve as counterparts.
-    Skip transfers that the owner confirmed as one-sided, and those naming an
+    Skip one-sided transfers, confirmed by the owner or by a rule, and those naming an
     own account whose records do not cover the booking date.
     """
     numbers = {a['number'] for a in accounts}
@@ -841,6 +841,7 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     if owner_rules and disabled:
         cf.owner_rules(owner_rules, disabled, choices, {id(r): identity(r) for r in disabled}, set())
     inherited = {identity(r) for r in disabled if legacy_transfer(r['category'])}
+    one_sided = {identity(r) for r in disabled if r.get('transfer_one_sided')}
     for row in rows:
         if not scope.enabled(row):
             row['category'] = []
@@ -863,9 +864,14 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
             row.setdefault('transfer', legacy_transfer(row['category']) or key in inherited or id(row) in links)
             if row['transfer'] and not row['category']:
                 row['filter_protected'] = True
+        if key in one_sided:
+            row['transfer_one_sided'] = True
         if id(row) in links and id(links[id(row)]) not in summaries and id(row) not in summaries:
             other = links[id(row)]
             row.update(pair=other['account'], pair_key=keys[id(other)])
+            # A rule only assumes that the counterpart is missing.
+            if not row.get('transfer_manual'):
+                row.pop('transfer_one_sided', None)
     unmatched = unmatched_transfers(rows, accounts, scope, summaries, links, archived, retired_categories)
     for row in rows:
         if row['booking_date'][:4] in selected:
