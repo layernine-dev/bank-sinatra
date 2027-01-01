@@ -103,10 +103,11 @@ def advanzia(*, session_only=False):
         # Read archived files as the archive owner, never as the privileged collector.
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         if session_only or targets is not None:
-            prefix = f'{day} Advanzia Bank DEU-{day:%Y-%m}'
+            # The archive may date the file on any day of its month.
+            prefix = f'{day:%Y-%m}-?? Advanzia Bank DEU-{day:%Y-%m}'
             for folder in (site.INBOX, site.ARCHIVE / str(day.year)):
                 matches = [p for p in folder.glob(prefix + '*_NORMAL.pdf')
-                           if re.fullmatch(re.escape(prefix) + r'(?:-\d{7})?_NORMAL\.pdf', p.name)]
+                           if re.fullmatch(r'.*' + re.escape(f'DEU-{day:%Y-%m}') + r'(?:-\d{7})?_NORMAL\.pdf', p.name)]
                 if len(matches) == 1 and not matches[0].is_symlink():
                     pdf = subprocess.check_output(BOT + ['cat', str(matches[0])], timeout=15)
                     advanzia_data(total, pdf, day)
