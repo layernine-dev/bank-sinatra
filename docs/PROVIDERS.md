@@ -207,12 +207,11 @@ stdin payload. Never invoke or schedule the internal reader directly.
   credentials that Amex does not confirm leave `amex-paused` beside `STATE`.
   Scheduled reads then stop until an owner-started read succeeds. The first
   unsolved CAPTCHA only leaves `amex-captcha` and permits one more login.
-  A second one in a row pauses. If the balance is missing from the page,
-  the reader reloads it once within the same login.
+  A second one in a row pauses.
 * The profile stays signed in. Successful reads also save Amex cookies in
   `~/.local/share/banking-amex/session.json` (0600) under the **reader's** home.
-  An interactive run can restore these cookies before login. Protect the profile,
-  this directory and its temporary PDF downloads in `statements/` as private data.
+  An interactive run can restore these cookies before login. Protect the profile
+  and this directory as private data.
 * Optional external processing applies to sign-in. Without
   `openai_api_key` in `CARDS`, an image challenge pauses collection without
   sending a screenshot to OpenAI. Configure that key only with explicit permission
@@ -385,19 +384,27 @@ Configure TR_ACCOUNT as the unique portfolio account name and TR_LOGIN as an
 owner-only JSON file containing phone (German international format) and pin
 (strings). Register `portals.py tr` under Trade Republic in the interactive
 batch. Schedule only `portals.py tr --scheduled`, see [automation](MODULES.md#automation-and-approvals).
-The English web portal can require app approval for a PIN login. The browser is
-only needed to sign in. The signed-in page asks the
-portal's own data service for share quantities and the last price on its own venue for each
-position, dated on the day of that price. An unknown kind of holding fails the read.
+Every read opens a tab on the address of the portal's data service, renews the
+session there and asks for share quantities and the last price on the portal's
+own venue for each position, dated on the day of that price. An unknown kind of
+holding fails the read. The web page is only opened to sign in, which can
+require app approval. It locks itself after a while and then asks for the PIN
+and an approval again although the session still holds. Never use it to check
+the session.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
 Missing statements come as PDFs from the same data service. It accepts the cash
-statement only from a tab on its own address and only for whole months.
+statement only for whole months.
+
+Set TR_AVD to a label of your choice to add the Altersvorsorgedepot. The first
+read creates the account with the owner and group of TR_ACCOUNT, also while it
+is empty. Its value includes cash that is not yet invested. TR_CASH must be set.
+If only this account cannot be read, its previous state stays and ages.
 
 The linked cash feed has no names or descriptions. Every read, scheduled ones
 included, therefore loads the portal's own JSON lists of executed and upcoming
-transactions in the signed-in page. Descriptions go to `tr/timeline.json` in
+transactions. Descriptions go to `tr/timeline.json` in
 the writer's store. Only the cash account that belongs to the IBAN of TR_CASH
 counts. Each read replaces the days that the list covers completely.
 
@@ -431,7 +438,9 @@ A failed or unknown statement does not affect the portfolio read.
 
 Register `portals.py fyrst` in the owner batch. Set FYRST to the account
 label and FYRST_LOGIN to an owner-only JSON file with user and password.
-Supply the closed month in BANK_STATEMENT_TARGETS. The mailbox reader
+Supply the closed month in BANK_STATEMENT_TARGETS. The portal can send the
+BestSign request right after the user ID, without asking for the password. The
+reader waits three and a half minutes for it. The mailbox reader
 checks the account IBAN and statement end date before staging a PDF.
 
 ## Sutor
@@ -446,6 +455,22 @@ the comparison requires unique exact fund names and matching quantities.
 Any supplied reference ISIN must also match. Quote dates belong to the
 individual positions. A statement from an earlier quarter only documents
 the holdings on its own date.
+
+## Data services
+
+Prefer the data service that a portal's own page uses. Amounts, dates and states
+arrive as data instead of page text, and a changed layout breaks nothing.
+
+| Reader | Page | Data service |
+| --- | --- | --- |
+| Trade Republic | Login | Holdings, cash, transactions, planned payments, PDFs |
+| Raisin | Login | Balance and booked transactions of the last 90 days |
+| Amazon Visa | Login | Transactions, credit line, statements |
+| Amex | Login | Transactions of two periods, balance, statements |
+| Advanzia | Login | Balance and statements. Bookings come from the closed statement. |
+| FYRST and Miles & More mailbox | Everything | None usable: the mailbox encrypts its requests in the page. |
+| Sutor | Everything | None: the server delivers finished pages. |
+| Schwäbisch Hall | Everything | Not examined yet. |
 
 ## Adapter contract
 

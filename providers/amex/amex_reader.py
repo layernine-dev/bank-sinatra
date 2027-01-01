@@ -22,8 +22,7 @@ import provider_settings as site
 CLI = [site.ARDIA, '--session', site.PROFILE, 'browse', '--humanize']
 LOGIN = 'https://www.americanexpress.com/de-de/account/login'
 STATEMENTS = 'https://global.americanexpress.com/activity/statements'
-DOWNLOADS = Path.home() / '.local/share/banking-amex/statements'
-SESSION = DOWNLOADS.with_name('session.json')
+SESSION = Path.home() / '.local/share/banking-amex/session.json'
 VISION = 'https://api.openai.com/v1/chat/completions'
 MODEL = 'gpt-6-luna'
 unconfirmed_login = False
@@ -100,37 +99,6 @@ def wait(expression, seconds=30):
 def go(url):
     """The visible page navigates itself. A goto of the script API opens a hidden tab of its own instead."""
     run(f"await page.evaluate(()=>location.assign({json.dumps(url)}));return true")
-
-
-def rows(*, balance=False):
-    """Transactions of the open period once the page shows all of them, and its balance if required."""
-    for last in (False, True):
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            try:
-                data = run(r"""
-                  return await page.evaluate(()=>{
-                    const text=document.body.innerText
-                    const count=text.match(/Alle ([0-9]+) Transaktionen auswählen/)
-                    const rows=[...document.querySelectorAll('tr')]
-                      .filter(x=>x.cells.length===5&&x.cells[0].innerText.includes('Select '))
-                      .map(({cells})=>[cells[0].innerText.trim().split('\n').at(-1),cells[1].innerText.trim(),
-                                     cells[2].innerText.trim().split('\n')[0],cells[4].innerText.trim().split('\n')[0]])
-                    if(!count||rows.length!==Number(count[1]))return null
-                    return {rows,balance:text.match(/Gesamtsaldo\s+([-0-9.,]+\s*€)/)?.[1]}
-                  })
-                """)
-            except RuntimeError:
-                data = None  # the page is navigating
-            if data and (data.get('balance') or not balance):
-                return data
-            time.sleep(1)
-        # The balance loads separately and can stay away. A reload keeps the current period and the login,
-        # but not necessarily an earlier period.
-        if last or not balance:
-            break
-        run("await page.evaluate(()=>location.reload());return true")
-    raise RuntimeError('Timed out waiting for Amex transactions' + (' and balance' if balance else ''))
 
 
 def login_trace():
@@ -442,7 +410,7 @@ def save_session():
         cookies.append(cookie)
     if not cookies:
         raise RuntimeError('Amex session has no cookies')
-    DOWNLOADS.parent.mkdir(mode=0o700, exist_ok=True)
+    SESSION.parent.mkdir(mode=0o700, exist_ok=True)
     temporary = SESSION.with_suffix('.new')
     fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as stream:
@@ -524,51 +492,69 @@ def open_page(url):
     return target
 
 
+# The portal's own data service, asked with the session of the page. Inserted into the scripts below.
+SERVICE = """
+  if(location.origin!=='https://global.americanexpress.com')throw Error('origin')
+  const load=async(url,headers={})=>{
+    const r=await fetch(url,{signal:AbortSignal.timeout(30000),
+      headers:{'content-type':'application/json',accept:'application/json',...headers}})
+    if(!r.ok)throw Error('Data service unavailable')
+    return r
+  }
+  const member=await (await load('/api/servicing/v1/member')).json()
+  if(member.accounts.length!==1)throw Error('Ambiguous card account')
+  const token=member.accounts[0].account_token
+"""
+
+
 def collect(transactions_only=False, optional_statement=False):
-    run("""await page.evaluate(()=>document.querySelector('a[href*="/activity/statements"]').click());return true""")
-    wait("document.body.innerText.includes('Abrechnungen bis')")
-    run("""await page.evaluate(()=>[...document.links].find(x=>x.innerText==='Aktuelle Transaktionen').click());return true""")
-    wait("location.pathname==='/activity/recent'")
-    current = rows(balance=True)
-    run("""await page.click('text=Vorherige Abrechnungszeiträume')
-           await page.evaluate(()=>[...document.links].find(x=>x.pathname==='/activity/statement').click())
-           return true""")
-    wait("location.pathname==='/activity/statement' && document.body.innerText.includes('Abrechnungsbetrag')")
-    previous = rows()
+    """Pending transactions and those of the current and the previous period."""
+    data = run("return await page.evaluate(async()=>{" + SERVICE + """
+      const ask=async path=>(await load('/api/servicing/v1/financials/'+path,{account_tokens:token})).json()
+      const list='transactions?limit=1000&extended_details=merchant&status='
+      const periods=await ask('statement_periods'),previous=periods.find(p=>p.index===1)
+      if(!previous)throw Error('Missing statement period')
+      const [pending,current,earlier,balances]=await Promise.all([ask(list+'pending'),ask(list+'posted'),
+        ask(list+'posted&statement_end_date='+previous.statement_end_date),ask('balances')])
+      if(balances.length!==1)throw Error('Ambiguous balance')
+      const rows=(answer,booked)=>{
+        if(answer.transactions.length>=1000)throw Error('Incomplete transactions')
+        return answer.transactions.map(t=>[t.charge_date,t.description,t.amount,booked])
+      }
+      return {balance:balances[0].statement_balance_amount,
+        rows:[...rows(earlier,true),...rows(current,true),...rows(pending,false)]}
+    })""")
+    # The bookings published so far carry the spelling of the page: capitals and single spaces.
+    data['rows'] = [[day, ' '.join(name.split()).upper(), value, booked] for day, name, value, booked in data['rows']]
     if transactions_only:
-        return dict(current=current, previous=previous)
+        return data
     try:
-        return dict(current=current, previous=previous, **download_statement())
-    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        return data | download_statement()
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         if not optional_statement:
             raise
         # An unattended read keeps its bookings. The next slot looks for the document again.
         reason = error if isinstance(error, RuntimeError) else type(error).__name__
         print(f'Amex statement unavailable: {reason}', file=sys.stderr)
-        return dict(current=current, previous=previous)
+        return data
 
 
 def download_statement():
-    run("""await page.evaluate(()=>[...document.links].find(x=>x.innerText==='PDF-Abrechnungen').click());return true""")
-    wait("document.body.innerText.includes('Abrechnungen bis')")
-    DOWNLOADS.mkdir(mode=0o700, exist_ok=True)
-    browse('cdp', 'Page.setDownloadBehavior', '--param', 'behavior=allow',
-           '--param', 'downloadPath=' + str(DOWNLOADS))
-    before = set(DOWNLOADS.glob('*.pdf'))
-    run("""await page.evaluate(()=>[...document.querySelectorAll('button')].find(x=>x.innerText==='Herunterladen').click())
-           await sleep(600)
-           await page.click('[role=dialog] button[id*=confirm-type_pdf]')
-           return true""")
-    for _ in range(30):
-        files = [p for p in set(DOWNLOADS.glob('*.pdf')) - before
-                 if re.fullmatch(r'\d{4}-\d{2}-\d{2}(?: \(\d+\))?\.pdf', p.name) and not p.is_symlink()]
-        if len(files) == 1:
-            pdf = files[0].read_bytes()
-            if pdf.startswith(b'%PDF-') and b'%%EOF' in pdf[-1024:]:
-                files[0].unlink()
-                return dict(day=files[0].name[:10], pdf=base64.b64encode(pdf).decode())
-        time.sleep(1)
-    raise RuntimeError('Amex PDF download missing or ambiguous')
+    document = run("return await page.evaluate(async()=>{" + SERVICE + """
+      const headers={client_id:'OneAmex',account_token:token}
+      const listed=(await (await load('/servicing/v1/documents/info/statements',headers)).json())
+        .filter(d=>d.sub_type==='BILLING_STATEMENT').sort((a,b)=>b.end_date.localeCompare(a.end_date))
+      const url=new URL(listed[0].available_formats[0].url,location.origin)
+      if(url.origin!==location.origin||!url.pathname.startsWith('/servicing/v1/documents/statements/'))throw Error('Statement address')
+      const buf=new Uint8Array(await (await load(url,{...headers,accept:'application/pdf'})).arrayBuffer())
+      let text='';for(let i=0;i<buf.length;i+=16384)text+=String.fromCharCode(...buf.subarray(i,i+16384))
+      return {day:listed[0].end_date.slice(0,10),pdf:btoa(text)}
+    })""")
+    pdf = base64.b64decode(document['pdf'], validate=True)
+    if (not re.fullmatch(r'\d{4}-\d{2}-\d{2}', document['day']) or not pdf.startswith(b'%PDF-')
+            or b'%%EOF' not in pdf[-1024:]):
+        raise RuntimeError('Amex statement is no PDF')
+    return document
 
 
 def read(credentials, *, transactions_only):

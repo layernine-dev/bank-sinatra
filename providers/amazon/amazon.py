@@ -1,7 +1,7 @@
 #!/usr/bin/env -S python3 -I
 """Amazon Visa import via Openbank Pay in an Ardia session."""
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 from decimal import Decimal
 import fcntl
 import hashlib
@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+from urllib.parse import quote
 from urllib.request import urlopen
 
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
@@ -96,56 +97,61 @@ def login():
     """)
 
 
-def wait_read(source, stage, *, previous=None):
+def wait_read(source, stage):
     """Retry reads across redirects, never clicks or login submissions."""
     deadline = time.monotonic() + 30
-    last = None
     while time.monotonic() < deadline:
         try:
             result = run(source)
         except RuntimeError:
             result = None  # The previous document may have just been replaced.
         if result and not (stage == 'dashboard' and result == 'login'):
-            if previous is None:
-                return result
-            if len(result['rows']) > previous and result == last:
-                return result
-        last = result
+            return result
         time.sleep(.8)
     raise RuntimeError(f'Amazon Visa timed out loading {stage}')
 
 
+def service(path):
+    """Ask the data service that the portal itself uses, with the session of the page."""
+    return run("""return await page.evaluate(async path=>{
+      if(location.origin!=='https://kunden.openbankpay.com')throw Error('origin')
+      for(let attempt=1;;attempt++){
+        const token=document.cookie.split('; ').find(c=>c.startsWith('accessToken='))
+        const r=token&&await fetch('https://api.kunden.openbankpay.com/'+path,{signal:AbortSignal.timeout(20000),headers:{
+          accesstoken:decodeURIComponent(token.slice(12)),'content-type':'application/json',applicationLocale:'de_DE'}})
+        if(r?.ok)return r.json()
+        // The page replaces its token shortly after loading. The old one is invalid at once.
+        if(r&&r.status!==401||attempt===8)throw Error('Data service unavailable')
+        await new Promise(resolve=>setTimeout(resolve,1000))
+      }
+    },""" + json.dumps(path) + ")")
+
+
 def transactions():
-    previous = 0
-    for page in range(21):
-        data = wait_read(r"""
-          return await page.evaluate(()=>{
-            if(location.origin!=='https://kunden.openbankpay.com'||location.pathname!=='/amazon/transactions')
-              return null
-            const rows=Array.from(document.querySelectorAll('header'))
-              .filter(e=>e.querySelector('[data-testid="transactions-table-row-amount"]'))
-              .map(e=>{
-                // Only authorizations display a status below the amount.
-                const status=e.querySelector('[data-testid="transactions-table-row-amount-helper-styled"]')
-                const fields=e.innerText.split('\n').filter(Boolean)
-                const value=status ? fields.at(-2) : fields.at(-1)
-                return [e.parentElement.parentElement.parentElement.innerText.split('\n')[0],
-                        fields[0],fields[1],value,Boolean(status)]
-              })
-            const text=document.body.innerText
-            const balance=text.split('Verbraucht')[1]?.trim().split('\n')[0]
-            if(!balance?.includes('€')||!rows.length)return null
-            return {rows,balance,more:text.includes('Mehr anzeigen')}
-          })
-        """, f'transactions page {page+1}', previous=previous)
-        if not data['more']:
-            return data
-        if page == 20:
+    """Every transaction that the portal lists and the used part of the credit limit."""
+    rows = []
+    cursor = ''
+    for _ in range(21):
+        data = service('cb-api-cards/v4/cards/transactions?limit=25&epp=true' + cursor)
+        rows += data['elements']
+        following = data['metadata'].get('nextCursor')
+        if not following:
             break
-        previous = len(data['rows'])
-        run(f"""if(await page.url()!=={json.dumps(TRANSACTIONS)})throw Error('Session expired')
-                await page.click('text=Mehr anzeigen');return true""")
-    raise ValueError('Incomplete transaction window')
+        cursor = '&cursor=' + quote(following, safe='')
+    else:
+        raise ValueError('Incomplete transaction window')
+    card, = service('cb-api-global-position/v3/global-position')['resource']['cardsInfo']['cards']
+    used = exact(card['creditDetails']['currentBalance'])
+    return dict(rows=rows, balance=used)
+
+
+def exact(value):
+    """An amount from a data service as an exact number of cents."""
+    number = Decimal(str(value))
+    cents = number.quantize(Decimal('.01'))
+    if number != cents:
+        raise ValueError('Unexpected EUR amount')
+    return cents
 
 
 def amount(text):
@@ -154,26 +160,26 @@ def amount(text):
     return Decimal(text.rstrip('€').strip().replace('.', '').replace(',', '.'))
 
 
-def publish(data, today):
-    if data['more'] or not data['rows']:
+def publish(data):
+    if not data['rows']:
         raise ValueError('Incomplete transaction window')
     account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.AMAZON)
-    account['balances'] = [dict(currency='EUR', amount=bank.money(-amount(data['balance'])))]
+    account['balances'] = [dict(currency='EUR', amount=bank.money(-data['balance']))]
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
     items = []
     copies = Counter()
-    for month, label_day, merchant, amount_text, pending in data['rows']:
-        if label_day in ('Heute', 'Gestern'):
-            day = (today - timedelta(days=int(label_day == 'Gestern'))).isoformat()
-        else:
-            if month == 'DIESER MONAT':
-                y, m = today.year, today.month
-            else:
-                label, year = month.split()
-                y, m = int(year), MONTHS.index(label) + 1
-            day = date(y, m, int(label_day.split('.')[0])).isoformat()
-        value = bank.money(amount(amount_text))
+    for row in data['rows']:
+        if row.get('denialCode') not in (None, '', '0'):
+            continue
+        pending = {'LIQUIDATED': False, 'SETTLED': False, 'AUTHORIZED': True, 'PENDING_LIQUIDATION': True}[
+            row['transactionStatusCode']]
+        total, = row['amounts']
+        merchant = row['description']
+        if total['currency'] != 'EUR' or not merchant:
+            raise ValueError('Unexpected transaction')
+        day = date.fromisoformat(row['date']).isoformat()
+        value = bank.money(exact(total['totalAmount']))
         key = hashlib.sha256(json.dumps([day, merchant, value]).encode()).hexdigest()
         if pending:
             key = 'pending:' + key
@@ -189,67 +195,33 @@ def publish(data, today):
 
 
 def statement():
-    run("""await page.evaluate(()=>{location.assign('https://kunden.openbankpay.com/amazon/documentation')})
-           return true""")
-    time.sleep(2)
-    info = run("""
-      const click = async label => await page.evaluate(label=>{
-        const button = Array.from(document.querySelectorAll('button'))
-          .find(x=>x.offsetWidth && x.innerText.trim().startsWith(label))
-        if(button)button.click()
-        return !!button
-      },label)
-      for(let i=0;i<15;i++){
-        if(await click('Dokumente'))break
-        if(i===3)await click('Verträge')
-        await sleep(400)
-      }
-      for(let i=0;i<20;i++){
-        const day=await page.evaluate(()=>{
-          if(location.href!=='https://kunden.openbankpay.com/amazon/documentation')return null
-          const row=document.querySelector('[data-testid=view-link]')?.parentElement.parentElement
-          return row?.innerText.match(/Kartenausstellung de ([0-9]{8}) [0-9]+[.]pdf/)?.[1]
-        })
-        if(day)return day
-        await sleep(400)
-      }
-      return null
-    """)
-    if not info:
-        raise ValueError('Latest document is not a card statement')
-    day = date.fromisoformat(info)
+    documents = service('cb-api-doc-manager/v4/documents?limit=10')['documents']
+    found = [(m[1], d['id']) for d in documents
+             if (m := re.fullmatch(r'Kartenausstellung de (\d{8}) \d+\.pdf', d['fileName']))]
+    if not found:
+        raise ValueError('No card statement listed')
+    latest = max(day for day, _ in found)
+    (identifier,) = (i for day, i in found if day == latest)
+    day = date.fromisoformat(latest)
     targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
     if targets is not None and targets.get(site.AMAZON) != day.isoformat()[:7]:
         return
-    previous = tabs()
-    run("""await page.click('xpath=(//*[@data-testid="view-link"])[1]'); return true""")
-    pdf = new_tab(previous, DOCUMENTS)
-    try:
-        url = tabs()[pdf]
-        if not url.startswith(DOCUMENTS):
-            raise ValueError('Unexpected statement host')
-        with urlopen(url, timeout=30) as response:
-            data = response.read()
-        if not data.startswith(b'%PDF-') or b'%%EOF' not in data[-1024:]:
-            raise ValueError('Incomplete statement')
-        name = f'{day} Openbank Kartenabrechnung Amazon Visa.pdf'
-        target = Path(name)
-        if target.exists() and target.read_bytes() != data:
-            raise ValueError('Conflicting statement')
-        bank.write(target, data, 0o600)
-    finally:
-        close(pdf)
+    url = service('cb-api-doc-manager/v4/documents/uri/' + quote(identifier, safe=''))['uri']
+    if not url.startswith(DOCUMENTS):
+        raise ValueError('Unexpected statement host')
+    with urlopen(url, timeout=30) as response:
+        data = response.read()
+    if not data.startswith(b'%PDF-') or b'%%EOF' not in data[-1024:]:
+        raise ValueError('Incomplete statement')
+    target = Path(f'{day} Openbank Kartenabrechnung Amazon Visa.pdf')
+    if target.exists() and target.read_bytes() != data:
+        raise ValueError('Conflicting statement')
+    bank.write(target, data, 0o600)
 
 
 def collect(with_statement):
     if with_statement and os.environ.get('BANK_OWNER_STARTED') != '1':
         raise SystemExit('Amazon Visa statements require an owner-started batch')
-    # The portal labels recent rows relative to the current day. Never read across midnight.
-    now = datetime.now()
-    left = (datetime.combine(now.date() + timedelta(days=1), datetime.min.time()) - now).total_seconds()
-    if left < 120:
-        time.sleep(left + 1)
-    today = date.today()
     existing = tabs()
     subprocess.run(CLI + ['open-visible', TRANSACTIONS], cwd='/var/tmp', capture_output=True, check=True, timeout=30)
     tab = new_tab(existing, ORIGIN + '/')
@@ -276,12 +248,7 @@ def collect(with_statement):
         else:
             print('Amazon Visa auth=session', flush=True)
         PAUSED.unlink(missing_ok=True)
-        if page == 'dashboard':
-            run("await page.click('text=Alle anzeigen');return true")
-        data = transactions()
-        if date.today() != today:
-            raise RuntimeError('The day changed during the Amazon Visa read')
-        publish(data, today)
+        publish(transactions())
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         if with_statement and (targets is None or site.AMAZON in targets):
             statement()

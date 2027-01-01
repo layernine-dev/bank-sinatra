@@ -1134,7 +1134,7 @@ def statement_balances(accounts):
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
             raise PermissionError('Untrusted statement snapshot')
-        snapshot, = json.load(stream)
+        snapshot, *others = json.load(stream)
     if snapshot['account'] != site.TR_ACCOUNT or snapshot['source'] != 'Trade Republic':
         raise ValueError('Unexpected statement source')
     stamp = snapshot['as_of']
@@ -1160,6 +1160,36 @@ def statement_balances(accounts):
         if portfolio:
             account['direct'] = dict(method='Portal', at=stamp, capabilities=['balance', 'holdings', 'documents'])
         accounts[i] = encode(account) + '\n'
+    for other in others:
+        pension_account(other, accounts)
+
+
+def pension_account(snapshot, accounts):
+    """Publish the Altersvorsorgedepot, also an empty one. No other source knows this account."""
+    stamp = snapshot['as_of']
+    if snapshot['account'] != site.TR_AVD or snapshot['source'] != 'Trade Republic':
+        raise ValueError('Unexpected statement source')
+    if datetime.fromisoformat(stamp) > datetime.now(timezone.utc) or any(
+            r['value_currency'] != 'EUR' for r in snapshot['positions']):
+        raise ValueError('Invalid statement date or currency')
+    value = sum((Decimal(r['value']) for r in snapshot['positions']), Decimal(snapshot['cash']))
+    known = [json.loads(line, parse_float=Number) for line in accounts]
+    indices = [i for i, a in enumerate(known) if a['name'] == site.TR_AVD]
+    if indices:
+        i, = indices
+        account = known[i]
+        if not account['portfolio'] or account['number'] != snapshot['number']:
+            raise ValueError('Statement account mismatch')
+    else:
+        # It belongs to the owner and the group of the regular securities account.
+        regular, = (a for a in known if a['name'] == site.TR_ACCOUNT)
+        i = len(accounts)
+        accounts.append('')
+        account = {k: regular[k] for k in ('bank_code', 'owner', 'type', 'group', 'currency', 'portfolio')}
+        account.update(name=site.TR_AVD, number=snapshot['number'], uuid=None)
+    account.update(balances=[dict(currency='EUR', amount=value)], refreshed_at=stamp,
+                   direct=dict(method='Portal', at=stamp, capabilities=['balance', 'holdings']))
+    accounts[i] = encode(account) + '\n'
 
 
 def without_projections(files: dict[str, str]) -> dict[str, str]:
