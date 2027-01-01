@@ -97,6 +97,14 @@ def allowed(history, slot):
     return len(recent) < 4 and all(slot - t >= 3600 for t in recent)
 
 
+def read_slots(reader, hours):
+    """Use shared local wall times when configured, otherwise legacy reader offsets."""
+    import provider_settings as site
+    if 'slots' in site.HOURS:
+        return sorted((hour, minute) for hour, minute in site.HOURS['slots'] if hour in hours)
+    return [(hour, site.HOURS['minutes'].get(reader, 0)) for hour in sorted(hours)]
+
+
 def ais_slots(now):
     """Project the rolling background-read allowance across schedule changes."""
     import provider_settings as site
@@ -104,8 +112,8 @@ def ais_slots(now):
     history = ais_history()
     slots = []
     for day in range(3):
-        for hour in sorted(site.DAYTIME):
-            slot = now.replace(hour=hour, minute=site.HOURS['minutes'].get('ais', 0), second=0, microsecond=0) + timedelta(days=day)
+        for hour, minute in read_slots('ais', site.DAYTIME):
+            slot = now.replace(hour=hour, minute=minute, second=0, microsecond=0) + timedelta(days=day)
             if slot <= now:
                 continue
             if allowed(history, slot.timestamp()):

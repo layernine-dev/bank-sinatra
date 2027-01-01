@@ -258,7 +258,11 @@ until a new account publication is verified.
 An earlier exemption cannot predict the next decision. Neither `--no-tan`
 nor a dry run prevents the first request.
 
-* Any other failed scheduled read is retried at the next slot. The run reports
+* Set `HOURS["slots"]` to local integer pairs `[hour, minute]` to share exact
+  times across readers. Keep the enabled hours in sync with those pairs.
+  A scheduler may run one follow-up with `BANK_RETRY_INCOMPLETE=1` from
+  one to three hours after a slot. Only incomplete, unpaused reads without
+  a dialog refusal qualify. Otherwise wait for the next slot. The run reports
   failure only when the published direct data is older than `ACCOUNT_MAX_HOURS`
   or `CARD_MAX_HOURS` plus `READ_GRACE_HOURS`. Until then the journal names
   the deferred read. Owner starts and `--status` always report failures.
@@ -278,7 +282,7 @@ nor a dry run prevents the first request.
   wait for a requested app approval like the owner batch. A missed approval
   pauses the reader until an owner start. `SCHEDULED_CARD_HKTAN` does the
   same for the card, whose saved state must come from an owner-started read.
-* An explicit HKTAN requirement with a saved decoupled method allows the hourly
+* An explicit HKTAN requirement with a saved decoupled method allows the scheduled
   check to report a skip without contacting the bank. This requires a verified
   direct read within the source age limit plus `READ_GRACE_HOURS`, including matching
   balances or a valid card window, and matching direct export timestamps.
