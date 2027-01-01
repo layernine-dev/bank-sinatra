@@ -202,10 +202,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         assigned = set()
         groups = []
         accounts_by_key = {a['account_key']: a for a in data['accounts']}
-        for snapshot in scheduled:
-            if snapshot['account_key'] in accounts_by_key:
-                accounts_by_key[snapshot['account_key']]['scheduled_transfers'] = dict(
-                    as_of=snapshot['as_of'], orders=snapshot['orders'])
+        for planned in scheduled:
+            if planned['account_key'] in accounts_by_key:
+                accounts_by_key[planned['account_key']]['scheduled_transfers'] = dict(
+                    as_of=planned['as_of'], orders=planned['orders'])
         for profile in profiles:
             if not profile['name'].strip():
                 raise ValueError('Invalid profile name')

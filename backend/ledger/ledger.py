@@ -814,11 +814,11 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
     choices = planned_choices(rows, accounts, choices, aliases)
     scope = ProfileScope(accounts, profiles)
-    for snapshot in scheduled or ():
+    for planned in scheduled or ():
         for account in accounts:
-            if account_key(account) == snapshot['account_key']:
-                categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, category_index)
-                categories.update(tuple(t['category']) for t in snapshot['orders'] if t['category'])
+            if account_key(account) == planned['account_key']:
+                categorize_orders(planned, account, accounts, choices, scope, owner_rules, category_index)
+                categories.update(tuple(t['category']) for t in planned['orders'] if t['category'])
                 break
     # Money moved into the wallet only mirrors a debit that the bank already lists.
     rows = [r for r in rows if not (scope.wallet(r) and r.get('booking_text') == 'Transfer' and r['amount'] > 0)]
