@@ -474,7 +474,13 @@ def tr(*, session_only=False, scheduled=False):
     if not session_only:
         auth('profile-confirmed')
     site.batch_step('portfolio')
-    wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
+    # A loading screen can cover the page for several seconds after a fresh login.
+    wait("""(()=>{
+      const button=document.querySelector('button[aria-label=Wealth]')
+      if(!button?.offsetWidth)return false
+      const r=button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })()""", 45)
     run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
