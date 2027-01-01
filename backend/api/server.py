@@ -274,6 +274,8 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
             account['direct'] = dict(method='Portal', at=stamp, capabilities=['holdings', 'balance', 'documents'])
             if not account['updated'] or datetime.fromisoformat(stamp) >= datetime.fromisoformat(account['updated']):
                 totals = {}
+                if 'cash' in snapshot:
+                    totals['EUR'] = Decimal(snapshot['cash'])
                 for row in snapshot['positions']:
                     currency = row['value_currency']
                     totals[currency] = totals.get(currency, Decimal(0)) + Decimal(row['value'])

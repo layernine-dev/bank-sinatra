@@ -1,13 +1,15 @@
+import base64
 from datetime import date
+from pathlib import Path
 import re
 import os
 import json
 import subprocess
-import time
+import bank_transactions as bank
 import provider_settings as site
 import portal_session as session
-from amazon import MONTHS, amount
-from portal_session import SessionExpired, accept_cookies, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
+from amazon import exact
+from portal_session import SessionExpired, accept_cookies, auth, BOT, PROMPT, open_page, prompt, publish, run, submit, wait
 
 
 DATA_AUTH = 'App'
@@ -28,35 +30,34 @@ def advanzia_entries(pdf, month):
     return entries
 
 
-def advanzia_data(data, pdf, month):
+def advanzia_data(total, pdf, month):
     entries = advanzia_entries(pdf, month)
     site.batch_step('publish')
-    # The portal shows the balance without a currency sign.
-    publish(site.ADVANZIA, -amount(data['total'] + '€'), [(day, merchant, value) for day, value, merchant in entries])
+    publish(site.ADVANZIA, -total, [(day, merchant, value) for day, value, merchant in entries])
 
 
-def parse_balance(text):
-    """The balance stands before the limit, as in "0 / 1.000,00 €". Whole amounts have no decimals."""
-    match = re.match(r'\s*([+\-−]?)\s*(\d{1,3}(?:\.\d{3})+|\d+)(?:,(\d{1,2}))?\s*(?:€|EUR)?\s*/\s*[\d.]*[1-9]', text)
-    return match and f"{match[1].replace('−', '-')}{match[2]},{(match[3] or '').ljust(2, '0')}"
+def service(path, pdf=False):
+    """Ask the portal's own data service with the session of the page."""
+    return run("""return await page.evaluate(async([path,pdf])=>{
+      if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
+      const r=await fetch('/api/'+path,{signal:AbortSignal.timeout(30000),headers:{'X-CorrelationId':crypto.randomUUID()}})
+      if(!r.ok)throw Error('Data service unavailable')
+      if(!pdf)return r.json()
+      const buf=new Uint8Array(await r.arrayBuffer())
+      let text='';for(let i=0;i<buf.length;i+=16384)text+=String.fromCharCode(...buf.subarray(i,i+16384))
+      return btoa(text)
+    },""" + json.dumps([path, pdf]) + ")")
 
 
-def balance():
-    """The dashboard loads its amounts after the page itself. Accept a value once it is stable."""
-    previous = None
-    for _ in range(25):
-        text = run("""return await page.evaluate(()=>{
-          if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
-          return document.body.innerText.split('Saldo').slice(1).map(t=>t.slice(0,80))
-        })""")
-        found = next(filter(None, map(parse_balance, text)), None)
-        if found and found == previous:
-            return found
-        previous = found
-        time.sleep(1)
-    # Report the layout only, never amounts or names.
-    shapes = [re.sub(r'\d', '9', re.sub(r'[^\W\d_]', 'a', part)) for part in text]
-    raise ValueError(f'Advanzia balance not recognized: {shapes}')
+def balance(account):
+    """The used part of the credit limit."""
+    details = service(f'accounts/{account}/details')
+    used = exact(details['balance'])
+    # The free amount proves the sign. Open authorizations can only lower it further.
+    drawn = exact(details['creditLimit']) - exact(details['openToBuy'])
+    if details['currency'] != 'EUR' or used > drawn or used < 0 < drawn:
+        raise ValueError('Advanzia balance not recognized')
+    return used
 
 
 def advanzia(*, session_only=False):
@@ -92,12 +93,12 @@ def advanzia(*, session_only=False):
         if not session_only:
             PROMPT.unlink(missing_ok=True)
         site.batch_step('transactions')
-        data = dict(total=balance())
-        run("await page.click('text=Auszüge');return true")
-        wait("document.body.innerText.includes('Monatsabrechnung')")
-        text = run("return await page.evaluate(()=>document.body.innerText.split('Monatsabrechnung')[0].trim().split('\\n').at(-1))")
-        month, year = text.split()
-        day = date(int(year), MONTHS.index(month.upper()) + 1, 1)
+        held, = service('customers/profile/v2/?refreshCache=true')['customerProfile']['accounts']
+        account = held['accountId']
+        total = balance(account)
+        year, month, identifier = max((s['forYear'], s['forMonth'], s['statementId'])
+                                      for s in service(f'accounts/{account}/statements') if s['type'] == 'normal')
+        day = date(year, month, 1)
         # The same closing statement can supply bookings over several balance reads.
         # Read archived files as the archive owner, never as the privileged collector.
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
@@ -108,32 +109,20 @@ def advanzia(*, session_only=False):
                            if re.fullmatch(re.escape(prefix) + r'(?:-\d{7})?_NORMAL\.pdf', p.name)]
                 if len(matches) == 1 and not matches[0].is_symlink():
                     pdf = subprocess.check_output(BOT + ['cat', str(matches[0])], timeout=15)
-                    advanzia_data(data, pdf, day)
+                    advanzia_data(total, pdf, day)
                     return
         if session_only:
             raise RuntimeError('Missing archived statement for session read')
-        run("await page.click('text=Monatsabrechnung');return true")
-        wait("document.body.innerText.includes('Herunterladen PDF')")
-        name = f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf'
-
-        def validate(pdf):
-            # The batch delivers every staged file, even after a failed read.
-            advanzia_entries(pdf, day)
-            return name
-
-        pdf = download(name, r"""
-          await page.evaluate(()=>{
-            if(location.origin!=='https://mein.gebuhrenfrei.com')throw Error('origin')
-            const visible=[...document.querySelectorAll('body *')].filter(e=>
-              e.offsetWidth&&e.offsetHeight&&e.innerText?.trim().replace(/\s+/g,' ')==='Herunterladen PDF')
-            const leaves=visible.filter(el=>!visible.some(other=>other!==el&&el.contains(other)))
-            const controls=new Set(leaves.map(el=>el.closest('button,a,[role=button]')||el))
-            if(controls.size!==1)throw Error('ambiguous download')
-            const [control]=controls
-            control.scrollIntoView({block:'center'})
-            control.click()
-          })""", validate=validate)
-        advanzia_data(data, pdf, day)
+        pdf = base64.b64decode(service(f'accounts/{account}/statements/{identifier}/download', pdf=True), validate=True)
+        if not pdf.startswith(b'%PDF-') or b'%%EOF' not in pdf[-1024:]:
+            raise ValueError('Invalid Advanzia statement')
+        # The batch delivers every staged file, even after a failed read.
+        advanzia_entries(pdf, day)
+        target = Path(f'{day} Advanzia Bank DEU-{day:%Y-%m}_NORMAL.pdf')
+        if target.exists() and target.read_bytes() != pdf:
+            raise ValueError('Conflicting statement')
+        bank.write(target, pdf, 0o600)
+        advanzia_data(total, pdf, day)
     finally:
         if not session_only:
             PROMPT.unlink(missing_ok=True)

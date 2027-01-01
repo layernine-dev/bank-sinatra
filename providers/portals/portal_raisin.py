@@ -1,11 +1,11 @@
-from datetime import datetime
+from datetime import date, timedelta
 import json
 import os
 import re
 import time
 import provider_settings as site
 import portal_session as session
-from amazon import amount
+from amazon import exact
 from portal_session import SessionExpired, accept_cookies, auth, PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
 
 
@@ -13,19 +13,36 @@ DATA_AUTH = 'mTAN möglich'
 DOCUMENT_AUTH = None
 
 
-def raisin_data(data):
-    rows = []
-    day = None
-    for cells in data['rows']:
-        fields = '\n'.join(cells).splitlines()
-        if len(fields) == 1 and re.search(r'\d\d\.\d\d\.\d{4}$', fields[0]):
-            day = datetime.strptime(fields[0][-10:], '%d.%m.%Y').date()
-        elif day:
-            value = amount(fields[-1].replace('−', '-').replace('\u2060', ''))
-            rows.append((day, ' · '.join(fields[:-1]), value))
-    if not rows:
+def raisin_data():
+    """Balance and booked transactions of the last 90 days from the service that the portal itself uses."""
+    data = run("""return await page.evaluate(async since=>{
+      if(location.origin!=='https://www.raisin.com')throw Error('origin')
+      const token=JSON.parse(localStorage.auth_token).access_token
+      const claims=JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')))
+      const load=async path=>{
+        const r=await fetch('https://api2.weltsparen.de/tams/v1/accounts'+path,
+          {headers:{Authorization:'Bearer '+token},signal:AbortSignal.timeout(15000)})
+        if(!r.ok)throw Error('Account service unavailable')
+        return r.json()
+      }
+      const accounts=await load('?'+new URLSearchParams({filter:`customerId eq ${claims.bac_number} & type eq TA_INTERNAL`}))
+      if(accounts.length!==1)throw Error('Ambiguous account')
+      const path='/'+accounts[0].id,account=await load(path+'?embed=balance'),rows=[]
+      for(let offset=0;;offset+=100){
+        const page=await load(`${path}/transactions?offset=${offset}&limit=100&date_from=${since}`)
+        rows.push(...page)
+        if(page.length<100)break
+        if(offset>=2000)throw Error('Incomplete transactions')
+      }
+      return {currency:account.currencyCode,balance:account.balance.current,
+        rows:rows.map(r=>[r.status,r.currencyCode,r.bookingDate,r.counterpartyName,r.referenceText,r.amount])}
+    },""" + json.dumps((date.today() - timedelta(days=90)).isoformat()) + ")")
+    if not data['rows'] or data['currency'] != 'EUR' or any(r[1] != 'EUR' for r in data['rows']):
         raise ValueError('Raisin returned no readable transactions')
-    publish(site.RAISIN, amount(data['total']), rows)
+    # publish() marks every transaction as booked.
+    publish(site.RAISIN, exact(data['balance']),
+            [(date.fromisoformat(day[:10]), ' · '.join(filter(None, (name, text))), exact(value))
+             for status, _, day, name, text, value in data['rows'] if status == 'BOOKED'])
 
 
 def mtan():
@@ -119,30 +136,12 @@ def raisin(*, session_only=False, scheduled=False):
         if not session_only:
             auth('dashboard-confirmed')
         site.batch_step('transactions')
-        run("""await page.evaluate(()=>{
-          if(location.origin!=='https://www.raisin.com')throw Error('origin')
-          document.querySelector('a[href*="account-transactions"]').click()
-        });return true""")
-        # A separate pending section can load first. Only the booked section
-        # may feed publish(), which marks every transaction as booked.
-        booked = r"""()=>{
-          const tables=[...document.querySelectorAll('table')].filter(table=>{
-            if(!table.offsetWidth||!table.querySelector('tbody td'))return false
-            for(let section=table.parentElement;section;section=section.parentElement){
-              const text=section.innerText
-              if(/vorgemerkte\s+Umsätze/i.test(text))return false
-              if(/gebuchte\s+Umsätze/i.test(text))return true
-            }
-            return false
-          })
-          return tables.length===1?tables[0]:null
-        }"""
-        wait(f"location.pathname==='/de-de/account-transactions/'&&({booked})()")
-        raisin_data(run("return await page.evaluate(()=>{const table=(" + booked + r""")()
- if(location.origin!=='https://www.raisin.com'||location.pathname!=='/de-de/account-transactions/')throw Error('origin')
- const rows=[...table.querySelectorAll('tbody tr')].filter(e=>e.offsetWidth).map(e=>[...e.cells].map(c=>c.innerText.trim()))
- return {total:document.body.innerText.split('Raisin-Konto:')[1].trim().split('\n')[0],rows}
-})"""))
+        # The page renews a stored token that has run out.
+        wait("""(()=>{
+          const token=JSON.parse(localStorage.auth_token||'null')?.access_token
+          return token&&JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/'))).exp>Date.now()/1000+60
+        })()""")
+        raisin_data()
     finally:
         if not session_only:
             PROMPT.unlink(missing_ok=True)

@@ -16,7 +16,7 @@ import sys
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
 import provider_settings as site
 import bank_transactions as bank
-from amazon import amount
+from amazon import exact
 from statement_batch import scheduled_delivery, scheduled_targets
 
 
@@ -28,28 +28,19 @@ def window(data):
     account, = (a for a in map(json.loads, bank.lines((bank.TARGET / bank.ACCOUNTS).read_text(encoding='utf-8')))
                 if a['name'] == site.AMEX)
     today = date.today()
-    months = 'jan feb mär apr mai jun jul aug sep okt nov dez'.split()
     copies = Counter()
     items = []
-    if data['previous']['rows'] and data['previous']['rows'] == data['current']['rows']:
-        # The portal can still show the current period after opening the previous one.
-        raise ValueError('Both Amex periods show the same rows')
-    for label, status, merchant, price in data['previous']['rows'] + data['current']['rows']:
-        if status not in ('', 'Gutschrift', 'Ausstehend'):
-            raise ValueError('Unknown Amex transaction status')
-        day, name = label.split()
-        month = months.index(name.lower()[:3].replace('mrz', 'mär')) + 1
-        booked = status != 'Ausstehend'
-        stamp = date(today.year - int(month > today.month), month, int(day.rstrip('.')))
-        if not 0 <= (today - stamp).days <= 95:
-            raise ValueError('Unexpected Amex transaction date')
-        value = bank.money(-amount(price))
+    for day, merchant, charged, booked in data['rows']:
+        stamp = date.fromisoformat(day)
+        if not 0 <= (today - stamp).days <= 95 or not merchant:
+            raise ValueError('Unexpected Amex transaction')
+        value = bank.money(-exact(charged))
         key = hashlib.sha256(json.dumps([stamp.isoformat(), merchant, value, booked]).encode()).hexdigest()
         copies[key] += 1
         items.append(dict(booking_date=stamp.isoformat(), value_date=stamp.isoformat(), account=site.AMEX,
                           account_number=account['number'], amount=value, name=merchant, purpose=None,
                           id=f'amex:{key}:{copies[key]}', currency='EUR', booked=booked, category=[]))
-    account['balances'] = [dict(currency='EUR', amount=bank.money(-amount(data['current']['balance'])))]
+    account['balances'] = [dict(currency='EUR', amount=bank.money(-exact(data['balance'])))]
     account['refreshed_at'] = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
     return dict(account=account, transactions=items)
 

@@ -458,7 +458,7 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
                   'oder der Abrufzeitpunkt weicht ab.')
         return evidence
     if a['portfolio']:
-        if not snapshot or not snapshot['positions']:
+        if not snapshot or not (snapshot['positions'] or 'cash' in snapshot):
             check('holdings_missing', 'unknown', 'Keine eindeutige Wertpapierliste der Depotbank zum Vergleich verfügbar')
             return evidence
         status = freshness(snapshot['as_of'], maximum, now)
@@ -474,7 +474,7 @@ def coverage(add, label, key, published, maximum, monthly, now, windows, snapsho
             if (today - min(dates)).days > monthly:
                 details.append(f"Mindestens ein Kurs ist älter als {quantity(monthly, 'Tag', 'Tage')}.")
             check('quote_age', 'warning', ' '.join(details))
-        total = sum(Decimal(str(r['value'])) for r in lots).quantize(Decimal('.01'), ROUND_HALF_UP)
+        total = sum((Decimal(str(r['value'])) for r in lots), Decimal(snapshot.get('cash', 0))).quantize(Decimal('.01'), ROUND_HALF_UP)
         priced = all(r['currency'] == r['value_currency'] == 'EUR' and
             date.fromisoformat(r['quote_date']) <= datetime.fromisoformat(snapshot['as_of']).astimezone().date() and
             (Decimal(str(r['price'])) * Decimal(str(r['quantity']))).quantize(Decimal('.01'), ROUND_HALF_UP)

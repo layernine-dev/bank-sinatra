@@ -7,12 +7,13 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 from zoneinfo import ZoneInfo
 
 import provider_settings as site
 import portal_session as session
 import bank_transactions as bank
-from portal_session import SessionExpired, auth, BOT, open_page, run, save_positions, save_snapshots, wait
+from portal_session import SessionExpired, auth, BOT, open_page, run, save_snapshots, wait
 from statement_batch import scheduled_delivery, scheduled_targets
 
 
@@ -21,9 +22,9 @@ DATA_AUTH = 'App'
 DOCUMENT_AUTH = 'App'
 
 
-# Ask the portal's own data service with the session of the page. Inserted into the scripts below.
+# Ask the data service from a tab on its own address. Inserted into the scripts below.
 ASK = """
-      if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
+      if(location.origin!=='https://api.traderepublic.com')throw Error('origin')
       const ask=questions=>questions.length?new Promise((resolve,reject)=>{
         const socket=new WebSocket('wss://api.traderepublic.com'),answers=new Map()
         const fail=()=>{socket.close();reject(Error('Portal details unavailable'))}
@@ -46,23 +47,41 @@ ASK = """
 """
 
 
-def portfolio():
-    """The holdings of the regular securities account, valued like the portal does."""
-    rows = run("return await page.evaluate(async()=>{" + ASK + """
+def signed_in():
+    """Renew the session and tell whether the server still accepts it. The web page cannot answer that:
+    it locks itself after a while and then asks for a PIN and approval although the session still holds."""
+    return run("""return await page.evaluate(async()=>{
+      if(!['https://app.traderepublic.com','https://api.traderepublic.com'].includes(location.origin))throw Error('origin')
+      const r=await fetch('https://api.traderepublic.com/api/v2/auth/web/session',{method:'POST',credentials:'include',
+        headers:{'content-type':'application/json'},body:'{}',signal:AbortSignal.timeout(15000)})
+      if(!r.ok&&![400,401,403].includes(r.status))throw Error('Session service unavailable')
+      return r.ok
+    })""")
+
+
+def portfolio(product, name):
+    """Holdings and uninvested cash of one securities account, valued like the portal does. None without one."""
+    data = run("return await page.evaluate(async product=>{" + ASK + """
       const [pairs]=await ask([{type:'accountPairs'}])
-      const own=pairs.accounts.filter(a=>a.productType==='DEFAULT')
+      const own=pairs.accounts.filter(a=>a.productType===product)
+      if(!own.length)return null
       if(own.length!==1)throw Error('Ambiguous securities account')
-      const [held]=await ask([{type:'compactPortfolioByType',secAccNo:own[0].securitiesAccountNumber}])
+      const [held,cash=[]]=await ask([{type:'compactPortfolioByType',secAccNo:own[0].securitiesAccountNumber},
+        ...product==='DEFAULT'?[]:[{type:'availableCash',accountNumber:own[0].cashAccountNumber}]])
       const positions=held.categories.flatMap(c=>c.positions.map(p=>({category:c.categoryType,...p})))
       const instruments=await ask(positions.map(p=>({type:'instrument',id:p.isin,jurisdiction:'DE'})))
       // The portal values holdings with the prices of its own venue.
       const venue=ids=>ids.includes('TIB')?'TIB':ids[0]
       const quotes=await ask(positions.map((p,i)=>({type:'ticker',id:p.isin+'.'+venue(instruments[i].exchangeIds)})))
-      return positions.map((p,i)=>({category:p.category,isin:p.isin,name:instruments[i].shortName,
-        quantity:p.netSize,price:quotes[i].last.price,at:quotes[i].last.time}))
-    })""")
+      return {number:own[0].securitiesAccountNumber,
+        cash:cash.filter(c=>c.accountNumber===own[0].cashAccountNumber).map(c=>[c.currencyId??'EUR',c.amount]),
+        positions:positions.map((p,i)=>({category:p.category,isin:p.isin,name:instruments[i].shortName,
+          quantity:p.netSize,price:quotes[i].last.price,at:quotes[i].last.time}))}
+    },""" + json.dumps(product) + ")")
+    if data is None:
+        return None
     positions = []
-    for row in rows:
+    for row in data['positions']:
         # Other categories can quote in percent or trade without an ISIN.
         if row['category'] != 'stocksAndETFs' or not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}\d', row['isin']):
             raise ValueError('Unsupported portfolio entry')
@@ -74,17 +93,49 @@ def portfolio():
                               price=format(price.normalize(), 'f'), currency='EUR',
                               value=str((quantity * price).quantize(Decimal('.01'), ROUND_HALF_UP)), value_currency='EUR',
                               quote_date=quoted.isoformat()))
-    if not positions or len({r['isin'] for r in positions}) != len(positions):
+    if len({r['isin'] for r in positions}) != len(positions):
         raise ValueError('Incomplete portfolio')
-    return dict(account=site.TR_ACCOUNT, source='Trade Republic', as_of=datetime.now(timezone.utc).isoformat(),
-                positions=positions)
+    snapshot = dict(account=name, source='Trade Republic', as_of=datetime.now(timezone.utc).isoformat(),
+                    positions=positions)
+    if product == 'DEFAULT':
+        # Its cash account is an account of its own. An empty list would be a failed read.
+        if not positions:
+            raise ValueError('Incomplete portfolio')
+        return snapshot
+    (currency, cash), = data['cash']
+    if currency != 'EUR' or not data['number']:
+        raise ValueError('Unsupported portfolio cash')
+    return snapshot | dict(number=data['number'],
+                           cash=str(Decimal(str(cash)).quantize(Decimal('.01'), ROUND_HALF_UP)))
 
 
-def fetch_pdf(origin, url):
-    """Load a PDF with the session of the page. `url` is a JavaScript expression."""
+def portfolios():
+    """The regular account first, then the Altersvorsorgedepot, which may still be empty."""
+    regular = portfolio('DEFAULT', site.TR_ACCOUNT)
+    if not regular:
+        raise ValueError('Missing securities account')
+    if not site.TR_AVD:
+        return [regular]
+    try:
+        pension = portfolio('TAX_WRAPPER_DE_AVD_TRA', site.TR_AVD)
+        if not pension:
+            raise ValueError('Missing Altersvorsorgedepot')
+    except Exception as error:
+        # Never lose the regular holdings. The previous state ages visibly.
+        print(f'Altersvorsorgedepot deferred ({type(error).__name__})', flush=True)
+        try:
+            known = json.loads(site.INVENTORY.with_name('positions.json').read_text())
+        except FileNotFoundError:
+            known = []
+        return [regular] + [s for s in known if s['account'] == site.TR_AVD]
+    return [regular, pension]
+
+
+def fetch_pdf(path):
+    """Load a PDF with the session of the tab."""
     pdf = base64.b64decode(run(f"""return await page.evaluate(async()=>{{
-      if(location.origin!=={json.dumps(origin)})throw Error('origin')
-      const r=await fetch({url},{{credentials:'include'}})
+      if(location.origin!=={json.dumps(DATA)})throw Error('origin')
+      const r=await fetch({json.dumps(path)},{{signal:AbortSignal.timeout(45000)}})
       if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))throw Error('Statement unavailable')
       const buf=new Uint8Array(await r.arrayBuffer())
       let text='';for(let i=0;i<buf.length;i+=16384)text+=String.fromCharCode(...buf.subarray(i,i+16384))
@@ -93,14 +144,6 @@ def fetch_pdf(origin, url):
     if not pdf.startswith(b'%PDF-'):
         raise ValueError('Invalid Trade Republic statement')
     return pdf
-
-
-def tr_statement(path):
-    """Open a generated PDF like the portal does. Its data service accepts some requests only from its own origin."""
-    open_page(DATA + path)
-    wait("document.contentType==='application/pdf'")
-    pdf = fetch_pdf(DATA, 'location.href')
-    return pdf, pdf_text(pdf)
 
 
 AMOUNT = r'-?\d{1,3}(?:\.\d{3})*,\d{2}'
@@ -212,11 +255,10 @@ def save_details(current, path):
 
 
 def timeline():
-    """The latest and the upcoming cash transactions, as the signed-in portal loads them itself."""
+    """The latest and the upcoming cash transactions, as the portal lists them."""
     return run("return await page.evaluate(async()=>{" + ASK + """
       const list=async name=>{
-        const r=await fetch('https://api.traderepublic.com/api/v2/timeline/'+name,
-          {credentials:'include',signal:AbortSignal.timeout(15000)})
+        const r=await fetch('/api/v2/timeline/'+name,{signal:AbortSignal.timeout(15000)})
         if(!r.ok)throw Error('Timeline unavailable')
         return r.json()
       }
@@ -342,8 +384,7 @@ def interest_statements(entries, iban):
             continue
         if not re.fullmatch(r'[0-9a-f-]{36}', x['id']):
             raise ValueError('Unexpected interest entry')
-        pdf = fetch_pdf('https://app.traderepublic.com', json.dumps(
-            'https://api.traderepublic.com/api/v2/interest-experience/interest/document/' + x['id']))
+        pdf = fetch_pdf('/api/v2/interest-experience/interest/document/' + x['id'])
         text = ' '.join(pdf_text(pdf).split())
         amount = f'{euros(x):,.2f}'.translate(str.maketrans(',.', '.,'))
         if not all(part in text for part in ('ABRECHNUNG ZINSEN', iban, f'{day:%d.%m.%Y}', amount + ' EUR')):
@@ -351,7 +392,7 @@ def interest_statements(entries, iban):
         bank.write(Path(f'{day} Trade Republic Zinsabrechnung.pdf'), pdf, 0o600)
 
 
-def statements(entries, number, snapshot, due_only):
+def statements(entries, number, holdings, due_only):
     """Stage missing statements and describe the bookings that the timeline left open."""
     if entries:
         site.batch_step('documents')
@@ -376,7 +417,8 @@ def statements(entries, number, snapshot, due_only):
     for step, path, label, name in reports:
         try:
             site.batch_step(step)
-            pdf, text = tr_statement(path)
+            pdf = fetch_pdf(path)
+            text = pdf_text(pdf)
             if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
                     or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
                 raise ValueError('Unexpected statement')
@@ -393,68 +435,41 @@ def statements(entries, number, snapshot, due_only):
             bank.write(target, pdf, 0o600)
         if step == 'cash' and iban:
             try:
-                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
+                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in holdings['positions']}),
                              bank.TR_DETAILS)
                 bank.install(None)
             except Exception as error:
                 print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
 
 
-def tr(*, session_only=False, scheduled=False):
+def sign_in():
+    """Sign in on the portal's page. An existing profile can require only the PIN, otherwise one phone login
+    asks for app approval. A missed one pauses scheduled reads."""
     origin = 'https://app.traderepublic.com'
-    site.batch_step('openPortal')
     open_page(origin + '/login')
-    creds = {} if session_only else json.loads(site.TR_LOGIN.read_text())
-    if not session_only and not re.fullmatch(r'\+49\d+', creds['phone']):
+    creds = json.loads(site.TR_LOGIN.read_text())
+    if not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
-    # An existing profile can resume directly or require only the PIN. Otherwise one phone login asks for
-    # app approval. A missed one pauses scheduled reads.
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
     pin = 'input[type=password],input[autocomplete=current-password]'
-    profile = '.appProfileButton'
     challenge = r"""document.querySelector('input[autocomplete=one-time-code]')?.offsetWidth||
           /(?:confirm|approve|verify|bestätig)[^\n]{0,100}\b(?:app|device|gerät)\b/i.test(document.body.innerText)"""
 
-    def login_state(allowed, timeout):
-        inspect = f"""()=>{{
-          if(location.origin!=={json.dumps(origin)})return null
-          return {json.dumps(allowed)}.find(s=>[...document.querySelectorAll(s)].some(
-            e=>e.offsetWidth&&e.offsetHeight&&!e.disabled))||(({challenge})?'approval':null)
-        }}"""
-        wait(f"({inspect})()", timeout)
-        state = run(f"return await page.evaluate({inspect})")
-        if state == 'approval':
-            session.require_owner()
-            if session_only:
-                raise SessionExpired
-            auth('approval-required')
-            site.batch_step('approval')
-            wait("location.origin==='https://app.traderepublic.com'&&document.querySelector('.appProfileButton')", 180)
-            return profile
-        if not state:
-            raise RuntimeError('Unexpected login transition')
-        return state
+    def visible(selector):
+        return f"""(location.origin==={json.dumps(origin)}&&
+          [...document.querySelectorAll({json.dumps(selector)})].some(e=>e.offsetWidth&&e.offsetHeight&&!e.disabled))"""
 
-    for stage, selector, value in [('phone', phone, creds.get('phone', '')[3:]), ('pin', pin, creds.get('pin'))]:
+    for stage, selector, value in [('phone', phone, creds['phone'][3:]), ('pin', pin, creds['pin'])]:
         site.batch_step(stage)
-        current = login_state([profile, phone, pin] if stage == 'phone' else [profile, pin], 45)
-        if current == profile:
-            auth('session' if stage == 'phone' else 'login-confirmed')
-            break
-        if session_only:
-            raise SessionExpired
-        if stage == 'phone' and current == pin:
+        wait(f'{visible(phone)}||{visible(pin)}' if stage == 'phone' else visible(pin), 45)
+        if stage == 'phone' and run(f'return await page.evaluate(()=>{visible(pin)})'):
             continue
-        if current != selector:
-            raise RuntimeError('Unexpected login transition')
         auth(stage)
-        visible = f"""()=>location.origin==={json.dumps(origin)}&&
-          [...document.querySelectorAll({json.dumps(selector)})].some(e=>e.offsetWidth&&e.offsetHeight&&!e.disabled)"""
         # The last PIN digit may submit the form before Enter returns.
         if stage == 'pin':
             session.pending_login().touch(mode=0o600)
         try:
-            run(f"""if(!await page.evaluate({visible}))throw Error('Login changed')
+            run(f"""if(!await page.evaluate(()=>{visible(selector)}))throw Error('Login changed')
                 await page.fill({json.dumps(selector)},{json.dumps(value)})
                 return true""")
         except session.BrowserCommandError as error:
@@ -465,25 +480,44 @@ def tr(*, session_only=False, scheduled=False):
             if stage == 'pin' and error.code in ('covered', 'not_found'):
                 session.pending_login().unlink(missing_ok=True)
             raise
-        run(f"""if(await page.evaluate({visible}))await page.press('Enter')
+        run(f"""if(await page.evaluate(()=>{visible(selector)}))await page.press('Enter')
             return true""")
+    auth('waiting-for-session')
+    # Only the server confirms the login. The page can keep a loading or lock screen in front of a valid session.
+    asked = False
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        try:
+            if signed_in():
+                return
+            # A delay alone is not evidence that the bank requested approval.
+            if not asked and run(f'return await page.evaluate(()=>!!({challenge}))'):
+                asked = True
+                session.require_owner()
+                auth('approval-required')
+                site.batch_step('approval')
+        except RuntimeError:
+            pass  # The page is navigating or the service did not answer.
+        time.sleep(3)
+    raise RuntimeError('tr login was not confirmed')
+
+
+def tr(*, session_only=False, scheduled=False):
+    site.batch_step('openPortal')
+    # Every read uses the data service. The portal's page is only needed to sign in.
+    open_page(DATA + '/api/v1/auth/web/session')
+    if signed_in():
+        auth('session')
+    elif session_only:
+        raise SessionExpired
     else:
-        auth('waiting-for-profile')
-        # A delay alone is not evidence that the bank requested approval.
-        login_state([profile], 180)
+        sign_in()
+        auth('login-confirmed')
+        open_page(DATA + '/api/v1/auth/web/session')
     session.confirmed_login()
-    if not session_only:
-        auth('profile-confirmed')
     site.batch_step('portfolio')
-    # A loading screen can cover the page for several seconds after a fresh login.
-    wait("""(()=>{
-      const button=document.querySelector('.appProfileButton')
-      if(!button?.offsetWidth)return false
-      const r=button.getBoundingClientRect()
-      return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
-    })()""", 45)
-    snapshot = portfolio()
-    save_positions('positions.json', snapshot)
+    snapshots = portfolios()
+    save_snapshots('positions.json', snapshots)
     entries = None
     number = bank.account_number(site.TR_CASH) if site.TR_CASH else None
     if number:
@@ -497,8 +531,8 @@ def tr(*, session_only=False, scheduled=False):
         bank.install(None)
     if not (session_only or scheduled):
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-        statements(entries, number, snapshot, targets)
+        statements(entries, number, snapshots[0], targets)
     elif 'Trade Republic' in site.SCHEDULED_DOCUMENTS:
         missing = scheduled_targets('Trade Republic')
         with scheduled_delivery('Trade Republic', missing):
-            statements(entries, number, snapshot, missing)
+            statements(entries, number, snapshots[0], missing)

@@ -412,6 +412,11 @@ window.bankViews=(()=>{
       row.append(name,price,node('b',valid(r.value)&&r.value_currency?euros(r.value,r.value_currency):'–'))
       panel.append(row)
     }
+    if(valid(depot.cash)&&!query.length){
+      const row=node('div','','holding')
+      row.append(node('strong','Guthaben im Depot'),node('span',''),node('b',euros(depot.cash,'EUR')))
+      panel.append(row)
+    }
     panel.append(node('h2','Depotverlauf · Erfasste Werte'))
     if(!history.length)panel.append(node('p','Keine Depotwerte übermittelt.'))
     const more=button('Ältere Werte anzeigen',appendHistory)

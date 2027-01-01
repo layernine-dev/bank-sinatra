@@ -21,7 +21,7 @@ PATTERNS = {
 PRIVATE = {kind: re.compile(pattern, re.IGNORECASE) for kind, pattern in PATTERNS.items()}
 # Addresses in commit metadata that identify a service or nobody.
 PUBLIC = re.compile(rb'(?i)\bnoreply@(?:anthropic|github)\.com\b|[\w.+-]+@(?:users\.noreply\.github\.com|[\w.-]+\.invalid)\b')
-SITE_BINDINGS = dict.fromkeys('HALL FYRST MILES AMEX AMAZON ADVANZIA SUTOR RAISIN TR_ACCOUNT TR_CASH VR_NAME '
+SITE_BINDINGS = dict.fromkeys('HALL FYRST MILES AMEX AMAZON ADVANZIA SUTOR RAISIN TR_ACCOUNT TR_CASH TR_AVD VR_NAME '
                               'VALUATIONS FINTS_PYTHON WEEKLY_READS STATEMENT_PLAN'.split())
 SITE_BINDINGS.update(BANKS={}, PAGES={}, COMMANDS={}, PUBLIC_URL='', NOTIFY=[], BOT=[],
                      PUBLISH=[], SYNC=[], AMEX_COMMAND=[], GROUP=None, EXTRA_ARCHIVES=[],

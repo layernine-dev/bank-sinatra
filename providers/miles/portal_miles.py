@@ -129,10 +129,12 @@ def mailbox(origin, login, username, password, collect):
     if run("return await page.evaluate(()=>!!document.querySelector('input[name=oneid]'))"):
         auth('login')
         enter('oneid', username)
-        wait(f"document.querySelector('input[name=password]')||{overview}")
+        # The portal may ask for the password or send the BestSign request right after the ID.
+        site.batch_step('bestSign')
+        wait(f"document.querySelector('input[name=password]')||{overview}", 210)
         if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
             enter('password', password)
-        site.batch_step('bestSign')
+            site.batch_step('bestSign')
     else:
         auth('session')
     wait(overview, 210)

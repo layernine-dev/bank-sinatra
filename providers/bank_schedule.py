@@ -67,7 +67,7 @@ def main():
         if paused_readers:
             label = {site.MILES: site.CARD_READER, site.SUTOR: 'Sutor', site.HALL: 'Schwäbisch Hall',
                      site.AMEX: 'Amex', site.AMAZON: 'Amazon Visa',
-                     site.RAISIN: 'Raisin', site.TR_ACCOUNT: 'Trade Republic'}.get(name)
+                     site.RAISIN: 'Raisin', site.TR_ACCOUNT: 'Trade Republic', site.TR_AVD: 'Trade Republic'}.get(name)
             if module == fints_sync:
                 label = site.ACCOUNT_READER
             if label in paused_readers:
@@ -126,6 +126,7 @@ def main():
     plan(site.ADVANZIA, portal_advanzia, weekly='Advanzia')
     plan(site.RAISIN, portal_raisin, weekly='Raisin')
     plan(site.TR_ACCOUNT, portal_trade_republic, weekly='Trade Republic')
+    plan(site.TR_AVD, portal_trade_republic, weekly='Trade Republic')
     plan(site.SUTOR, portal_sutor, reader='sutor')
     plan(site.HALL, portal_schwaebisch, reader='schwaebisch')
     target = site.SCHEDULE_FILE
