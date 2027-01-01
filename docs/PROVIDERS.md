@@ -278,7 +278,8 @@ nor a dry run prevents the first request.
   90 calendar days. Only with explicit owner authorization for possible
   app notifications, set `SCHEDULED_ACCOUNT_HKTAN` alongside `RECENT_CAMT`
   to offer the saved decoupled method (process 4) at login and on account
-  reads. The default is off. Scheduled reads never send a typed TAN. They
+  reads. The default is off. Some banks refuse a login without the
+  method (9340), which pauses the reader. Scheduled reads never send a typed TAN. They
   wait for a requested app approval like the owner batch. A missed approval
   pauses the reader until an owner start. `SCHEDULED_CARD_HKTAN` does the
   same for the card, whose saved state must come from an owner-started read.
@@ -382,9 +383,10 @@ Configure TR_ACCOUNT as the unique portfolio account name and TR_LOGIN as an
 owner-only JSON file containing phone (German international format) and pin
 (strings). Register `portals.py tr` under Trade Republic in the interactive
 batch. Schedule only `portals.py tr --scheduled`, see [automation](MODULES.md#automation-and-approvals).
-The English web portal can require app approval for a PIN login. The reader checks the displayed portfolio total against the position
-values and reads share quantities from each position. The implied price is
-the observed position value divided by shares, dated on the observation day.
+The English web portal can require app approval for a PIN login. The browser is
+only needed to sign in and for statement PDFs. The signed-in page asks the
+portal's own data service for share quantities and the last price on its own venue for each
+position, dated on the day of that price. An unknown kind of holding fails the read.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.

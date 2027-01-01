@@ -109,7 +109,10 @@ def mailbox(origin, login, username, password, collect):
 
     def enter(field, key):
         site.batch_step('mailboxInput')
+        # Without a stored choice the consent banner covers the field. Keep to the necessary cookies.
         wait(f'''(()=>{{
+          const deny=document.querySelector('#usercentrics-root')?.shadowRoot?.querySelector('[data-testid=uc-deny-all-button]')
+          if(deny?.offsetWidth){{deny.click();return false}}
           const input=document.querySelector('input[name={field}]')
           if(!input||input.disabled||!input.offsetWidth)return false
           input.scrollIntoView({{block:"center",behavior:"instant"}})
