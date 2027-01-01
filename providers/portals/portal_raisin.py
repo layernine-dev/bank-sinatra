@@ -6,7 +6,7 @@ import time
 import provider_settings as site
 import portal_session as session
 from amazon import amount
-from portal_session import SessionExpired, auth, PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
+from portal_session import SessionExpired, accept_cookies, auth, PROMPT, REPLY, open_page, prompt, publish, run, submit, wait
 
 
 DATA_AUTH = 'mTAN möglich'
@@ -43,22 +43,6 @@ def mtan():
     raise RuntimeError('Raisin approval expired')
 
 
-def decline_cookies():
-    """Without a stored choice the banner covers the login form. Keep to the necessary cookies."""
-    declined = run("""for(let i=0;i<10;i++){
-      if(await page.evaluate(()=>{
-        const button=document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')
-        if(!button?.offsetWidth)return false
-        button.click()
-        return true
-      }))return true
-      await sleep(500)
-    }
-    return false""")
-    if declined:
-        wait("!document.querySelector('#usercentrics-cmp-ui')?.shadowRoot?.querySelector('button#deny')?.offsetWidth", 10)
-
-
 def raisin(*, session_only=False, scheduled=False):
     origin = 'https://www.raisin.com'
     site.batch_step('openPortal')
@@ -87,7 +71,7 @@ def raisin(*, session_only=False, scheduled=False):
             raise SessionExpired
         if initial == 'form':
             auth('login')
-            decline_cookies()
+            accept_cookies()
             submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password)")
             session.pending_login().touch(mode=0o600)
             submit(origin, """await page.evaluate(()=>{

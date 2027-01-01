@@ -1,7 +1,7 @@
 import base64
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
 import os
 from pathlib import Path
@@ -12,75 +12,69 @@ from zoneinfo import ZoneInfo
 import provider_settings as site
 import portal_session as session
 import bank_transactions as bank
-from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, save_snapshots, select, tabs, wait
+from portal_session import SessionExpired, auth, BOT, open_page, run, save_positions, save_snapshots, wait
+from statement_batch import scheduled_delivery, scheduled_targets
 
 
+DATA = 'https://api.traderepublic.com'
 DATA_AUTH = 'App'
 DOCUMENT_AUTH = 'App'
 
 
+# Ask the portal's own data service with the session of the page. Inserted into the scripts below.
+ASK = """
+      if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
+      const ask=questions=>questions.length?new Promise((resolve,reject)=>{
+        const socket=new WebSocket('wss://api.traderepublic.com'),answers=new Map()
+        const fail=()=>{socket.close();reject(Error('Portal details unavailable'))}
+        const timer=setTimeout(fail,15000)
+        socket.onerror=fail
+        socket.onopen=()=>socket.send('connect 35 '+JSON.stringify(
+          {locale:'en',platformId:'webtrading',clientId:'app.traderepublic.com'}))
+        socket.onmessage=({data})=>{
+          if(data==='connected')return questions.forEach((q,i)=>socket.send(`sub ${i} ${JSON.stringify(q)}`))
+          const answer=/^(\\d+) ([AE]) ([^]*)$/.exec(data)
+          if(!answer)return
+          if(answer[2]==='E')return fail()
+          answers.set(Number(answer[1]),JSON.parse(answer[3]))
+          if(answers.size<questions.length)return
+          clearTimeout(timer)
+          socket.close()
+          resolve(questions.map((_,i)=>answers.get(i)))
+        }
+      }):[]
+"""
+
+
 def portfolio():
-    def number(text):
-        if not re.fullmatch(r'\d+(?:,\d{3})*(?:\.\d+)?', text):
-            raise ValueError('Unexpected portfolio number')
-        return Decimal(text.replace(',', ''))
-
-    def listing():
-        wait("document.querySelector('.portfolioPositionListItem')?.offsetWidth")
-        return run("""return await page.evaluate(()=>{
-          if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
-          const rows=[...document.querySelectorAll('.portfolioPositionListItem')].filter(e=>e.offsetWidth)
-          return {total:document.querySelector('.portfolioHeader__valueSection .typography').innerText.trim(),
-            rows:rows.map(e=>[e.closest('[data-value]').dataset.value,e.querySelector('.list-item__title').innerText,
-              e.querySelector('.list-item__subtitle').innerText])}
-        })""")
-
-    first = listing()
+    """The holdings of the regular securities account, valued like the portal does."""
+    rows = run("return await page.evaluate(async()=>{" + ASK + """
+      const [pairs]=await ask([{type:'accountPairs'}])
+      const own=pairs.accounts.filter(a=>a.productType==='DEFAULT')
+      if(own.length!==1)throw Error('Ambiguous securities account')
+      const [held]=await ask([{type:'compactPortfolioByType',secAccNo:own[0].securitiesAccountNumber}])
+      const positions=held.categories.flatMap(c=>c.positions.map(p=>({category:c.categoryType,...p})))
+      const instruments=await ask(positions.map(p=>({type:'instrument',id:p.isin,jurisdiction:'DE'})))
+      // The portal values holdings with the prices of its own venue.
+      const venue=ids=>ids.includes('TIB')?'TIB':ids[0]
+      const quotes=await ask(positions.map((p,i)=>({type:'ticker',id:p.isin+'.'+venue(instruments[i].exchangeIds)})))
+      return positions.map((p,i)=>({category:p.category,isin:p.isin,name:instruments[i].shortName,
+        quantity:p.netSize,price:quotes[i].last.price,at:quotes[i].last.time}))
+    })""")
     positions = []
-    for key, name, value in first['rows']:
-        if not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}\d-brokerage', key) or not value.startswith('€'):
+    for row in rows:
+        # Other categories can quote in percent or trade without an ISIN.
+        if row['category'] != 'stocksAndETFs' or not re.fullmatch(r'[A-Z]{2}[A-Z0-9]{9}\d', row['isin']):
             raise ValueError('Unsupported portfolio entry')
-        selector = f'[data-value="{key}"] .portfolioPositionListItem'
-        detail = """[...document.querySelectorAll('.list-row__title')].some(
-          e=>e.offsetWidth&&e.innerText.trim()==='Shares')"""
-        back = """document.querySelector('[aria-label=Back]')?.offsetWidth"""
-        wait(f"!({detail})&&document.querySelector({json.dumps(selector)})?.offsetWidth")
-        run(f"await sleep(600);await page.click({json.dumps(selector)});return true")
-        try:
-            wait(detail)
-        except RuntimeError:
-            # Retry a missed click only on the original list, never on a detail screen.
-            retried = run(f"""return await page.evaluate(()=>{{
-              if(location.origin!=='https://app.traderepublic.com'||({detail})||({back}))return false
-              const rows=[...document.querySelectorAll({json.dumps(selector)})].filter(e=>e.offsetWidth)
-              if(rows.length!==1)return false
-              rows[0].click()
-              return true
-            }})""")
-            if retried:
-                print('Portfolio navigation retried from list', flush=True)
-            wait(detail)
-        shares = run("""return await page.evaluate(()=>{
-          const rows=[...document.querySelectorAll('.list-row')].filter(e=>e.offsetWidth&&
-            e.querySelector('.list-row__title')?.innerText.trim()==='Shares')
-          if(rows.length!==1)throw Error('Ambiguous position')
-          return rows[0].innerText.split('\\n').at(-1).trim()
-        })""")
-        quantity = number(shares)
-        amount = number(value[1:])
-        if quantity <= 0:
-            raise ValueError('Missing share quantity')
-        positions.append(dict(isin=key[:12], name=name, quantity=str(quantity),
-                              price=str(amount / quantity), currency='EUR', value=str(amount),
-                              value_currency='EUR', quote_date=date.today().isoformat()))
-        wait(back)
-        run("await page.click('[aria-label=Back]');return true")
-        wait(f"!({detail})")
-        if [r[0] for r in listing()['rows']] != [r[0] for r in first['rows']]:
-            raise ValueError('Portfolio changed during read')
-    if (not positions or len({r['isin'] for r in positions}) != len(positions)
-            or not first['total'].startswith('€')
-            or abs(sum(Decimal(r['value']) for r in positions) - number(first['total'][1:])) > Decimal('.01')):
+        quantity, price = Decimal(row['quantity']), Decimal(row['price'])
+        if not row['name'] or not quantity > 0 or not price > 0:
+            raise ValueError('Incomplete portfolio entry')
+        quoted = datetime.fromtimestamp(row['at'] / 1000, ZoneInfo('Europe/Berlin')).date()
+        positions.append(dict(isin=row['isin'], name=row['name'], quantity=format(quantity.normalize(), 'f'),
+                              price=format(price.normalize(), 'f'), currency='EUR',
+                              value=str((quantity * price).quantize(Decimal('.01'), ROUND_HALF_UP)), value_currency='EUR',
+                              quote_date=quoted.isoformat()))
+    if not positions or len({r['isin'] for r in positions}) != len(positions):
         raise ValueError('Incomplete portfolio')
     return dict(account=site.TR_ACCOUNT, source='Trade Republic', as_of=datetime.now(timezone.utc).isoformat(),
                 positions=positions)
@@ -101,28 +95,12 @@ def fetch_pdf(origin, url):
     return pdf
 
 
-def tr_statement(tab, label):
-    wait(f"[...document.querySelectorAll('body *')].some(e=>e.offsetWidth&&e.innerText?.trim()==={json.dumps(label)})")
-    tr_click(label)
-    create = """()=>{
-      if(location.origin!=='https://app.traderepublic.com')return null
-      const matches=[...document.querySelectorAll('button:enabled,[role=button]')].filter(e=>
-        e.offsetWidth&&e.offsetHeight&&e.getAttribute('aria-disabled')!=='true'&&
-        ['Create','Erstellen'].includes(e.getAttribute('aria-label')||e.innerText?.trim()))
-      return matches.length===1?matches[0]:null
-    }"""
-    wait(f"({create})()", 60)
-    previous = tabs()
-    run("await sleep(700);await page.click('button[aria-label=Create]');return true")
-    select(previous, 'https://api.traderepublic.com')
-    try:
-        wait("document.contentType==='application/pdf'")
-        pdf = fetch_pdf('https://api.traderepublic.com', 'location.href')
-        return pdf, pdf_text(pdf)
-    finally:
-        command('cdp', 'Page.close')
-        command('tab', tab)
-        run("await page.click('[aria-label=Back]');await sleep(700);return true")
+def tr_statement(path):
+    """Open a generated PDF like the portal does. Its data service accepts some requests only from its own origin."""
+    open_page(DATA + path)
+    wait("document.contentType==='application/pdf'")
+    pdf = fetch_pdf(DATA, 'location.href')
+    return pdf, pdf_text(pdf)
 
 
 AMOUNT = r'-?\d{1,3}(?:\.\d{3})*,\d{2}'
@@ -235,33 +213,13 @@ def save_details(current, path):
 
 def timeline():
     """The latest and the upcoming cash transactions, as the signed-in portal loads them itself."""
-    return run("""return await page.evaluate(async()=>{
-      if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
+    return run("return await page.evaluate(async()=>{" + ASK + """
       const list=async name=>{
         const r=await fetch('https://api.traderepublic.com/api/v2/timeline/'+name,
           {credentials:'include',signal:AbortSignal.timeout(15000)})
         if(!r.ok)throw Error('Timeline unavailable')
         return r.json()
       }
-      const ask=questions=>new Promise((resolve,reject)=>{
-        const socket=new WebSocket('wss://api.traderepublic.com'),answers=new Map()
-        const fail=()=>{socket.close();reject(Error('Portal details unavailable'))}
-        const timer=setTimeout(fail,15000)
-        socket.onerror=fail
-        socket.onopen=()=>socket.send('connect 35 '+JSON.stringify(
-          {locale:'en',platformId:'webtrading',clientId:'app.traderepublic.com'}))
-        socket.onmessage=({data})=>{
-          if(data==='connected')return questions.forEach((q,i)=>socket.send(`sub ${i} ${JSON.stringify(q)}`))
-          const answer=/^(\\d+) ([AE]) ([^]*)$/.exec(data)
-          if(!answer)return
-          if(answer[2]==='E')return fail()
-          answers.set(Number(answer[1]),JSON.parse(answer[3]))
-          if(answers.size<questions.length)return
-          clearTimeout(timer)
-          socket.close()
-          resolve(questions.map((_,i)=>answers.get(i)))
-        }
-      })
       const entry=x=>({id:x.id,at:x.timestamp,title:x.title,subtitle:x.subtitle,type:x.eventType,status:x.status,
         cash:x.cashAccountNumber,amount:x.amount?.value,currency:x.amount?.currency})
       const shown=x=>!x.hidden&&!x.deleted&&x.amount
@@ -393,25 +351,64 @@ def interest_statements(entries, iban):
         bank.write(Path(f'{day} Trade Republic Zinsabrechnung.pdf'), pdf, 0o600)
 
 
-def tr_click(label):
-    wait(f"""[...document.querySelectorAll('body *')].some(e=>{{
-      if(!e.offsetWidth||e.innerText?.trim()!=={json.dumps(label)})return false
-      const r=e.getBoundingClientRect()
-      return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
-    }})""")
-    run(f"""await sleep(600);if(await page.evaluate(()=>location.origin)!=='https://app.traderepublic.com')throw Error('origin')
-        await page.click({json.dumps('text=' + label)})
-        return true""")
+def statements(entries, number, snapshot, due_only):
+    """Stage missing statements and describe the bookings that the timeline left open."""
+    if entries:
+        site.batch_step('documents')
+        try:
+            interest_statements(entries, number)
+        except Exception as error:
+            print(f'Interest statements deferred ({type(error).__name__})', flush=True)
+    day = date.today()
+    # Whole months, like the portal's own default: three months back until now.
+    since = f'{day.year - (day.month <= 3)}-{(day.month - 4) % 12 + 1:02}'
+    cash = ('cash', f'/api/v1/banking/consumer/accountstatement/statement?fromDate={since}&toDate={day:%Y-%m}',
+            'Kontoauszug', site.TR_CASH)
+    reports = [('wealth', f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={day}',
+                'Vermögensübersicht', site.TR_ACCOUNT), cash]
+    if due_only is not None:
+        reports = [report for report in reports if report[3] in due_only]
+    # A statement describes the bookings that the timeline left open, even if none is due.
+    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
+    due = {report[0] for report in reports}
+    if iban and 'cash' not in due:
+        reports.append(cash)
+    for step, path, label, name in reports:
+        try:
+            site.batch_step(step)
+            pdf, text = tr_statement(path)
+            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
+                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+                raise ValueError('Unexpected statement')
+        except Exception as error:
+            if step in due:
+                raise
+            # Only descriptions are missing. Holdings and due documents are complete.
+            print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
+            continue
+        if step in due:
+            target = Path(f'{day} Trade Republic {label}.pdf')
+            if target.exists() and target.read_bytes() != pdf:
+                raise ValueError('Conflicting staged Trade Republic statement')
+            bank.write(target, pdf, 0o600)
+        if step == 'cash' and iban:
+            try:
+                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
+                             bank.TR_DETAILS)
+                bank.install(None)
+            except Exception as error:
+                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
 
 
 def tr(*, session_only=False, scheduled=False):
     origin = 'https://app.traderepublic.com'
     site.batch_step('openPortal')
-    tab = open_page(origin + '/login')
+    open_page(origin + '/login')
     creds = {} if session_only else json.loads(site.TR_LOGIN.read_text())
-    if not (scheduled or session_only) and not re.fullmatch(r'\+49\d+', creds['phone']):
+    if not session_only and not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
-    # An existing profile can resume directly or require only the PIN.
+    # An existing profile can resume directly or require only the PIN. Otherwise one phone login asks for
+    # app approval. A missed one pauses scheduled reads.
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
     pin = 'input[type=password],input[autocomplete=current-password]'
     profile = '.appProfileButton'
@@ -444,7 +441,7 @@ def tr(*, session_only=False, scheduled=False):
         if current == profile:
             auth('session' if stage == 'phone' else 'login-confirmed')
             break
-        if session_only or (scheduled and current == phone):
+        if session_only:
             raise SessionExpired
         if stage == 'phone' and current == pin:
             continue
@@ -461,6 +458,10 @@ def tr(*, session_only=False, scheduled=False):
                 await page.fill({json.dumps(selector)},{json.dumps(value)})
                 return true""")
         except session.BrowserCommandError as error:
+            if stage == 'pin' and error.code == 'element_replaced':
+                # The last digit submitted the form and the portal removed the field. Await the
+                # confirmation below. Never enter the PIN twice.
+                continue
             if stage == 'pin' and error.code in ('covered', 'not_found'):
                 session.pending_login().unlink(missing_ok=True)
             raise
@@ -476,12 +477,11 @@ def tr(*, session_only=False, scheduled=False):
     site.batch_step('portfolio')
     # A loading screen can cover the page for several seconds after a fresh login.
     wait("""(()=>{
-      const button=document.querySelector('button[aria-label=Wealth]')
+      const button=document.querySelector('.appProfileButton')
       if(!button?.offsetWidth)return false
       const r=button.getBoundingClientRect()
       return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
     })()""", 45)
-    run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
     entries = None
@@ -495,55 +495,10 @@ def tr(*, session_only=False, scheduled=False):
             print(f'Cash timeline deferred ({type(error).__name__})', flush=True)
     if site.TR_CASH:
         bank.install(None)
-    if session_only or scheduled:
-        return
-    if entries:
-        site.batch_step('documents')
-        try:
-            interest_statements(entries, number)
-        except Exception as error:
-            print(f'Interest statements deferred ({type(error).__name__})', flush=True)
-    day = date.today()
-    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-    cash = ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)
-    reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT), cash]
-    if targets is not None:
-        reports = [report for report in reports if report[3] in targets]
-    # A statement describes the bookings that the timeline left open, even if none is due.
-    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
-    due = {report[0] for report in reports}
-    if iban and 'cash' not in due:
-        reports.append(cash)
-    if not reports:
-        return
-    command('tab', tab)
-    run("await page.press('Escape');await sleep(650);return true")
-    for step, control, label, name in reports:
-        try:
-            if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
-                site.batch_step('statementMenu')
-                run("await page.click('.appProfileButton');return true")
-                tr_click('Statements')
-            site.batch_step(step)
-            pdf, text = tr_statement(tab, control)
-            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
-                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
-                raise ValueError('Unexpected statement')
-        except Exception as error:
-            if step in due:
-                raise
-            # Only descriptions are missing. Holdings and due documents are complete.
-            print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
-            continue
-        if step in due:
-            target = Path(f'{day} Trade Republic {label}.pdf')
-            if target.exists() and target.read_bytes() != pdf:
-                raise ValueError('Conflicting staged Trade Republic statement')
-            bank.write(target, pdf, 0o600)
-        if step == 'cash' and iban:
-            try:
-                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
-                             bank.TR_DETAILS)
-                bank.install(None)
-            except Exception as error:
-                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
+    if not (session_only or scheduled):
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        statements(entries, number, snapshot, targets)
+    elif 'Trade Republic' in site.SCHEDULED_DOCUMENTS:
+        missing = scheduled_targets('Trade Republic')
+        with scheduled_delivery('Trade Republic', missing):
+            statements(entries, number, snapshot, missing)

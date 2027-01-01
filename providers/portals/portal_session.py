@@ -95,6 +95,30 @@ class PortalMaintenance(Exception):
     """The provider announces on its own page that the login is switched off until a date not yet passed."""
 
 
+# The visible button that accepts every cookie in the consent banners of the portals.
+CONSENT = """[['#usercentrics-root','[data-testid=uc-accept-all-button]'],['#usercentrics-cmp-ui','button#accept'],
+  ['body','#ppms_cm_agree-to-all']].map(([host,button])=>{
+    const root=document.querySelector(host)
+    return (root?.shadowRoot||root)?.querySelector(button)
+  }).find(button=>button?.offsetWidth)"""
+
+
+def accept_cookies():
+    """Without a stored choice a banner covers the login form. Accept everything, so that the portal can
+    recognize the browser. The choice is stored with the profile."""
+    accepted = run(f"""for(let i=0;i<10;i++){{
+      if(await page.evaluate(()=>{{
+        const button={CONSENT}
+        button?.click()
+        return !!button
+      }}))return true
+      await sleep(500)
+    }}
+    return false""")
+    if accepted:
+        wait(f'!({CONSENT})', 10)
+
+
 def pending_login():
     return site.STATE.with_name(provider + '-login-pending')
 

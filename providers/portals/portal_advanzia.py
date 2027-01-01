@@ -7,7 +7,7 @@ import time
 import provider_settings as site
 import portal_session as session
 from amazon import MONTHS, amount
-from portal_session import SessionExpired, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
+from portal_session import SessionExpired, accept_cookies, auth, BOT, PROMPT, download, open_page, prompt, publish, run, submit, wait
 
 
 DATA_AUTH = 'App'
@@ -70,6 +70,7 @@ def advanzia(*, session_only=False):
         raise SessionExpired
     else:
         auth('login')
+        accept_cookies()
         submit(origin, "await page.fill('#username',$user);await page.fill('#password',$password);await page.press('Enter')")
     try:
         wait("document.body.innerText.includes('Authentifizierung über App')||location.hostname==='mein.gebuhrenfrei.com'")
