@@ -346,7 +346,7 @@ def planned_payments(entries, accounts, iban):
         contribution = x['type'] == 'AVD_CONTRIBUTION_PLAN_EXECUTION'
         orders[bank.banking_ledger.account_key(payers[0])].append(dict(
             execution_date=booking_day(x).isoformat(), amount=str(-amount), currency='EUR', recipient=x['title'],
-            purpose='Beitrag' if contribution else x['subtitle'] or ''))
+            purpose='Beitrag' if contribution else x['subtitle'] or '', transfer=contribution))
     print(f'Planned payments: {sum(map(len, orders.values()))}, skipped: {skipped}', flush=True)
     return [dict(account_key=key, as_of=stamp, source='Portal', booking_text='Geplante Zahlung', orders=rows)
             for key, rows in orders.items()]

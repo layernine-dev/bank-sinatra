@@ -109,7 +109,8 @@ def scheduled_orders(snapshot):
             raise ValueError
         orders.append(dict(execution_date=date.fromisoformat(order['execution_date']).isoformat(),
                            amount=format(amount, '.2f'), currency='EUR', recipient=order['recipient'],
-                           purpose=order['purpose'], **origin))
+                           purpose=order['purpose'], **origin,
+                           **({'transfer': True} if order.get('transfer') is True else {})))
     return dict(account_key=snapshot['account_key'], as_of=snapshot['as_of'], orders=orders)
 
 
