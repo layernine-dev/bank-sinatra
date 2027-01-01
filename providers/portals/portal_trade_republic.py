@@ -1,15 +1,18 @@
 import base64
-from datetime import date, datetime, timezone
+from collections import defaultdict
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+from zoneinfo import ZoneInfo
+
 import provider_settings as site
 import portal_session as session
 import bank_transactions as bank
-from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, select, tabs, wait
+from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, save_snapshots, select, tabs, wait
 
 
 DATA_AUTH = 'App'
@@ -83,6 +86,21 @@ def portfolio():
                 positions=positions)
 
 
+def fetch_pdf(origin, url):
+    """Load a PDF with the session of the page. `url` is a JavaScript expression."""
+    pdf = base64.b64decode(run(f"""return await page.evaluate(async()=>{{
+      if(location.origin!=={json.dumps(origin)})throw Error('origin')
+      const r=await fetch({url},{{credentials:'include'}})
+      if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))throw Error('Statement unavailable')
+      const buf=new Uint8Array(await r.arrayBuffer())
+      let text='';for(let i=0;i<buf.length;i+=16384)text+=String.fromCharCode(...buf.subarray(i,i+16384))
+      return btoa(text)
+    }})"""), validate=True)
+    if not pdf.startswith(b'%PDF-'):
+        raise ValueError('Invalid Trade Republic statement')
+    return pdf
+
+
 def tr_statement(tab, label):
     wait(f"[...document.querySelectorAll('body *')].some(e=>e.offsetWidth&&e.innerText?.trim()==={json.dumps(label)})")
     tr_click(label)
@@ -99,19 +117,8 @@ def tr_statement(tab, label):
     select(previous, 'https://api.traderepublic.com')
     try:
         wait("document.contentType==='application/pdf'")
-        pdf = base64.b64decode(run("""return await page.evaluate(async()=>{
-          if(location.origin!=='https://api.traderepublic.com')throw Error('origin')
-          const r=await fetch(location.href,{credentials:'include'})
-          if(!r.ok||!r.headers.get('content-type')?.includes('application/pdf'))throw Error('Statement unavailable')
-          const buf=new Uint8Array(await r.arrayBuffer())
-          let text='';for(let i=0;i<buf.length;i+=16384)text+=String.fromCharCode(...buf.subarray(i,i+16384))
-          return btoa(text)
-        })"""), validate=True)
-        if not pdf.startswith(b'%PDF-'):
-            raise ValueError('Invalid Trade Republic statement')
-        text = subprocess.check_output(BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
-                                       stderr=subprocess.DEVNULL, cwd='/var/tmp', timeout=30).decode()
-        return pdf, text
+        pdf = fetch_pdf('https://api.traderepublic.com', 'location.href')
+        return pdf, pdf_text(pdf)
     finally:
         command('cdp', 'Page.close')
         command('tab', tab)
@@ -212,11 +219,9 @@ def statement_details(text, iban, names):
     return dict(number=iban, since=since.isoformat(), until=until.isoformat(), bookings=result)
 
 
-def save_details(text, iban, names):
-    """Keep the descriptions of earlier periods and publish. Never log booking text."""
-    current = statement_details(text, iban, names)
-    path = bank.TR_DETAILS
-    prior = bank.tr_details(iban)
+def save_details(current, path):
+    """Keep the descriptions of earlier periods. Never log booking text."""
+    prior = bank.tr_details(current['number'], path)
     if prior:
         current['bookings'] += [r for r in prior['bookings']
                                 if not current['since'] <= r['booking_date'] <= current['until']]
@@ -225,8 +230,167 @@ def save_details(text, iban, names):
         current['since'] = min(current['since'], prior['since'])
     path.parent.mkdir(mode=0o700, exist_ok=True)
     bank.write(path, bank.encode(current).encode(), 0o600)
-    print(f"{len(current['bookings'])} statement bookings", flush=True)
-    bank.install(None)
+    print(f"{len(current['bookings'])} described bookings in {path.name}", flush=True)
+
+
+def timeline():
+    """The latest and the upcoming cash transactions, as the signed-in portal loads them itself."""
+    return run("""return await page.evaluate(async()=>{
+      if(location.origin!=='https://app.traderepublic.com')throw Error('origin')
+      const list=async name=>{
+        const r=await fetch('https://api.traderepublic.com/api/v2/timeline/'+name,
+          {credentials:'include',signal:AbortSignal.timeout(15000)})
+        if(!r.ok)throw Error('Timeline unavailable')
+        return r.json()
+      }
+      const ask=questions=>new Promise((resolve,reject)=>{
+        const socket=new WebSocket('wss://api.traderepublic.com'),answers=new Map()
+        const fail=()=>{socket.close();reject(Error('Portal details unavailable'))}
+        const timer=setTimeout(fail,15000)
+        socket.onerror=fail
+        socket.onopen=()=>socket.send('connect 35 '+JSON.stringify(
+          {locale:'en',platformId:'webtrading',clientId:'app.traderepublic.com'}))
+        socket.onmessage=({data})=>{
+          if(data==='connected')return questions.forEach((q,i)=>socket.send(`sub ${i} ${JSON.stringify(q)}`))
+          const answer=/^(\\d+) ([AE]) ([^]*)$/.exec(data)
+          if(!answer)return
+          if(answer[2]==='E')return fail()
+          answers.set(Number(answer[1]),JSON.parse(answer[3]))
+          if(answers.size<questions.length)return
+          clearTimeout(timer)
+          socket.close()
+          resolve(questions.map((_,i)=>answers.get(i)))
+        }
+      })
+      const entry=x=>({id:x.id,at:x.timestamp,title:x.title,subtitle:x.subtitle,type:x.eventType,status:x.status,
+        cash:x.cashAccountNumber,amount:x.amount?.value,currency:x.amount?.currency})
+      const shown=x=>!x.hidden&&!x.deleted&&x.amount
+      const [done,next]=await Promise.all([list('transactions'),list('upcoming-transactions')])
+      const upcoming=next.items.filter(shown)
+      const [pairs,...details]=await ask([{type:'accountPairs'},
+        ...upcoming.map(x=>({type:'timelineDetailV2',id:x.id}))])
+      return {more:!!done.cursors?.after,done:done.items.filter(shown).map(entry),
+        accounts:pairs.accounts.map(a=>[a.securitiesAccountNumber,a.cashAccountNumber,a.productType]),
+        upcoming:upcoming.map((x,i)=>({...entry(x),payment:details[i].sections.filter(s=>s.type==='table')
+          .flatMap(s=>s.data).find(r=>r.title==='Payment')?.detail?.text??null}))}
+    })""")
+
+
+def booking_day(item):
+    return datetime.fromisoformat(item['at']).astimezone(ZoneInfo('Europe/Berlin')).date()
+
+
+def euros(item):
+    amount = Decimal(str(item['amount']))
+    if item['currency'] != 'EUR' or not amount or amount != amount.quantize(Decimal('.01')):
+        raise ValueError('Unexpected timeline amount')
+    return amount.quantize(Decimal('.01'))
+
+
+def cash_entries(entries, iban):
+    """Executed transactions of this cash account. Other products have a cash account of their own."""
+    cash, = (cash for securities, cash, product in entries['accounts']
+             if product == 'DEFAULT' and iban.endswith(securities))
+    return [x for x in entries['done'] if x['cash'] == cash and x['status'] == 'EXECUTED']
+
+
+def timeline_details(entries, iban):
+    """Descriptions for the cash feed. An unknown event keeps its place without a description."""
+    rows = [(booking_day(x), euros(x), x) for x in cash_entries(entries, iban)]
+    if not rows:
+        return None
+    since = min(day for day, _, _ in rows)
+    if entries['more']:
+        # The list can end within its oldest day.
+        since += timedelta(days=1)
+    dividends = {(day, x['title'], amount) for day, amount, x in rows if x['type'] == 'SSP_CORPORATE_ACTION_CASH'}
+    result = []
+
+    def add(day, amount, **text):
+        if day >= since:
+            result.append(dict(booking_date=day.isoformat(), amount=str(amount), currency='EUR', **text))
+
+    for day, amount, x in rows:
+        kind, name = x['type'], x['title']
+        if kind == 'INTEREST_PAYOUT' and amount > 0:
+            add(day, amount, name='Zinsen', purpose='Zinsen')
+        elif kind == 'SSP_CORPORATE_ACTION_CASH' and x['subtitle'] == 'Cash dividend' and amount > 0:
+            add(day, amount, name=name, purpose=f'Dividende · {name}')
+        elif kind == 'DIVIDEND_REINVESTMENT_TRADE_EXECUTED' and amount < 0:
+            add(day, amount, name=name, purpose=f'Wiederanlage Dividende · {name}')
+            # The portal shows one entry for the dividend and its reinvestment. The account has two bookings.
+            if (day, name, -amount) not in dividends:
+                add(day, -amount, name=name, purpose=f'Dividende · {name}')
+        elif kind == 'TRADING_TRADE_EXECUTED':
+            add(day, amount, name=name, purpose=f"{'Verkauf' if amount > 0 else 'Kauf'} · {name}")
+        elif kind == 'BANK_TRANSACTION_INCOMING' and amount > 0:
+            add(day, amount, name=name, purpose='Überweisung')
+        else:
+            add(day, amount)
+    return dict(number=iban, since=since.isoformat(), until=date.today().isoformat(), bookings=result)
+
+
+def planned_payments(entries, accounts, iban):
+    """Upcoming debits by the account that pays them. The portal names another bank's account by its last digits."""
+    stamp = datetime.now(timezone.utc).isoformat()
+    orders = defaultdict(list)
+    skipped = 0
+    for x in entries['upcoming']:
+        amount = euros(x)
+        ending = re.search(r'(\d{4})\s*$', x['payment'] or '')
+        payers = [a for a in accounts if not a['portfolio'] and 'Gelöscht' not in a['group']
+                  and (a['number'].endswith(ending[1]) if ending else a['number'] == iban and not x['payment'])]
+        if x['status'] != 'PENDING' or amount > 0 or len(payers) != 1:
+            skipped += 1
+            continue
+        contribution = x['type'] == 'AVD_CONTRIBUTION_PLAN_EXECUTION'
+        orders[bank.banking_ledger.account_key(payers[0])].append(dict(
+            execution_date=booking_day(x).isoformat(), amount=str(-amount), currency='EUR', recipient=x['title'],
+            purpose='Beitrag' if contribution else x['subtitle'] or ''))
+    print(f'Planned payments: {sum(map(len, orders.values()))}, skipped: {skipped}', flush=True)
+    return [dict(account_key=key, as_of=stamp, source='Portal', booking_text='Geplante Zahlung', orders=rows)
+            for key, rows in orders.items()]
+
+
+def save_timeline(iban):
+    """Publish planned payments and keep descriptions. The caller publishes the bookings."""
+    entries = timeline()
+    accounts = [json.loads(line) for line in bank.lines(bank.current()[bank.ACCOUNTS])]
+    save_snapshots('planned-payments.json', planned_payments(entries, accounts, iban))
+    if details := timeline_details(entries, iban):
+        save_details(details, bank.TR_TIMELINE)
+    return entries
+
+
+def pdf_text(pdf):
+    return subprocess.check_output(BOT + [site.PDFTEXT, '-layout', '-', '-'], input=pdf,
+                                   stderr=subprocess.DEVNULL, cwd='/var/tmp', timeout=30).decode()
+
+
+def interest_received(day):
+    """A statement filed by hand counts under any name with this day and bank."""
+    for folder in (Path(), site.INBOX, site.ARCHIVE / str(day.year)):
+        for path in folder.glob(f'{day} Trade Republic *.pdf'):
+            if 'Zinsabrechnung' in path.name or 'ABRECHNUNG ZINSEN' in ' '.join(pdf_text(path.read_bytes()).split()):
+                return True
+    return False
+
+
+def interest_statements(entries, iban):
+    """Stage the interest statements that the archive lacks."""
+    for x in cash_entries(entries, iban):
+        day = booking_day(x)
+        if x['type'] != 'INTEREST_PAYOUT' or interest_received(day):
+            continue
+        if not re.fullmatch(r'[0-9a-f-]{36}', x['id']):
+            raise ValueError('Unexpected interest entry')
+        pdf = fetch_pdf('https://app.traderepublic.com', json.dumps(
+            'https://api.traderepublic.com/api/v2/interest-experience/interest/document/' + x['id']))
+        text = ' '.join(pdf_text(pdf).split())
+        amount = f'{euros(x):,.2f}'.translate(str.maketrans(',.', '.,'))
+        if not all(part in text for part in ('ABRECHNUNG ZINSEN', iban, f'{day:%d.%m.%Y}', amount + ' EUR')):
+            raise ValueError('Unexpected interest statement')
+        bank.write(Path(f'{day} Trade Republic Zinsabrechnung.pdf'), pdf, 0o600)
 
 
 def tr_click(label):
@@ -314,17 +478,32 @@ def tr(*, session_only=False, scheduled=False):
     run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
+    entries = None
+    number = bank.account_number(site.TR_CASH) if site.TR_CASH else None
+    if number:
+        site.batch_step('transactions')
+        try:
+            entries = save_timeline(number)
+        except Exception as error:
+            # The holdings are complete. The cash feed stays valid without descriptions.
+            print(f'Cash timeline deferred ({type(error).__name__})', flush=True)
     if site.TR_CASH:
         bank.install(None)
     if session_only or scheduled:
         return
+    if entries:
+        site.batch_step('documents')
+        try:
+            interest_statements(entries, number)
+        except Exception as error:
+            print(f'Interest statements deferred ({type(error).__name__})', flush=True)
     day = date.today()
     targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
     cash = ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)
     reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT), cash]
     if targets is not None:
         reports = [report for report in reports if report[3] in targets]
-    # The cash feed has no descriptions. A statement supplies them, even if none is due.
+    # A statement describes the bookings that the timeline left open, even if none is due.
     iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
     due = {report[0] for report in reports}
     if iban and 'cash' not in due:
@@ -357,6 +536,8 @@ def tr(*, session_only=False, scheduled=False):
             bank.write(target, pdf, 0o600)
         if step == 'cash' and iban:
             try:
-                save_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']})
+                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
+                             bank.TR_DETAILS)
+                bank.install(None)
             except Exception as error:
                 print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)

@@ -32,8 +32,9 @@ account-specific settings private to the installation.
 
 ## Verify cash descriptions and categories
 
-The cash feed can omit both name and purpose. The next owner-started read
-fills them from the cash statement, see the provider guide. Use the steps
+The cash feed can omit both name and purpose. The next portal read fills them
+from the portal's transaction list, an owner-started one also from the cash
+statement, see the provider guide. Use the steps
 below only for bookings that remain without a description afterwards.
 Check for missing descriptions separately from missing categories.
 

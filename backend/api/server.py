@@ -74,28 +74,43 @@ def report(name, default):
 
 
 
-def scheduled_report():
-    try:
-        snapshot = report('BANK_DKB_ORDERS', None)
-        if not snapshot:
-            return None
-        if (not isinstance(snapshot['account_key'], str) or not isinstance(snapshot['orders'], list)
-                or not datetime.fromisoformat(snapshot['as_of']).tzinfo):
+def scheduled_reports():
+    """Planned payments by account. One account can have orders from its bank and from a portal."""
+    result = {}
+    for name, label in [('BANK_DKB_ORDERS', 'transfers'), ('BANK_PLANNED', 'payments')]:
+        try:
+            content = report(name, None) or []
+            snapshots = [scheduled_orders(s) for s in ([content] if isinstance(content, dict) else content)]
+        except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
+            print(f'Scheduled {label} unavailable', file=sys.stderr)
+            continue
+        for snapshot in snapshots:
+            known = result.setdefault(snapshot['account_key'], dict(snapshot, orders=[]))
+            known['orders'].extend(snapshot['orders'])
+    return list(result.values())
+
+
+def scheduled_orders(snapshot):
+    if (not isinstance(snapshot['account_key'], str) or not isinstance(snapshot['orders'], list)
+            or not datetime.fromisoformat(snapshot['as_of']).tzinfo):
+        raise ValueError
+    # Orders read elsewhere than from the paying bank carry their own origin and time.
+    origin = {k: snapshot[k] for k in ('source', 'booking_text') if k in snapshot}
+    if not all(isinstance(v, str) for v in origin.values()):
+        raise ValueError
+    if origin:
+        origin['as_of'] = snapshot['as_of']
+    orders = []
+    for order in snapshot['orders']:
+        amount = Decimal(order['amount'])
+        if (not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal('.01'))
+                or order['currency'] != 'EUR' or not isinstance(order['recipient'], str)
+                or not isinstance(order['purpose'], str)):
             raise ValueError
-        orders = []
-        for order in snapshot['orders']:
-            amount = Decimal(order['amount'])
-            if (not amount.is_finite() or amount <= 0 or amount != amount.quantize(Decimal('.01'))
-                    or order['currency'] != 'EUR' or not isinstance(order['recipient'], str)
-                    or not isinstance(order['purpose'], str)):
-                raise ValueError
-            orders.append(dict(execution_date=date.fromisoformat(order['execution_date']).isoformat(),
-                               amount=format(amount, '.2f'), currency='EUR', recipient=order['recipient'],
-                               purpose=order['purpose']))
-        return dict(account_key=snapshot['account_key'], as_of=snapshot['as_of'], orders=orders)
-    except (OSError, KeyError, TypeError, ValueError, ArithmeticError):
-        print('Scheduled transfers unavailable', file=sys.stderr)
-        return None
+        orders.append(dict(execution_date=date.fromisoformat(order['execution_date']).isoformat(),
+                           amount=format(amount, '.2f'), currency='EUR', recipient=order['recipient'],
+                           purpose=order['purpose'], **origin))
+    return dict(account_key=snapshot['account_key'], as_of=snapshot['as_of'], orders=orders)
 
 
 def audit_report():
@@ -175,7 +190,7 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         paths = [path for path in index.categories(db) + paths if tuple(path) not in retired] + [r['category'] for r in ordered]
         paths = [parents.get(tuple(c), c) for c in paths]
         cards = report('BANK_CARDS', None)
-        scheduled = scheduled_report()
+        scheduled = scheduled_reports()
         data = load(folder, year, current, extra_categories=paths, reader=index.reader(db),
                     scheduled=scheduled, cards=cards, owner_rules=ordered, profiles=profiles,
                     retired_categories=retired, merged_categories=parents,
@@ -187,9 +202,10 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
         assigned = set()
         groups = []
         accounts_by_key = {a['account_key']: a for a in data['accounts']}
-        if scheduled and scheduled['account_key'] in accounts_by_key:
-            accounts_by_key[scheduled['account_key']]['scheduled_transfers'] = dict(
-                as_of=scheduled['as_of'], orders=scheduled['orders'])
+        for snapshot in scheduled:
+            if snapshot['account_key'] in accounts_by_key:
+                accounts_by_key[snapshot['account_key']]['scheduled_transfers'] = dict(
+                    as_of=snapshot['as_of'], orders=snapshot['orders'])
         for profile in profiles:
             if not profile['name'].strip():
                 raise ValueError('Invalid profile name')
@@ -305,7 +321,7 @@ def input_stamps():
     paths = [choices, preferences, Path(os.getenv('BANK_REFERENCE', state / 'reference.json')),
              *sorted((state / 'positions').glob('*.json'))]
     paths.extend(Path(os.environ[k]) for k in ('BANK_VALUATIONS', 'PAYPAL_WINDOW', 'BANK_CARDS') if os.getenv(k))
-    optional = {Path(os.environ[k]) for k in ('BANK_AUDIT', 'BANK_DKB_ORDERS') if os.getenv(k)}
+    optional = {Path(os.environ[k]) for k in ('BANK_AUDIT', 'BANK_DKB_ORDERS', 'BANK_PLANNED') if os.getenv(k)}
     optional.update(Path(p) for p in os.getenv('BANK_HOLDINGS', '').split(os.pathsep) if p)
     stamps = {}
     for path in [*paths, *optional]:

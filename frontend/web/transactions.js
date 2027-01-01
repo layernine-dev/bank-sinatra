@@ -256,9 +256,9 @@ function plannedTransfers(today=bankDay.format()){
     if(!snapshot||account&&!isCurrentAccount(a))continue
     for(const [i,t] of snapshot.orders.entries()){
       if(t.execution_date<today)continue
-      rows.push({...t,planned:true,as_of:snapshot.as_of,booked:false,category:t.category||[],source:'FinTS',
+      rows.push({...t,planned:true,as_of:t.as_of||snapshot.as_of,booked:false,category:t.category||[],source:t.source||'FinTS',
         key:t.key&&!t.ambiguous?t.key:'unassigned:'+a.account_key+':'+i,account:a.name,account_key:a.account_key,
-        booking_date:t.execution_date,name:t.recipient,purpose:t.purpose,booking_text:'Terminüberweisung',
+        booking_date:t.execution_date,name:t.recipient,purpose:t.purpose,booking_text:t.booking_text||'Terminüberweisung',
         amount:'-'+t.amount,currency:t.currency})
     }
   }
@@ -359,7 +359,7 @@ function filterRows(held){
   else if(!result.length)listStatus=noMatch?'Keine passenden Buchungen':'Noch keine Buchungen vorhanden'
   else listStatus=[
     selectable&&counted(selectable,'Buchung','Buchungen'),
-    plannedCount&&counted(plannedCount,'Terminüberweisung','Terminüberweisungen'),
+    plannedCount&&counted(plannedCount,'geplante Buchung','geplante Buchungen'),
     proposals&&counted(proposals,'Kategorievorschlag','Kategorievorschläge'),
     observations&&counted(observations,'PayPal-Nachweis','PayPal-Nachweise'),
     summaries&&counted(summaries,'Kartenabrechnung','Kartenabrechnungen')+' nicht mitgezählt'
@@ -627,7 +627,7 @@ function mount(i){
     copyRows([r])
   })
   copy.className='copyRow'
-  copy.title=r.planned?'Terminüberweisung kopieren':'Buchung kopieren (Strg/⌘ + C)'
+  copy.title=r.planned?'Geplante Buchung kopieren':'Buchung kopieren (Strg/⌘ + C)'
   copy.setAttribute('aria-label',copy.title)
   copy.tabIndex=-1
   cell.append(copy)

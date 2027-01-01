@@ -39,6 +39,7 @@ MILES = STORE / 'miles' / 'window.json'
 AMEX = STORE / 'amex' / 'window.json'
 AMAZON = STORE / 'amazon' / 'window.json'
 TR_DETAILS = STORE / 'tr' / 'details.json'
+TR_TIMELINE = STORE / 'tr' / 'timeline.json'
 TR_PLACEHOLDER = 'Trade Republic · Buchung ohne Verwendungszweck'
 
 
@@ -1058,10 +1059,10 @@ def merge_linked(rows: list[str], accounts: list[str], existing: dict[str, str],
     return categories
 
 
-def tr_details(iban=None):
-    """The descriptions read from cash statements, optionally only for this account."""
+def tr_details(iban=None, path=TR_DETAILS):
+    """The descriptions read from cash statements or the portal, optionally only for this account."""
     try:
-        details = json.loads(TR_DETAILS.read_text(encoding='utf-8'))
+        details = json.loads(path.read_text(encoding='utf-8'))
     except FileNotFoundError:
         return None
     return details if iban in (None, details['number']) else None
@@ -1071,13 +1072,19 @@ def undescribed(row):
     return str(row['id']).startswith('tr:') and not row.get('name') and row.get('purpose') == TR_PLACEHOLDER
 
 
+def account_number(name, content=None):
+    """The number of a uniquely named account in the export."""
+    content = current() if content is None else content
+    numbers = {a['number'] for a in map(json.loads, lines(content.get(ACCOUNTS, ''))) if a['name'] == name}
+    return numbers.pop() if len(numbers) == 1 else None
+
+
 def tr_undescribed(name):
     """The account number if bookings lack a description that no statement read has covered yet."""
     content = current()
-    numbers = {a['number'] for a in map(json.loads, lines(content.get(ACCOUNTS, ''))) if a['name'] == name}
-    if len(numbers) != 1:
+    iban = account_number(name, content)
+    if not iban:
         return None
-    iban, = numbers
     # A statement can miss later bookings of its last day.
     since = (tr_details(iban) or {}).get('until', '')
     if any(row['account_number'] == iban and row['booking_date'] >= since and undescribed(row)
@@ -1087,14 +1094,17 @@ def tr_undescribed(name):
 
 
 def describe(records):
-    """Fill in bookings without any text from the account's statement.
+    """Fill in bookings without any text from the account's statement, then from the portal's list.
 
     A day and signed amount must have the same number of bookings in both sources and a
     single description. The key, category and existing texts stay as they are.
     """
-    details = tr_details()
-    if not details:
-        return
+    for details in (tr_details(), tr_details(path=TR_TIMELINE)):
+        if details:
+            describe_from(details, records)
+
+
+def describe_from(details, records):
     reported, published = defaultdict(list), defaultdict(list)
     for item in details['bookings']:
         reported[item['booking_date'], Decimal(item['amount']), item['currency']].append(item)
