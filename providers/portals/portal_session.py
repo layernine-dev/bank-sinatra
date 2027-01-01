@@ -91,6 +91,10 @@ class SessionExpired(Exception):
     """The portal needs an owner-started login."""
 
 
+class PortalMaintenance(Exception):
+    """The provider announces on its own page that the login is switched off until a date not yet passed."""
+
+
 def pending_login():
     return site.STATE.with_name(provider + '-login-pending')
 
