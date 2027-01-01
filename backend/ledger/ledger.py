@@ -311,7 +311,7 @@ def categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, 
         row = dict(id=None, planned=True, booked=False, account=account['name'], account_number=account['number'],
                    booking_date=order['execution_date'], name=order['recipient'], purpose=order['purpose'],
                    booking_text=order.get('booking_text', 'Terminüberweisung'), amount=-Decimal(order['amount']), currency=order['currency'],
-                   category=[])
+                   category=['Umbuchungen'] if order.get('transfer') else [])
         row['key'] = planned_key(snapshot['account_key'], row['booking_date'], row)
         rows.append(row)
     counts = Counter(r['key'] for r in rows)

@@ -401,6 +401,8 @@ Upcoming debits are written to `planned-payments.json` next to `INVENTORY`. Set
 that pays it: the portal names another bank's account by its last four digits,
 which must match exactly one account in the export. Otherwise the payment is
 skipped and counted in the log. Each successful read replaces the file.
+Contributions to the owner's Altersvorsorgedepot are marked as transfers.
+A manual category still takes precedence.
 
 An owner-started read also stages `DATE Trade Republic Zinsabrechnung.pdf` for
 every listed interest payment without a statement in `INBOX` or `ARCHIVE`.

@@ -346,7 +346,7 @@ def planned_payments(entries, accounts, iban):
         contribution = x['type'] == 'AVD_CONTRIBUTION_PLAN_EXECUTION'
         orders[bank.banking_ledger.account_key(payers[0])].append(dict(
             execution_date=booking_day(x).isoformat(), amount=str(-amount), currency='EUR', recipient=x['title'],
-            purpose='Beitrag' if contribution else x['subtitle'] or ''))
+            purpose='Beitrag' if contribution else x['subtitle'] or '', transfer=contribution))
     print(f'Planned payments: {sum(map(len, orders.values()))}, skipped: {skipped}', flush=True)
     return [dict(account_key=key, as_of=stamp, source='Portal', booking_text='Geplante Zahlung', orders=rows)
             for key, rows in orders.items()]
@@ -474,7 +474,13 @@ def tr(*, session_only=False, scheduled=False):
     if not session_only:
         auth('profile-confirmed')
     site.batch_step('portfolio')
-    wait("document.querySelector('button[aria-label=Wealth]')?.offsetWidth")
+    # A loading screen can cover the page for several seconds after a fresh login.
+    wait("""(()=>{
+      const button=document.querySelector('button[aria-label=Wealth]')
+      if(!button?.offsetWidth)return false
+      const r=button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
+    })()""", 45)
     run("await sleep(700);await page.click('button[aria-label=Wealth]');return true")
     snapshot = portfolio()
     save_positions('positions.json', snapshot)
