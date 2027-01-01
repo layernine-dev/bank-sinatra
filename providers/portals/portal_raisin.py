@@ -76,12 +76,20 @@ def raisin(*, session_only=False, scheduled=False):
       if(visible('{otp}'))return 'sms'
       if([...document.querySelectorAll('form [role=alert],.invalid-feedback')].some(e=>e.offsetWidth&&e.innerText.trim()))return 'rejected'
       if(visible('iframe[src*=captcha]'))return 'captcha'
-      if(visible('#username')&&visible('#password'))return 'form'
+      if(visible('#username')&&visible('#password')){{
+        // The page shows its form for a moment while it renews a session it still holds.
+        const held=JSON.parse(localStorage.auth_token||'null')?.refresh_token?.split('.')[1]
+        return held&&JSON.parse(atob(held.replace(/-/g,'+').replace(/_/g,'/'))).exp>Date.now()/1000?'renewing':'form'
+      }}
       return 'unknown'
     }}"""
     try:
-        wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
-        initial = run(f"return await page.evaluate({inspect})")
+        try:
+            wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
+        except RuntimeError:
+            if run(f"return await page.evaluate({inspect})") != 'renewing':
+                raise
+        initial = run(f"return await page.evaluate({inspect})").replace('renewing', 'form')
         if initial == 'dashboard':
             auth('session')
         elif session_only and initial != 'sms':
@@ -104,7 +112,7 @@ def raisin(*, session_only=False, scheduled=False):
                 wait(f"['dashboard','sms','rejected'].includes(({inspect})())", 90)
             except RuntimeError:
                 state = run(f"return await page.evaluate({inspect})")
-                site.batch_step({'form':'loginUnchanged','captcha':'captcha','redirect':'redirect'}.get(state,'raisinLogin'))
+                site.batch_step({'form':'loginUnchanged','renewing':'loginUnchanged','captcha':'captcha','redirect':'redirect'}.get(state,'raisinLogin'))
                 raise
         state = run(f"return await page.evaluate({inspect})")
         if state == 'rejected':
