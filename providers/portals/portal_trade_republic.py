@@ -1,7 +1,7 @@
 import base64
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 import json
 import os
 from pathlib import Path
@@ -12,9 +12,11 @@ from zoneinfo import ZoneInfo
 import provider_settings as site
 import portal_session as session
 import bank_transactions as bank
-from portal_session import SessionExpired, auth, BOT, command, open_page, run, save_positions, save_snapshots, select, tabs, wait
+from portal_session import SessionExpired, auth, BOT, open_page, run, save_positions, save_snapshots, wait
+from statement_batch import scheduled_delivery, scheduled_targets
 
 
+DATA = 'https://api.traderepublic.com'
 DATA_AUTH = 'App'
 DOCUMENT_AUTH = 'App'
 
@@ -70,7 +72,7 @@ def portfolio():
         quoted = datetime.fromtimestamp(row['at'] / 1000, ZoneInfo('Europe/Berlin')).date()
         positions.append(dict(isin=row['isin'], name=row['name'], quantity=format(quantity.normalize(), 'f'),
                               price=format(price.normalize(), 'f'), currency='EUR',
-                              value=str((quantity * price).quantize(Decimal('.01'))), value_currency='EUR',
+                              value=str((quantity * price).quantize(Decimal('.01'), ROUND_HALF_UP)), value_currency='EUR',
                               quote_date=quoted.isoformat()))
     if not positions or len({r['isin'] for r in positions}) != len(positions):
         raise ValueError('Incomplete portfolio')
@@ -93,28 +95,12 @@ def fetch_pdf(origin, url):
     return pdf
 
 
-def tr_statement(tab, label):
-    wait(f"[...document.querySelectorAll('body *')].some(e=>e.offsetWidth&&e.innerText?.trim()==={json.dumps(label)})")
-    tr_click(label)
-    create = """()=>{
-      if(location.origin!=='https://app.traderepublic.com')return null
-      const matches=[...document.querySelectorAll('button:enabled,[role=button]')].filter(e=>
-        e.offsetWidth&&e.offsetHeight&&e.getAttribute('aria-disabled')!=='true'&&
-        ['Create','Erstellen'].includes(e.getAttribute('aria-label')||e.innerText?.trim()))
-      return matches.length===1?matches[0]:null
-    }"""
-    wait(f"({create})()", 60)
-    previous = tabs()
-    run("await sleep(700);await page.click('button[aria-label=Create]');return true")
-    select(previous, 'https://api.traderepublic.com')
-    try:
-        wait("document.contentType==='application/pdf'")
-        pdf = fetch_pdf('https://api.traderepublic.com', 'location.href')
-        return pdf, pdf_text(pdf)
-    finally:
-        command('cdp', 'Page.close')
-        command('tab', tab)
-        run("await page.click('[aria-label=Back]');await sleep(700);return true")
+def tr_statement(path):
+    """Open a generated PDF like the portal does. Its data service accepts some requests only from its own origin."""
+    open_page(DATA + path)
+    wait("document.contentType==='application/pdf'")
+    pdf = fetch_pdf(DATA, 'location.href')
+    return pdf, pdf_text(pdf)
 
 
 AMOUNT = r'-?\d{1,3}(?:\.\d{3})*,\d{2}'
@@ -365,25 +351,64 @@ def interest_statements(entries, iban):
         bank.write(Path(f'{day} Trade Republic Zinsabrechnung.pdf'), pdf, 0o600)
 
 
-def tr_click(label):
-    wait(f"""[...document.querySelectorAll('body *')].some(e=>{{
-      if(!e.offsetWidth||e.innerText?.trim()!=={json.dumps(label)})return false
-      const r=e.getBoundingClientRect()
-      return e.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2))
-    }})""")
-    run(f"""await sleep(600);if(await page.evaluate(()=>location.origin)!=='https://app.traderepublic.com')throw Error('origin')
-        await page.click({json.dumps('text=' + label)})
-        return true""")
+def statements(entries, number, snapshot, due_only):
+    """Stage missing statements and describe the bookings that the timeline left open."""
+    if entries:
+        site.batch_step('documents')
+        try:
+            interest_statements(entries, number)
+        except Exception as error:
+            print(f'Interest statements deferred ({type(error).__name__})', flush=True)
+    day = date.today()
+    # Whole months, like the portal's own default: three months back until now.
+    since = f'{day.year - (day.month <= 3)}-{(day.month - 4) % 12 + 1:02}'
+    cash = ('cash', f'/api/v1/banking/consumer/accountstatement/statement?fromDate={since}&toDate={day:%Y-%m}',
+            'Kontoauszug', site.TR_CASH)
+    reports = [('wealth', f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={day}',
+                'Vermögensübersicht', site.TR_ACCOUNT), cash]
+    if due_only is not None:
+        reports = [report for report in reports if report[3] in due_only]
+    # A statement describes the bookings that the timeline left open, even if none is due.
+    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
+    due = {report[0] for report in reports}
+    if iban and 'cash' not in due:
+        reports.append(cash)
+    for step, path, label, name in reports:
+        try:
+            site.batch_step(step)
+            pdf, text = tr_statement(path)
+            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
+                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+                raise ValueError('Unexpected statement')
+        except Exception as error:
+            if step in due:
+                raise
+            # Only descriptions are missing. Holdings and due documents are complete.
+            print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
+            continue
+        if step in due:
+            target = Path(f'{day} Trade Republic {label}.pdf')
+            if target.exists() and target.read_bytes() != pdf:
+                raise ValueError('Conflicting staged Trade Republic statement')
+            bank.write(target, pdf, 0o600)
+        if step == 'cash' and iban:
+            try:
+                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
+                             bank.TR_DETAILS)
+                bank.install(None)
+            except Exception as error:
+                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
 
 
 def tr(*, session_only=False, scheduled=False):
     origin = 'https://app.traderepublic.com'
     site.batch_step('openPortal')
-    tab = open_page(origin + '/login')
+    open_page(origin + '/login')
     creds = {} if session_only else json.loads(site.TR_LOGIN.read_text())
-    if not (scheduled or session_only) and not re.fullmatch(r'\+49\d+', creds['phone']):
+    if not session_only and not re.fullmatch(r'\+49\d+', creds['phone']):
         raise ValueError('Expected German phone number')
-    # An existing profile can resume directly or require only the PIN.
+    # An existing profile can resume directly or require only the PIN. Otherwise one phone login asks for
+    # app approval. A missed one pauses scheduled reads.
     phone = 'input[name=username],input[autocomplete=tel],input[autocomplete=tel-national]'
     pin = 'input[type=password],input[autocomplete=current-password]'
     profile = '.appProfileButton'
@@ -416,7 +441,7 @@ def tr(*, session_only=False, scheduled=False):
         if current == profile:
             auth('session' if stage == 'phone' else 'login-confirmed')
             break
-        if session_only or (scheduled and current == phone):
+        if session_only:
             raise SessionExpired
         if stage == 'phone' and current == pin:
             continue
@@ -470,55 +495,10 @@ def tr(*, session_only=False, scheduled=False):
             print(f'Cash timeline deferred ({type(error).__name__})', flush=True)
     if site.TR_CASH:
         bank.install(None)
-    if session_only or scheduled:
-        return
-    if entries:
-        site.batch_step('documents')
-        try:
-            interest_statements(entries, number)
-        except Exception as error:
-            print(f'Interest statements deferred ({type(error).__name__})', flush=True)
-    day = date.today()
-    targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
-    cash = ('cash', 'Account statements', 'Kontoauszug', site.TR_CASH)
-    reports = [('wealth', 'Net Worth', 'Vermögensübersicht', site.TR_ACCOUNT), cash]
-    if targets is not None:
-        reports = [report for report in reports if report[3] in targets]
-    # A statement describes the bookings that the timeline left open, even if none is due.
-    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
-    due = {report[0] for report in reports}
-    if iban and 'cash' not in due:
-        reports.append(cash)
-    if not reports:
-        return
-    command('tab', tab)
-    run("await page.press('Escape');await sleep(650);return true")
-    for step, control, label, name in reports:
-        try:
-            if not run("return await page.evaluate(()=>document.body.innerText.includes('Net Worth'))"):
-                site.batch_step('statementMenu')
-                run("await page.click('.appProfileButton');return true")
-                tr_click('Statements')
-            site.batch_step(step)
-            pdf, text = tr_statement(tab, control)
-            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
-                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
-                raise ValueError('Unexpected statement')
-        except Exception as error:
-            if step in due:
-                raise
-            # Only descriptions are missing. Holdings and due documents are complete.
-            print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
-            continue
-        if step in due:
-            target = Path(f'{day} Trade Republic {label}.pdf')
-            if target.exists() and target.read_bytes() != pdf:
-                raise ValueError('Conflicting staged Trade Republic statement')
-            bank.write(target, pdf, 0o600)
-        if step == 'cash' and iban:
-            try:
-                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in snapshot['positions']}),
-                             bank.TR_DETAILS)
-                bank.install(None)
-            except Exception as error:
-                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
+    if not (session_only or scheduled):
+        targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
+        statements(entries, number, snapshot, targets)
+    elif 'Trade Republic' in site.SCHEDULED_DOCUMENTS:
+        missing = scheduled_targets('Trade Republic')
+        with scheduled_delivery('Trade Republic', missing):
+            statements(entries, number, snapshot, missing)

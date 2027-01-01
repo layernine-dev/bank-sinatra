@@ -22,10 +22,12 @@ the v1 API. Keep source records, pending items, user decisions and projections
 distinct. Bank access is read-only. Browsing and reconciliation never start
 approvals. Scheduled reads may request an approval and wait for the owner
 when explicitly enabled in private settings. For scheduled portal logins
-use `SCHEDULED_PORTAL_LOGINS` with `tr` (remembered device PIN only) or
-`raisin`. Pause an unconfirmed login until an owner read. Keep interactive
-document collection owner-started. `SCHEDULED_DOCUMENTS` allows documents only
-for readers whose scheduled login needs no approval. FinTS uses the private settings
+use `SCHEDULED_PORTAL_LOGINS` with `tr` or `raisin`. Each login asks for
+approval at most once. Pause an unconfirmed login until an owner read and
+report the pause. Keep interactive document collection owner-started.
+`SCHEDULED_DOCUMENTS` allows documents only for readers that need no approval
+beyond their scheduled login. Accept all cookies in consent banners. Prefer a
+portal's own data service to clicks and page text. FinTS uses the private settings
 `SCHEDULED_ACCOUNT_HKTAN` and `SCHEDULED_CARD_HKTAN`, waits for a requested
 approval and pauses if it is missed.
 Verify a changed reader with one regular read on the owner's installation where

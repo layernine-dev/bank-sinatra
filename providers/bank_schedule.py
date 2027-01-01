@@ -66,7 +66,8 @@ def main():
         required = next_at = hours = None
         if paused_readers:
             label = {site.MILES: site.CARD_READER, site.SUTOR: 'Sutor', site.HALL: 'Schwäbisch Hall',
-                     site.AMEX: 'Amex', site.AMAZON: 'Amazon Visa'}.get(name)
+                     site.AMEX: 'Amex', site.AMAZON: 'Amazon Visa',
+                     site.RAISIN: 'Raisin', site.TR_ACCOUNT: 'Trade Republic'}.get(name)
             if module == fints_sync:
                 label = site.ACCOUNT_READER
             if label in paused_readers:

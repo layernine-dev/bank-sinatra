@@ -182,8 +182,8 @@ def consent():
       return !!banner && banner.offsetWidth>0 && banner.checkVisibility()})""")
     if not shown:
         return
-    # Keep to the necessary cookies; the choice is stored with the session.
-    run("await page.click('#user-consent-management-granular-banner-decline-all-button');return true")
+    # Accept everything, so that Amex can recognize the browser. The choice is stored with the session.
+    run("await page.click('#user-consent-management-granular-banner-accept-all-button');return true")
     wait("!document.querySelector('#user-consent-management-granular-banner-overlay')?.offsetWidth", 10)
 
 

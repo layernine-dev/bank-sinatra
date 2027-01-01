@@ -77,6 +77,7 @@ Account selectors are unset in the distribution.
   `portals.py schwaebisch`, Amex and `FINTS_READERS` in `COMMANDS`. List a
   reader behind a private wrapper script in `WEEKLY` instead. With `BATCH_VIEWER`
   the viewer offers them without a reminder. Otherwise `remind` sends one.
+  Portals in `SCHEDULED_PORTAL_LOGINS` count as paused without a session marker.
   A pause younger than 15 minutes is ignored, because a running read can set its
   marker for a moment. For `FINTS_READERS` the batch and the refresh socket
   worker need the writer's `BANK_WRITER_CONFIG` and read access to its `store`.
@@ -144,8 +145,7 @@ The journal records the authentication path separately from read completion.
 
 For data-only refreshes, `--scheduled` follows the same session policy unless
 the owner explicitly opts in through `SCHEDULED_PORTAL_LOGINS`. The supported
-entries are `tr` for PIN entry on a remembered device and `raisin` for a stored
-login. A bank may request an app confirmation or SMS. The reader waits up to
+entries are `tr` and `raisin`, each with its stored login. A bank may request an app confirmation or SMS. The reader waits up to
 three minutes for the owner. Enter a requested SMS code in the batch viewer.
 A missed challenge, rejected login or a required login outside the configured
 policy stops unattended sign-in. Technical failures exit unsuccessfully for
@@ -159,7 +159,7 @@ No timer supplies an approval on the owner's behalf.
 
 The private `SCHEDULED_DOCUMENTS` tuple lets scheduled reads also fetch missing
 statements where the same unattended login suffices. It supports `Amazon Visa`,
-`Amex`, `Sutor` and `Schwäbisch Hall` and needs `STATEMENT_PLAN`. The default is
+`Amex`, `Sutor`, `Schwäbisch Hall` and `Trade Republic` and needs `STATEMENT_PLAN`. The default is
 empty. A read opens the document area only while a statement is missing and
 delivers it through `PUBLISH` at once. A failed document leaves the finished
 data read valid and is tried again at the next slot. The owner batch offers
@@ -191,6 +191,8 @@ the internal reader as the owner of the dedicated Ardia `PROFILE`. The wrapper
 checks the start before switching users and passes an explicit mode and private
 stdin payload. Never invoke or schedule the internal reader directly.
 
+* Run `statement_batch.py report-pauses` after every change of a pause or session
+  marker and after the slots. It sends one `NOTIFY` message per new pause.
 * With the owner present, run `python3 /path/to/amex.py --setup` as the collector
   from `PRIVATE` for the first collection or after a login pause. Never schedule
   setup. It can sign in, register a trusted device and publish transactions.
@@ -384,13 +386,14 @@ owner-only JSON file containing phone (German international format) and pin
 (strings). Register `portals.py tr` under Trade Republic in the interactive
 batch. Schedule only `portals.py tr --scheduled`, see [automation](MODULES.md#automation-and-approvals).
 The English web portal can require app approval for a PIN login. The browser is
-only needed to sign in and for statement PDFs. The signed-in page asks the
+only needed to sign in. The signed-in page asks the
 portal's own data service for share quantities and the last price on its own venue for each
 position, dated on the day of that price. An unknown kind of holding fails the read.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
-Missing archive documents require PDF generation.
+Missing statements come as PDFs from the same data service. It accepts the cash
+statement only from a tab on its own address and only for whole months.
 
 The linked cash feed has no names or descriptions. Every read, scheduled ones
 included, therefore loads the portal's own JSON lists of executed and upcoming
@@ -406,13 +409,14 @@ skipped and counted in the log. Each successful read replaces the file.
 Contributions to the owner's Altersvorsorgedepot are marked as transfers.
 A manual category still takes precedence.
 
-An owner-started read also stages `DATE Trade Republic Zinsabrechnung.pdf` for
+An owner-started read, or a scheduled one with `Trade Republic` in
+`SCHEDULED_DOCUMENTS`, also stages `DATE Trade Republic Zinsabrechnung.pdf` for
 every listed interest payment without a statement in `INBOX` or `ARCHIVE`.
 Statements filed by hand under another name count if the name starts with the
 booking date and `Trade Republic`. The reader checks IBAN, date and amount.
 A failure in these steps never affects the portfolio read.
 
-For bookings that still lack a description, an owner-started read creates the
+For bookings that still lack a description, the same reads load the
 cash statement and stages the PDF only if the archive expects it. The reader checks the
 account IBAN, every running balance and the totals, then keeps the
 descriptions in `tr/details.json` in the writer's store. The writer fills
@@ -421,7 +425,7 @@ of bookings for that day and signed amount with one common description. Keys,
 categories, manual decisions and existing texts stay unchanged. Recognized are
 interest, dividends, dividend reinvestments, purchases, sales and transfers.
 Other events stay open. Statement texts take precedence over the portal list.
-A failed or unknown statement does not affect the portfolio read. Scheduled reads never create statements.
+A failed or unknown statement does not affect the portfolio read.
 
 ## FYRST
 

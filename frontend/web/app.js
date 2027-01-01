@@ -1405,7 +1405,6 @@ el('bankRefresh').onclick=()=>{
     browser_covered:'Ein anderes Element verdeckte das benötigte Feld oder die Schaltfläche.',
     browser_element_replaced:'Das Portal hat ein Bedienelement während der Eingabe ersetzt.',
     browser_not_found:'Ein benötigtes Feld oder eine Schaltfläche war nicht mehr verfügbar.',
-    statementMenu:'Im Profil wurde die Auszugsübersicht nicht gefunden.',
     wealth:'Die Vermögensübersicht konnte nicht erstellt oder geladen werden.',
     cash:'Der Kontoauszug konnte nicht erstellt oder geladen werden.',
     validate:'Depotpositionen und Kontoauszug konnten nicht abgeglichen werden.',
@@ -1418,7 +1417,7 @@ el('bankRefresh').onclick=()=>{
     sms:'Der SMS-Code fehlte, war abgelaufen oder konnte nicht eingetragen werden.',
     afterSms:'Nach dem SMS-Code wurde keine Kontoübersicht erkannt.',
     approval:'Die App-Freigabe konnte nicht bestätigt werden.'}
-  const steps={portfolio:'Depotbestand lesen',phone:'Anmeldeseite prüfen',pin:'PIN eingeben',statementMenu:'Auszugsübersicht öffnen',
+  const steps={portfolio:'Depotbestand lesen',phone:'Anmeldeseite prüfen',pin:'PIN eingeben',
     raisinForm:'Anmeldeseite öffnen',raisinLogin:'Anmeldung prüfen',afterSms:'SMS-Code prüfen',
     approval:'App-Freigabe prüfen',bestSign:'BestSign prüfen',login:'Anmeldung',
     sms:'SMS-Bestätigung',transactions:'Kontodaten lesen',documents:'Auszüge suchen',

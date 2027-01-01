@@ -54,11 +54,32 @@ def pause_marker(bank):
         return STATE.with_name(command[-1] + '-unconfirmed')
 
 
+def signed_out(bank):
+    """A scheduled portal login was missed or refused. Its reader waits for an owner start without a marker."""
+    command = [Path(part).name for part in COMMANDS[bank]]
+    if 'portals.py' not in command or command[-1] not in site.SCHEDULED_PORTAL_LOGINS:
+        return False
+    if STATE.with_name(command[-1] + '-session').exists():
+        return False
+    try:
+        # A running read removes its session marker while it waits for the owner.
+        with STATE.with_name(command[-1] + '.lock').open() as lock:
+            fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+    except FileNotFoundError:
+        pass
+    except BlockingIOError:
+        return False
+    return True
+
+
 def paused_readers(minimum_age=0):
     """Readers whose scheduled runs wait for an owner start."""
     result = set()
     for bank in COMMANDS:
         try:
+            if signed_out(bank):
+                result.add(bank)
+                continue
             marker = pause_marker(bank)
             try:
                 age = time.time() - marker.stat().st_mtime if marker else -1
@@ -135,7 +156,7 @@ def remind(state, prepare=False, *, preview=False):
             return
         if preview or prepare:
             due.update(bank for bank in site.WEEKLY if not bank_planning.session_ready(bank))
-    # The viewer offers a paused reader without a reminder of its own. A running read may set its marker briefly.
+    # `report_pauses` announces a paused reader. The viewer offers it. A running read may set its marker briefly.
     paused = paused_readers(PAUSE_SETTLED) if bundle or preview or prepare or due or not site.BATCH_VIEWER else set()
     due |= paused
     if not state or state['status'] == 'done':
@@ -242,6 +263,25 @@ def remind(state, prepare=False, *, preview=False):
     state['sent'] = date.today().isoformat()
     state.pop('sent_for_previous_link', None)
     save(state)
+
+
+def report_pauses():
+    """Tell the owner once when an automatic reader starts to wait for them."""
+    state = json.loads(STATE.read_text()) if STATE.exists() else {}
+    if state.get('status') == 'running' or REQUEST.exists():
+        return
+    path = STATE.with_name('pauses-reported')
+    reported = set(json.loads(path.read_text())) if path.exists() else set()
+    paused = paused_readers(PAUSE_SETTLED)
+    if new := [bank for bank in COMMANDS if bank in paused - reported]:
+        message = ('Bank Sinatra · Automatischer Abruf pausiert\n' + ', '.join(new)
+                   + '\nHier geht es nur mit dir weiter. Starte den Abruf, wenn du deine Bank-Apps zur Hand hast.\n'
+                   + 'Bank Sinatra öffnen → Bankabruf')
+        subprocess.run(site.NOTIFY, input=message, text=True, check=True, stdout=subprocess.DEVNULL, timeout=45)
+    if paused != reported:
+        with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as f:
+            json.dump(sorted(paused), f)
+        os.replace(f.name, path)
 
 
 def publish():
@@ -633,6 +673,9 @@ def main():
     os.umask(0o077)
     if sys.argv[1] == 'publish':
         print(publish())
+    elif sys.argv[1] == 'report-pauses':
+        # Without the batch lock: a long scheduled read may hold it.
+        report_pauses()
     else:
         with (STATE.parent / 'lock').open('a') as lock:
             if sys.argv[1] == 'collect':
