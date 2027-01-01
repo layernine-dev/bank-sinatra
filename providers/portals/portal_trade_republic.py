@@ -429,6 +429,8 @@ def load_document(item):
     if item['type'] == 'QUARTERLY_NET_WORTH_STATEMENT_CREATED':
         # The list only links to the app. The portal creates the same statement for any day.
         day = date(day.year, (day.month - 1) // 3 * 3 + 1, 1) - timedelta(days=1)
+        if known := filed(day, 'Vermögensübersicht'):
+            return day, 'Vermögensübersicht', known.read_bytes()
         pdf = fetch_pdf(f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={day}')
         if f'zum {day:%d.%m.%Y}' not in ' '.join(pdf_text(pdf).split()):
             raise ValueError('Unexpected statement')
@@ -489,6 +491,21 @@ def documents():
         subprocess.run(site.SYNC, check=True)
 
 
+def filed(day, label):
+    """The staged or filed copy of a report that the portal dates on this day."""
+    for folder in (Path(), site.INBOX, site.ARCHIVE / str(day.year)):
+        path = folder / f'{day} Trade Republic {label}.pdf'
+        if path.is_file():
+            return path
+    return None
+
+
+def cash_statement(until):
+    """Whole months, like the portal's own default: from three months earlier."""
+    since = f'{until.year - (until.month <= 3)}-{(until.month - 4) % 12 + 1:02}'
+    return f'/api/v1/banking/consumer/accountstatement/statement?fromDate={since}&toDate={until:%Y-%m}'
+
+
 def statements(entries, number, holdings, due_only):
     """Stage missing statements and describe the bookings that the timeline left open."""
     if entries:
@@ -497,46 +514,36 @@ def statements(entries, number, holdings, due_only):
             interest_statements(entries, number)
         except Exception as error:
             print(f'Interest statements deferred ({type(error).__name__})', flush=True)
-    day = date.today()
-    # Whole months, like the portal's own default: three months back until now.
-    since = f'{day.year - (day.month <= 3)}-{(day.month - 4) % 12 + 1:02}'
-    cash = ('cash', f'/api/v1/banking/consumer/accountstatement/statement?fromDate={since}&toDate={day:%Y-%m}',
-            'Kontoauszug', site.TR_CASH)
-    reports = [('wealth', f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={day}',
-                'Vermögensübersicht', site.TR_ACCOUNT), cash]
-    if due_only is not None:
-        reports = [report for report in reports if report[3] in due_only]
-    # A statement describes the bookings that the timeline left open, even if none is due.
-    iban = bank.tr_undescribed(site.TR_CASH) if site.TR_CASH else None
-    due = {report[0] for report in reports}
-    if iban and 'cash' not in due:
-        reports.append(cash)
-    for step, path, label, name in reports:
-        try:
-            site.batch_step(step)
-            pdf = fetch_pdf(path)
-            text = pdf_text(pdf)
-            if ((step == 'wealth' and day.strftime('%d.%m.%Y') not in text)
-                    or (step == 'cash' and 'KONTOÜBERSICHT' not in text)):
+    for step, label, name in [('wealth', 'Vermögensübersicht', site.TR_ACCOUNT), ('cash', 'Kontoauszug', site.TR_CASH)]:
+        if due_only is not None and name not in due_only:
+            continue
+        # The plan names the closed month. Without one it is the previous month.
+        closed = date.today().replace(day=1) - timedelta(days=1)
+        if due_only is not None:
+            closed = (date.fromisoformat(due_only[name] + '-01') + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+        path = (cash_statement(closed) if step == 'cash' else
+                f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={closed}')
+        site.batch_step(step)
+        known = filed(closed, label)
+        # The portal creates a new file on every request. Keep the one that exists.
+        pdf = known.read_bytes() if known else fetch_pdf(path)
+        if not known:
+            text = ' '.join(pdf_text(pdf).split())
+            period = re.search(rf' - (\d{{2}}) ({MONTH}) (\d{{4}})', text)
+            if (step == 'wealth' and f'zum {closed:%d.%m.%Y}' not in text
+                    or step == 'cash' and not (period and statement_date(*period.groups()) == closed)):
                 raise ValueError('Unexpected statement')
+        bank.write(Path(f'{closed} Trade Republic {label}.pdf'), pdf, 0o600)
+    # A statement until today describes the bookings that the timeline left open.
+    if site.TR_CASH and (iban := bank.tr_undescribed(site.TR_CASH)):
+        site.batch_step('cash')
+        try:
+            save_details(statement_details(pdf_text(fetch_pdf(cash_statement(date.today()))), iban,
+                                           {r['isin']: r['name'] for r in holdings['positions']}), bank.TR_DETAILS)
+            bank.install(None)
         except Exception as error:
-            if step in due:
-                raise
             # Only descriptions are missing. Holdings and due documents are complete.
             print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
-            continue
-        if step in due:
-            target = Path(f'{day} Trade Republic {label}.pdf')
-            if target.exists() and target.read_bytes() != pdf:
-                raise ValueError('Conflicting staged Trade Republic statement')
-            bank.write(target, pdf, 0o600)
-        if step == 'cash' and iban:
-            try:
-                save_details(statement_details(text, iban, {r['isin']: r['name'] for r in holdings['positions']}),
-                             bank.TR_DETAILS)
-                bank.install(None)
-            except Exception as error:
-                print(f'Cash descriptions deferred ({type(error).__name__})', flush=True)
 
 
 def sign_in():

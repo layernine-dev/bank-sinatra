@@ -394,8 +394,9 @@ the session.
 It publishes positions.json next to `INVENTORY`. Set BANK_HOLDINGS and the
 reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
-Missing statements come as PDFs from the same data service. It accepts the cash
-statement only for whole months.
+Missing statements come as PDFs from the same data service. Both cover the last
+closed month and carry its last day as their date. The portal creates a new file
+on every request, so an existing one in `INBOX` or `ARCHIVE` is kept.
 
 Set TR_AVD to a label of your choice to add the Altersvorsorgedepot. The first
 read creates the account with the owner and group of TR_ACCOUNT, also while it
@@ -433,8 +434,8 @@ before the read counts as received while it is in `INBOX` or `ARCHIVE`. The
 quarterly portfolio statement opens only in the app, so the reader
 requests the same statement for the last day of the quarter.
 
-For bookings that still lack a description, the same reads load the
-cash statement and stages the PDF only if the archive expects it. The reader checks the
+For bookings that still lack a description, the same reads load a
+cash statement until today and keep no PDF of it. The reader checks the
 account IBAN, every running balance and the totals, then keeps the
 descriptions in `tr/details.json` in the writer's store. The writer fills
 only bookings without any text, and only if both sources hold the same number
