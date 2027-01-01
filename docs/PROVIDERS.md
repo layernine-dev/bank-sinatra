@@ -425,7 +425,8 @@ A failure in these steps never affects the portfolio read.
 
 The same reads deliver the documents that the app shows in its inbox, such as
 contracts, tax and cost reports, and the settlements of trades and dividends.
-The data service lists them as `activity-log` and `transactions`. Each one from
+The data service lists them as `timelineActivityLog` and
+`timelineTransactions`. Each one from
 the last 31 days goes through `PUBLISH` once, and its receipt stays in
 `tr/documents.json` in the writer's store. A document that you file yourself
 before the read counts as received while it is in `INBOX` or `ARCHIVE`. The

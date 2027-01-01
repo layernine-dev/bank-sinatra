@@ -398,15 +398,22 @@ def interest_statements(entries, iban):
 def listed_documents():
     """Documents of the last month from the app's inbox and from executed transactions, titled in German."""
     return run("return await page.evaluate(async()=>{" + ASK.replace("locale:'en'", "locale:'de'") + """
-      const list=async name=>{
-        const r=await fetch('/api/v2/timeline/'+name,{headers:{'accept-language':'de'},signal:AbortSignal.timeout(15000)})
-        if(!r.ok)throw Error('Timeline unavailable')
-        return (await r.json()).items
+      const since=Date.now()-31*864e5,age=x=>Date.parse(x.timestamp)
+      // Only the socket turns pages. The web address always answers with the first one.
+      const list=async type=>{
+        const items=[]
+        for(let after;;){
+          const [page]=await ask([{type,after}])
+          items.push(...page.items)
+          after=page.cursors?.after
+          if(!after||!page.items.length||age(page.items.at(-1))<since)return items
+          if(items.length>2000)throw Error('Unexpected timeline')
+        }
       }
-      const recent=x=>!x.hidden&&!x.deleted&&x.action?.type==='timelineDetail'&&Date.now()-Date.parse(x.timestamp)<31*864e5
+      const recent=x=>!x.hidden&&!x.deleted&&x.action?.type==='timelineDetail'&&age(x)>=since
       // Interest statements have a check of their own. Transfers have no documents and refuse details.
       const other=x=>!/^(INTEREST_PAYOUT$|BANK_TRANSACTION_)/.test(x.eventType??'')
-      const entries=(await Promise.all(['activity-log','transactions'].map(list))).flat().filter(x=>recent(x)&&other(x))
+      const entries=(await Promise.all(['timelineActivityLog','timelineTransactions'].map(list))).flat().filter(x=>recent(x)&&other(x))
       // One refused answer must not hide the documents of the other entries.
       const details=await Promise.all(entries.map(x=>ask([{type:'timelineDetailV2',id:x.id}]).then(a=>a[0],()=>null)))
       return {unread:details.filter(d=>!d).length,
