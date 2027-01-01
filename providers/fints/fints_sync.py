@@ -276,11 +276,21 @@ def inspect_state(card, *, scheduled=False):
                              else 'plain read candidate')
         print(f"{label}: paused={marker.exists()} policy={policy}", flush=True)
         hours = site.CARD_HOURS if card else site.ACCOUNT_HOURS
-        hour = datetime.now().hour
-        # One more attempt in the hour after a slot. An initialization refusal waits for the next slot.
-        repeat = ((hour - 1) % 24 in hours and marker.with_name('read-incomplete').exists()
-                  and not marker.with_name('dialog-refused').exists())
-        if scheduled and not marker.exists() and not blocker and (hour in hours or repeat):
+        from bank_planning import read_slots
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo(site.SCHEDULE_ZONE))
+        incomplete = (marker.with_name('read-incomplete').exists()
+                      and not marker.with_name('dialog-refused').exists())
+        if 'slots' in site.HOURS:
+            # A delayed lock acquisition must never turn a retry into a full run.
+            elapsed = [(now.hour - h) * 60 + now.minute - m for h, m in read_slots('fints', hours)]
+            if os.getenv('BANK_RETRY_INCOMPLETE') == '1':
+                due = incomplete and any(60 <= minutes < 180 for minutes in elapsed)
+            else:
+                due = any(0 <= minutes < 90 for minutes in elapsed)
+        else:
+            due = now.hour in hours or (incomplete and (now.hour - 1) % 24 in hours)
+        if scheduled and not marker.exists() and not blocker and due:
             return SCHEDULED_READ
         else:
             reason = 'missing, unreadable or empty login file'

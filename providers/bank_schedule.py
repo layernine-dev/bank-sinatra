@@ -29,7 +29,6 @@ def main():
     ais_banks = {**dict.fromkeys(site.DKB_ACCOUNTS, 'DKB'), site.FYRST: 'FYRST',
                  site.WALLET_LABEL: 'PayPal', site.TR_CASH: 'Trade Republic'}
     grace = timedelta(hours=site.READ_GRACE_HOURS)
-    daytime = ', '.join(f'{h:02}' for h in site.DAYTIME) + ' Uhr'
     deadline = planning.weekly_deadline()
     weekly_due = set(site.WEEKLY) & pending
     if (not pending or 'bundle_started_at' in batch) and deadline and deadline <= now:
@@ -83,9 +82,11 @@ def main():
             slots = site.DAYTIME
             if reader == 'fints':
                 slots = site.CARD_HOURS if name == site.MILES else site.ACCOUNT_HOURS
-            rhythm = daytime if slots == site.DAYTIME else ", ".join(f"{h:02}" for h in slots) + " Uhr"
-            today = now.replace(minute=0 if reader == 'fints' else site.HOURS['minutes'].get(reader, 0), second=0, microsecond=0)
-            times = [today.replace(hour=h) + timedelta(days=d) for d in (-3, -2, -1, 0, 1) for h in slots]
+            slots = planning.read_slots(reader, slots)
+            rhythm = ', '.join(f'{h:02}:{m:02}' for h, m in slots) + ' Uhr'
+            today = now.replace(second=0, microsecond=0)
+            times = [today.replace(hour=h, minute=m) + timedelta(days=d)
+                     for d in (-3, -2, -1, 0, 1) for h, m in slots]
             # One missed slot is harmless. Only require the last slot at least a day ago.
             required = max((t for t in times if t <= now - grace - timedelta(minutes=25)), default=None)
             next_at = next_ais if reader == 'ais' else min((t for t in times if t > now), default=None)
@@ -119,6 +120,7 @@ def main():
         plan(name, module, reader=source, paused=site.STATE.with_name(source + '-paused').exists()
              or (source == 'amex' and not site.STATE.with_name('amex-ready').exists()))
     plan(site.MILES, portal_miles, reader='fints',
+         weekly=site.CARD_READER if site.CARD_READER in site.WEEKLY else None,
          paused=(site.WINDOWS / 'miles/approval-required').exists())
     plan(site.ADVANZIA, portal_advanzia, weekly='Advanzia')
     plan(site.RAISIN, portal_raisin, weekly='Raisin')
