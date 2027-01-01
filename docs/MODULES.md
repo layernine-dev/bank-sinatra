@@ -61,7 +61,7 @@ module here.
 | Sutor | Automatic with the stored login, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
 | Schwäbisch Hall | Automatic with a generated one-time code. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
 | Raisin | Automatic with `raisin` in `SCHEDULED_PORTAL_LOGINS`. An SMS code is possible. | None. |
-| Trade Republic portfolio | Automatic with `tr` in `SCHEDULED_PORTAL_LOGINS` while the device is remembered. The PIN login can ask for app approval. A request for the phone number needs an owner start. | Owner start with app approval. |
+| Trade Republic portfolio, cash descriptions and planned payments | Automatic with `tr` in `SCHEDULED_PORTAL_LOGINS` while the device is remembered. The PIN login can ask for app approval. A request for the phone number needs an owner start. | Owner start with app approval. |
 | Advanzia | Owner start. Every login requires app approval and the session expires within hours. | Same login. |
 
 `portals.py NAME --scheduled` follows these policies for Advanzia, Raisin and

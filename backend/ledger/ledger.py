@@ -310,7 +310,7 @@ def categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, 
     for order in snapshot['orders']:
         row = dict(id=None, planned=True, booked=False, account=account['name'], account_number=account['number'],
                    booking_date=order['execution_date'], name=order['recipient'], purpose=order['purpose'],
-                   booking_text='Terminüberweisung', amount=-Decimal(order['amount']), currency=order['currency'],
+                   booking_text=order.get('booking_text', 'Terminüberweisung'), amount=-Decimal(order['amount']), currency=order['currency'],
                    category=[])
         row['key'] = planned_key(snapshot['account_key'], row['booking_date'], row)
         rows.append(row)
@@ -814,11 +814,11 @@ def load(folder: Path, year, choices, extra_categories=(), reader=read,
     choices, aliases = settled_choices(rows, choices, sensitive=category_index.sensitive if category_index else None)
     choices = planned_choices(rows, accounts, choices, aliases)
     scope = ProfileScope(accounts, profiles)
-    if scheduled:
+    for snapshot in scheduled or ():
         for account in accounts:
-            if account_key(account) == scheduled['account_key']:
-                categorize_orders(scheduled, account, accounts, choices, scope, owner_rules, category_index)
-                categories.update(tuple(t['category']) for t in scheduled['orders'] if t['category'])
+            if account_key(account) == snapshot['account_key']:
+                categorize_orders(snapshot, account, accounts, choices, scope, owner_rules, category_index)
+                categories.update(tuple(t['category']) for t in snapshot['orders'] if t['category'])
                 break
     # Money moved into the wallet only mirrors a debit that the bank already lists.
     rows = [r for r in rows if not (scope.wallet(r) and r.get('booking_text') == 'Transfer' and r['amount'] > 0)]

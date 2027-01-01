@@ -198,8 +198,13 @@ def download(name, click, *, validate=None):
 
 
 def save_positions(filename, snapshot):
+    save_snapshots(filename, [snapshot])
+
+
+def save_snapshots(filename, snapshots):
+    """Publish a file next to `INVENTORY` that the viewer can read."""
     dest = site.INVENTORY.with_name(filename)
-    data = json.dumps([snapshot]).encode()
+    data = json.dumps(snapshots).encode()
     if site.GROUP:
         sys.path.insert(0, str(Path(bank.__file__).resolve().parent))
         from reconciliation import publish as publish_positions

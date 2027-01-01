@@ -345,6 +345,10 @@ merchant rule key. They have no read state and stay outside
 booking totals, rule preview counts and year partitions. Reload the header
 after editing an order.
 
+Orders that were read elsewhere than at the paying bank also carry `source`,
+`booking_text` and their own `as_of`. Without these fields an order is a
+scheduled transfer as of the account's `as_of`.
+
 A manual order choice applies to a unique posted debit with the same account,
 currency, amount, recipient and purpose when the execution day matches the
 booking or value date. Text comparison ignores case and repeated whitespace.

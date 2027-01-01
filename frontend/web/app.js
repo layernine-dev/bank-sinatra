@@ -949,11 +949,11 @@ function describeSelection(panel){
   panel.append(line)
   panel.scrollTop=0
   if(single&&r.planned){
-    panel.append(node('small',[accountLabel(r),'Terminüberweisung','Ausführung am '+value(r,'booking_date'),
+    panel.append(node('small',[accountLabel(r),value(r,'booking_text'),'Ausführung am '+value(r,'booking_date'),
       value(r,'assignment'),r.category[0]==='Umbuchungen'?'':path(r.category)].filter(Boolean).join(' · ')))
     if(r.purpose)panel.append(node('p',r.purpose))
     const stamp=new Date(r.as_of).toLocaleString('de-DE',{dateStyle:'medium',timeStyle:'short'})
-    panel.append(node('small','FinTS · Stand '+stamp+' · Nicht im Kontostand oder in der Auswertung enthalten.'))
+    panel.append(node('small',(r.source==='FinTS'?'FinTS':sourceLabel(r.source))+' · Stand '+stamp+' · Nicht im Kontostand oder in der Auswertung enthalten.'))
     if(r.ambiguous)panel.append(node('small','Gleichlautende Aufträge lassen sich nicht einzeln zuordnen.'))
   }else if(r.observation_only)panel.append(node('p','Diese Zahlung lief über PayPal und dient nur als Nachweis. In Summen und Auswertungen zählt die Abbuchung auf deinem Bankkonto oder deiner Karte.'))
   else if(summary)panel.append(node('p','Diese Kartenabrechnung zählt in Summen und Auswertungen nicht mit, weil die einzelnen Zahlungen bereits enthalten sind.'))

@@ -390,17 +390,34 @@ reconciliation option --holdings to that file. Set TR_CASH to the linked
 cash account name. New portfolio observations do not replace the cash feed.
 Missing archive documents require PDF generation.
 
-The linked cash feed has no names or descriptions. An owner-started read
-therefore also creates the cash statement when published bookings lack them,
-and stages the PDF only if the archive expects it. The reader checks the
+The linked cash feed has no names or descriptions. Every read, scheduled ones
+included, therefore loads the portal's own JSON lists of executed and upcoming
+transactions in the signed-in page. Descriptions go to `tr/timeline.json` in
+the writer's store. Only the cash account that belongs to the IBAN of TR_CASH
+counts. Each read replaces the days that the list covers completely.
+
+Upcoming debits are written to `planned-payments.json` next to `INVENTORY`. Set
+`BANK_PLANNED` in the viewer to that file. A payment is listed under the account
+that pays it: the portal names another bank's account by its last four digits,
+which must match exactly one account in the export. Otherwise the payment is
+skipped and counted in the log. Each successful read replaces the file.
+
+An owner-started read also stages `DATE Trade Republic Zinsabrechnung.pdf` for
+every listed interest payment without a statement in `INBOX` or `ARCHIVE`.
+Statements filed by hand under another name count if the name starts with the
+booking date and `Trade Republic`. The reader checks IBAN, date and amount.
+A failure in these steps never affects the portfolio read.
+
+For bookings that still lack a description, an owner-started read creates the
+cash statement and stages the PDF only if the archive expects it. The reader checks the
 account IBAN, every running balance and the totals, then keeps the
 descriptions in `tr/details.json` in the writer's store. The writer fills
 only bookings without any text, and only if both sources hold the same number
 of bookings for that day and signed amount with one common description. Keys,
 categories, manual decisions and existing texts stay unchanged. Recognized are
 interest, dividends, dividend reinvestments, purchases, sales and transfers.
-Other events stay open. A failed or unknown statement does not affect the
-portfolio read. Scheduled reads never create statements.
+Other events stay open. Statement texts take precedence over the portal list.
+A failed or unknown statement does not affect the portfolio read. Scheduled reads never create statements.
 
 ## FYRST
 
