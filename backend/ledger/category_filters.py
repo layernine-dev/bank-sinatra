@@ -359,6 +359,10 @@ def optional(rules):
 
 def owner_rules(rules, rows, choices, keys, summaries):
     """Apply reviewed, ordered alternatives. Never parse imported expressions."""
+    for rule in rules:
+        one_sided = rule.get('one_sided', False)
+        if type(one_sided) is not bool or one_sided and rule['category'] != ['Umbuchungen']:
+            raise ValueError('Invalid one-sided rule')
     compiled = [(rule, _alternatives(rule)) for rule in rules]
     review = {tuple(rule['category']) for rule in rules if rule.get('recheck')}
     for row in rows:
@@ -376,4 +380,7 @@ def owner_rules(rules, rows, choices, keys, summaries):
             if matches(values):
                 row['category'] = rule['category']
                 row['owner_rule'] = i + 1
+                # The owner's decision on the booking itself takes precedence.
+                if rule.get('one_sided') and not row.get('transfer_manual'):
+                    row['transfer_one_sided'] = True
                 break

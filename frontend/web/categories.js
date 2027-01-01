@@ -299,6 +299,7 @@ window.bankCategories=(()=>{
       const count=counts.get(i+1)||0
       const terms=rule.any.map(all=>all.map(([key,v])=>fields[key]+' „'+v+'“').join(' und '))
       const recheck=rule.recheck&&node('small','Importierte Zuordnungen dieser Kategorie werden erneut geprüft.')
+      const oneSided=rule.one_sided&&node('small','Ohne Gegenstelle: Eine Gegenbuchung wird nicht erwartet.')
       if(single){
         const list=node('ul')
         list.append(...terms.map(text=>node('li',text)))
@@ -306,6 +307,7 @@ window.bankCategories=(()=>{
         block.append(node('p',terms.length>1?'Eine dieser Bedingungen genügt:':'Diese Bedingung muss zutreffen:'),list,
           node('small',counted(count,'Buchung','Buchungen')+' automatisch zugeordnet · Rang '+(i+1)))
         if(recheck)block.append(recheck)
+        if(oneSided)block.append(oneSided)
         box.append(block)
         continue
       }
@@ -313,6 +315,7 @@ window.bankCategories=(()=>{
       detail.append(node('summary',(i+1)+'. '+(rule.category[0]==='Umbuchungen'?'Umbuchung erkennen':path(rule.category))+' · '+whole(count)))
       detail.append(...terms.map(text=>node('p',text)))
       if(recheck)detail.append(recheck)
+      if(oneSided)detail.append(oneSided)
       box.append(detail)
     }
   }

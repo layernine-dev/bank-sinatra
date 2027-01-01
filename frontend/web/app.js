@@ -984,7 +984,8 @@ function describeSelection(panel){
       }):node('p',title))
     }
     if(r.transfer_unmatched&&!opening)panel.append(node('p','Keine Gegenbuchung innerhalb von drei Wochen gefunden. Sie kann noch fehlen, oder die Buchung ist keine Umbuchung.'))
-    if(r.transfer_one_sided&&!opening)panel.append(node('p','Als Umbuchung ohne Gegenstelle bestätigt.'))
+    if(r.transfer_one_sided&&!opening)panel.append(node('p',r.transfer_manual?'Als Umbuchung ohne Gegenstelle bestätigt.':
+      'Durch eine Kontoregel als Umbuchung ohne Gegenstelle erkannt.'))
     const fields=node('details')
     const also=(r.sources||[]).filter(s=>s!==r.source)
     fields.append(node('summary','Buchungsdetails'),node('p','Quelle · '+sourceLabel(r.source)))
