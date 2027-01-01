@@ -423,6 +423,16 @@ Statements filed by hand under another name count if the name starts with the
 booking date and `Trade Republic`. The reader checks IBAN, date and amount.
 A failure in these steps never affects the portfolio read.
 
+The same reads deliver the documents that the app shows in its inbox, such as
+contracts, tax and cost reports, and the settlements of trades and dividends.
+The data service lists them as `timelineActivityLog` and
+`timelineTransactions`. Each one from
+the last 31 days goes through `PUBLISH` once, and its receipt stays in
+`tr/documents.json` in the writer's store. A document that you file yourself
+before the read counts as received while it is in `INBOX` or `ARCHIVE`. The
+quarterly portfolio statement opens only in the app, so the reader
+requests the same statement for the last day of the quarter.
+
 For bookings that still lack a description, the same reads load the
 cash statement and stages the PDF only if the archive expects it. The reader checks the
 account IBAN, every running balance and the totals, then keeps the
@@ -463,7 +473,7 @@ arrive as data instead of page text, and a changed layout breaks nothing.
 
 | Reader | Page | Data service |
 | --- | --- | --- |
-| Trade Republic | Login | Holdings, cash, transactions, planned payments, PDFs |
+| Trade Republic | Login | Holdings, cash, transactions, planned payments, inbox documents, PDFs |
 | Raisin | Login | Balance and booked transactions of the last 90 days |
 | Amazon Visa | Login | Transactions, credit line, statements |
 | Amex | Login | Transactions of two periods, balance, statements |

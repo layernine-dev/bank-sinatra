@@ -7,14 +7,17 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
+from urllib.parse import urlsplit
+from urllib.request import urlopen
 from zoneinfo import ZoneInfo
 
 import provider_settings as site
 import portal_session as session
 import bank_transactions as bank
 from portal_session import SessionExpired, auth, BOT, open_page, run, save_snapshots, wait
-from statement_batch import scheduled_delivery, scheduled_targets
+from statement_batch import hand_over, scheduled_delivery, scheduled_targets
 
 
 DATA = 'https://api.traderepublic.com'
@@ -392,6 +395,100 @@ def interest_statements(entries, iban):
         bank.write(Path(f'{day} Trade Republic Zinsabrechnung.pdf'), pdf, 0o600)
 
 
+def listed_documents():
+    """Documents of the last month from the app's inbox and from executed transactions, titled in German."""
+    return run("return await page.evaluate(async()=>{" + ASK.replace("locale:'en'", "locale:'de'") + """
+      const since=Date.now()-31*864e5,age=x=>Date.parse(x.timestamp)
+      // Only the socket turns pages. The web address always answers with the first one.
+      const list=async type=>{
+        const items=[]
+        for(let after;;){
+          const [page]=await ask([{type,after}])
+          items.push(...page.items)
+          after=page.cursors?.after
+          if(!after||!page.items.length||age(page.items.at(-1))<since)return items
+          if(items.length>2000)throw Error('Unexpected timeline')
+        }
+      }
+      const recent=x=>!x.hidden&&!x.deleted&&x.action?.type==='timelineDetail'&&age(x)>=since
+      // Interest statements have a check of their own. Transfers have no documents and refuse details.
+      const other=x=>!/^(INTEREST_PAYOUT$|BANK_TRANSACTION_)/.test(x.eventType??'')
+      const entries=(await Promise.all(['timelineActivityLog','timelineTransactions'].map(list))).flat().filter(x=>recent(x)&&other(x))
+      // One refused answer must not hide the documents of the other entries.
+      const details=await Promise.all(entries.map(x=>ask([{type:'timelineDetailV2',id:x.id}]).then(a=>a[0],()=>null)))
+      return {unread:details.filter(d=>!d).length,
+        documents:entries.flatMap((x,i)=>(details[i]?.sections??[]).filter(s=>s.type==='documents')
+          .flatMap(s=>s.data??[]).map(d=>({id:d.id,at:x.timestamp,type:x.eventType,title:d.title,
+            about:x.amount||x.eventType?.startsWith('SSP_')?x.title:'',source:d.action?.payload??null})))}
+    })""")
+
+
+def load_document(item):
+    """The day, the title and the PDF of a listed document. None if only the app can open it."""
+    day, source = booking_day(item), item['source']
+    if item['type'] == 'QUARTERLY_NET_WORTH_STATEMENT_CREATED':
+        # The list only links to the app. The portal creates the same statement for any day.
+        day = date(day.year, (day.month - 1) // 3 * 3 + 1, 1) - timedelta(days=1)
+        pdf = fetch_pdf(f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={day}')
+        if f'zum {day:%d.%m.%Y}' not in ' '.join(pdf_text(pdf).split()):
+            raise ValueError('Unexpected statement')
+        return day, 'Vermögensübersicht', pdf
+    if isinstance(source, dict) and re.fullmatch(r'api/v\d+/[\w/-]+', source.get('path', '')):
+        pdf = fetch_pdf('/' + source['path'])
+    elif isinstance(source, str):
+        # Public or signed addresses. They need no session.
+        address = urlsplit(source)
+        if address.scheme != 'https' or not re.fullmatch(
+                r'assets\.traderepublic\.com|[a-z0-9.-]+\.amazonaws\.com', address.hostname or ''):
+            raise ValueError('Unexpected document address')
+        with urlopen(source, timeout=30) as response:
+            pdf = response.read()
+        if not pdf.startswith(b'%PDF-'):
+            raise ValueError('Invalid document')
+    else:
+        return None
+    return day, f"{item['title']} {item['about']}", pdf
+
+
+def documents():
+    """Deliver new documents once. The receipt of each one is kept, because the owner may file it anywhere."""
+    site.batch_step('documents')
+    found = listed_documents()
+    path = bank.TR_DETAILS.with_name('documents.json')
+    known = json.loads(path.read_text()) if path.exists() else {}
+    limit = (date.today() - timedelta(days=90)).isoformat()
+    known = {key: day for key, day in known.items() if day >= limit}
+    receipts, failed = [], found['unread']
+    path.parent.mkdir(mode=0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='bank-document-') as folder:
+        for item in found['documents']:
+            if item['id'] in known:
+                continue
+            try:
+                loaded = load_document(item)
+                if loaded is None:
+                    failed += 1
+                    continue
+                day, title, pdf = loaded
+                name = f'{day} Trade Republic ' + ' '.join(re.sub(r'[^\w.,()&+-]', ' ', title).split())[:100]
+                if (site.INBOX / f'{name}.pdf').exists():
+                    name += ' ' + re.sub(r'\W', '', item['id'])[:8]
+                target = Path(folder, f'{name}.pdf')
+                target.write_bytes(pdf)
+                receipts.append(hand_over(target))
+            except Exception as error:
+                # The text could contain a signed address or a file name.
+                print(f'Document deferred ({type(error).__name__})', flush=True)
+                failed += 1
+                continue
+            known[item['id']] = date.today().isoformat()
+            bank.write(path, json.dumps(known).encode(), 0o600)
+    print(f"Documents: {receipts.count(b'delivered')} delivered, {receipts.count(b'duplicate')} already filed, "
+          f'{failed} unavailable', flush=True)
+    if site.SYNC and b'delivered' in receipts:
+        subprocess.run(site.SYNC, check=True)
+
+
 def statements(entries, number, holdings, due_only):
     """Stage missing statements and describe the bookings that the timeline left open."""
     if entries:
@@ -529,6 +626,11 @@ def tr(*, session_only=False, scheduled=False):
             print(f'Cash timeline deferred ({type(error).__name__})', flush=True)
     if site.TR_CASH:
         bank.install(None)
+    if not (session_only or scheduled) or 'Trade Republic' in site.SCHEDULED_DOCUMENTS:
+        try:
+            documents()
+        except Exception as error:
+            print(f'Documents deferred ({type(error).__name__})', flush=True)
     if not (session_only or scheduled):
         targets = json.loads(os.getenv('BANK_STATEMENT_TARGETS', 'null'))
         statements(entries, number, snapshots[0], targets)
