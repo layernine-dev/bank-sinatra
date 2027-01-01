@@ -450,8 +450,11 @@ def fetch(bank, *, repeated=False):
         uid = account['uid']
         prefix = f'accounts/{uid}/'
         balances = api(prefix + 'balances')
-        # Banks date bookings made after the last business day ahead. An end date would drop them.
         params = dict(date_from=start)
+        if bank == 'DKB':
+            # Entries booked after the last business day carry the next one as their date.
+            # Without an end date DKB omits them, so ask beyond a run of holidays.
+            params['date_to'] = (today + timedelta(days=7)).isoformat()
         rows = []
         while True:
             page = api(prefix + 'transactions?' + urlencode(params))
