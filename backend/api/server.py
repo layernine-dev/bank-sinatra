@@ -25,7 +25,7 @@ import time
 import zlib
 from urllib.parse import urlsplit, parse_qs, urlencode
 
-from ledger import ONE_SIDED, PURCHASE, CategoryIndex, account_key, load, identity, references, settlement_hint, settlements
+from ledger import ONE_SIDED, PURCHASE, CategoryIndex, account_key, load, identity, previous_names, references, settlement_hint, settlements
 from storage import Changed, Index, stamp as file_stamp
 from web_assets import assets
 import positions
@@ -300,7 +300,8 @@ def view(year, current, selected_years=None, year_range=None, *, snapshot_cache=
                 k: hint for k, r in metadata.items()
                 if r and not r['booked'] and r.get('source_conflict') and not r.get('observation_only')
                 and (hint := settlement_hint(r)).get('purchase_merchant')}
-            attach_read_state(db, rows, metadata, snapshot_cache.pending, snapshot_cache.categories.duplicates)
+            attach_read_state(db, rows, metadata, snapshot_cache.pending, snapshot_cache.categories.duplicates,
+                              previous_names(account_rows))
             snapshot_cache.db_version = index.version()
             if snapshot_cache.inputs != input_stamps():
                 raise Changed
@@ -337,7 +338,7 @@ def input_stamps():
     return index.sources(), stamps
 
 
-def attach_read_state(db, rows, metadata, pending, duplicates=()):
+def attach_read_state(db, rows, metadata, pending, duplicates=(), renamed={}):
     def predecessors(raw):
         return {k for k in (raw.get('previous_key'), *raw.get('previous_keys', ()), raw.get('decision_origin'))
                 if k and k not in metadata}
@@ -346,9 +347,14 @@ def attach_read_state(db, rows, metadata, pending, duplicates=()):
     for row in rows:
         key = row['key']
         raw = metadata[key]
-        if not raw or row.get('source_conflict') or row.get('observation_only'):
+        if not raw or row.get('observation_only'):
             continue
-        origins[key].update(predecessors(raw))
+        found = predecessors(raw)
+        if row.get('source_conflict'):
+            # Conflicting sources prove no predecessor, except the same row under an earlier account name.
+            found &= {identity(dict(raw, account=name))
+                      for name in renamed.get((raw['account'], raw['account_number']), ())}
+        origins[key].update(found)
     # Repeated rows never inherit a state, but still compete for each
     # predecessor so an ambiguous successor cannot take it over.
     competing = Counter()

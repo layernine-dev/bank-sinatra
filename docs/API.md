@@ -236,7 +236,9 @@ settlement within seven days, including across years. Alternate references
 are retained as digests only when the same provider ID, end-to-end reference
 or a description other than the merchant name supports the union. A union by
 merchant alone combines sources for display but never supplies a reference.
-Earlier unversioned reference lists are ignored. A key that occurs more than
+Earlier unversioned reference lists are ignored. An entry with conflicting
+sources inherits the read state only from the same entry under an earlier
+account name. A key that occurs more than
 once inherits no state, and each such row still competes for predecessors
 and pending matches. Without a usable reference, only a unique
 merchant match on the same account, currency and amount can link a final
