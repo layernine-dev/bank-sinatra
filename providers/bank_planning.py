@@ -188,7 +188,7 @@ def statement_plan():
         elif reader == 'Volksbank' and interval == 12:
             period = str(closed.year)
             received = has_loan_report(iban, closed.year)
-        if reader in ('Volksbank', 'FYRST') and interval == 1:
+        if reader in ('Volksbank', 'FYRST', 'Trade Republic') and interval == 1:
             # Statements are dated at month end. Only a closed month can be missing.
             period = closed.isoformat()[:7]
             received = any(re.fullmatch(period + r'-\d{2} ' + pattern + r'\.pdf', f) for f in files)
