@@ -45,6 +45,32 @@ def raisin_data():
              for status, _, day, name, text, value in data['rows'] if status == 'BOOKED'])
 
 
+def renewed():
+    """Renew the stored session at the login service. The login page does not do that on its own: it shows
+    its form until somebody types and then leaves it in the middle of the input."""
+    return run("""return await page.evaluate(async()=>{
+      if(location.origin!=='https://www.raisin.com')throw Error('origin')
+      const held=JSON.parse(localStorage.auth_token||'null')
+      if(!held)return false
+      const claims=token=>JSON.parse(atob(token.split('.')[1].replace(/-/g,'+').replace(/_/g,'/')))
+      const {exp,azp}=claims(held.access_token),now=Date.now()/1000
+      if(exp>now+60)return true
+      if(claims(held.refresh_token).exp>now){
+        const r=await fetch('https://auth.weltsparen.de/auth/realms/global/protocol/openid-connect/token',
+          {method:'POST',signal:AbortSignal.timeout(15000),
+            body:new URLSearchParams({grant_type:'refresh_token',client_id:azp,refresh_token:held.refresh_token})})
+        if(r.ok){
+          localStorage.auth_token=JSON.stringify(await r.json())
+          return true
+        }
+        if(![400,401].includes(r.status))throw Error('Login service unavailable')
+      }
+      // Without this the page would hold on to a session that has ended.
+      localStorage.removeItem('auth_token')
+      return false
+    })""")
+
+
 def mtan():
     REPLY.unlink(missing_ok=True)
     prompt('Raisin · Gib den 6-stelligen Code aus der SMS ein.')
@@ -63,6 +89,16 @@ def mtan():
 def raisin(*, session_only=False, scheduled=False):
     origin = 'https://www.raisin.com'
     site.batch_step('openPortal')
+    # Any page of the portal gives access to its session.
+    open_page(origin + '/robots.txt')
+    if renewed():
+        auth('session')
+        session.confirmed_login()
+        site.batch_step('transactions')
+        raisin_data()
+        return
+    if session_only:
+        raise SessionExpired
     open_page(origin + '/de-de/login/')
     site.batch_step('raisinForm')
     otp = ('input#otp-code, #otp-code input, input[autocomplete=one-time-code], '
@@ -76,24 +112,14 @@ def raisin(*, session_only=False, scheduled=False):
       if(visible('{otp}'))return 'sms'
       if([...document.querySelectorAll('form [role=alert],.invalid-feedback')].some(e=>e.offsetWidth&&e.innerText.trim()))return 'rejected'
       if(visible('iframe[src*=captcha]'))return 'captcha'
-      if(visible('#username')&&visible('#password')){{
-        // The page shows its form for a moment while it renews a session it still holds.
-        const held=JSON.parse(localStorage.auth_token||'null')?.refresh_token?.split('.')[1]
-        return held&&JSON.parse(atob(held.replace(/-/g,'+').replace(/_/g,'/'))).exp>Date.now()/1000?'renewing':'form'
-      }}
+      if(visible('#username')&&visible('#password'))return 'form'
       return 'unknown'
     }}"""
     try:
-        try:
-            wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
-        except RuntimeError:
-            if run(f"return await page.evaluate({inspect})") != 'renewing':
-                raise
-        initial = run(f"return await page.evaluate({inspect})").replace('renewing', 'form')
+        wait(f"['dashboard','sms','form'].includes(({inspect})())", 45)
+        initial = run(f"return await page.evaluate({inspect})")
         if initial == 'dashboard':
             auth('session')
-        elif session_only and initial != 'sms':
-            raise SessionExpired
         if initial == 'form':
             auth('login')
             accept_cookies()
@@ -112,7 +138,7 @@ def raisin(*, session_only=False, scheduled=False):
                 wait(f"['dashboard','sms','rejected'].includes(({inspect})())", 90)
             except RuntimeError:
                 state = run(f"return await page.evaluate({inspect})")
-                site.batch_step({'form':'loginUnchanged','renewing':'loginUnchanged','captcha':'captcha','redirect':'redirect'}.get(state,'raisinLogin'))
+                site.batch_step({'form':'loginUnchanged','captcha':'captcha','redirect':'redirect'}.get(state,'raisinLogin'))
                 raise
         state = run(f"return await page.evaluate({inspect})")
         if state == 'rejected':
@@ -121,8 +147,6 @@ def raisin(*, session_only=False, scheduled=False):
             raise RuntimeError('Portal reported a login error')
         if state == 'sms':
             session.require_owner()
-            if session_only:
-                raise SessionExpired
             auth('sms-required')
             site.batch_step('sms')
             code = mtan()
