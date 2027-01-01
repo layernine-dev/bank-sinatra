@@ -514,13 +514,15 @@ def statements(entries, number, holdings, due_only):
             interest_statements(entries, number)
         except Exception as error:
             print(f'Interest statements deferred ({type(error).__name__})', flush=True)
-    closed = date.today().replace(day=1) - timedelta(days=1)
-    reports = [('wealth', f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={closed}',
-                'Vermögensübersicht', site.TR_ACCOUNT),
-               ('cash', cash_statement(closed), 'Kontoauszug', site.TR_CASH)]
-    for step, path, label, name in reports:
+    for step, label, name in [('wealth', 'Vermögensübersicht', site.TR_ACCOUNT), ('cash', 'Kontoauszug', site.TR_CASH)]:
         if due_only is not None and name not in due_only:
             continue
+        # The plan names the closed month. Without one it is the previous month.
+        closed = date.today().replace(day=1) - timedelta(days=1)
+        if due_only is not None:
+            closed = (date.fromisoformat(due_only[name] + '-01') + timedelta(days=31)).replace(day=1) - timedelta(days=1)
+        path = (cash_statement(closed) if step == 'cash' else
+                f'/api/v1/portfolio-analytics/net-worth-statement?statementDate={closed}')
         site.batch_step(step)
         known = filed(closed, label)
         # The portal creates a new file on every request. Keep the one that exists.
