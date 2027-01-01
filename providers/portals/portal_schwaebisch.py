@@ -1,10 +1,11 @@
 import json
 import os
+import re
 from datetime import date, datetime
 import time
 import provider_settings as site
 from amazon import amount
-from portal_session import auth, command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
+from portal_session import PortalMaintenance, auth, command, download, login_marker, open_page, publish, run, select, sign_in, submit, tabs, wait
 from statement_batch import scheduled_delivery, scheduled_targets
 
 
@@ -30,10 +31,32 @@ def hall_data(data):
     publish(site.HALL, amount(total.replace(' ', '')), rows)
 
 
+MONTHS = 'Januar Februar März April Mai Juni Juli August September Oktober November Dezember'.split()
+
+
+def maintenance_end(text):
+    """Last day of an announced login outage, or None. Other dated notices on the page do not count."""
+    days = []
+    for day, month, year in re.findall(
+            r'dieser Service\b[^\n]{0,60}?\bbis (\d{1,2})\. ?(\d{1,2}\.|[A-Zä-ü][a-zä-ü]+ )(\d{4})[^\n]{0,30}?nicht zur Verfügung',
+            text.replace('\xa0', ' ')):
+        name = month.strip(' .')
+        if name.isdigit() or name in MONTHS:
+            days.append(date(int(year), int(name) if name.isdigit() else MONTHS.index(name) + 1, int(day)))
+    return max(days, default=None)
+
+
 def hall(*, documents=True):
     main = open_page(HALL + '/meinkonto/login-mein-konto.html')
     overview = "document.querySelector('.cmp-contract-list__details')"
-    wait(f"({overview})||document.querySelector('button[id^=submit_azure_button]')")
+    try:
+        wait(f"({overview})||document.querySelector('button[id^=submit_azure_button]')")
+    except RuntimeError:
+        # During maintenance the page replaces the login button with a notice.
+        end = maintenance_end(run('return await page.evaluate(()=>document.body.innerText)'))
+        if end and end >= date.today():
+            raise PortalMaintenance(end.isoformat()) from None
+        raise
     if run(f"return await page.evaluate(()=>!!({overview}))"):
         auth('session')
     else:

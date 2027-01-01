@@ -179,6 +179,11 @@ is retried on schedule. After the second one scheduled reads pause, because
 repeated logins can lock the account. The next confirmed sign-in removes the
 file, usually in an owner batch. Never remove it manually.
 
+If Schwäbisch Hall replaces its login button with a maintenance notice, a
+scheduled read logs `read=skipped maintenance-until=DATE` and exits
+successfully without signing in or renewing the balance date. This ends with
+the announced day. A missing login button without a current notice is a failure.
+
 Install `amex.py` and `amex_reader.py` together. Set `AMEX_COMMAND` to run
 `amex.py` without arguments in the confirmed batch. Give the wrapper access to
 `amex_user` and `amex_password` in the private `CARDS` JSON. Use `BOT` to run

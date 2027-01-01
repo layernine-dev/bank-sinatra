@@ -70,6 +70,11 @@ if __name__ == '__main__':
             else:
                 readers[provider]()
             print(f'{provider} read=complete', flush=True)
+        except session.PortalMaintenance as notice:
+            # Nothing was submitted. After the announced date the same page counts as a failure again.
+            print(f'{provider} read=skipped maintenance-until={notice}', flush=True)
+            if not scheduled:
+                raise SystemExit(f'{provider} portal is down for maintenance until {notice}') from None
         except session.BrowserCommandError as error:
             if error.code in ('covered', 'element_replaced', 'not_found'):
                 site.batch_step('browser_' + error.code)
