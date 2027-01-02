@@ -172,8 +172,7 @@ reader waits for it once. A missed approval or a rejected login leaves
 `NAME-documents-paused` beside `STATE` and the owner batch offers the reader.
 The pause of a reader with the same login also holds its documents back. A
 successful owner start resumes the schedule. If the owner confirmed an approval
-but the bank has no new document, the next attempt waits until the following
-day. Technical failures set no pause, except after a portal login was submitted.
+but the bank has no new document, the next attempt waits for a week. Technical failures set no pause, except after a portal login was submitted.
 They fail the command, as does an overdue document of the other readers.
 
 Sutor's server omits its intermediate certificate. A browser that cannot fetch

@@ -26,7 +26,7 @@ AMEX_READY = STATE.with_name('amex-ready')
 READ_TIMEOUT = 480
 CLEANUP_TIMEOUT = 60
 PAUSE_SETTLED = 15 * 60
-ANSWERED = 'answered'  # The owner confirmed today's approval. Do not ask again before tomorrow.
+ANSWERED = 'answered'  # The owner confirmed the approval, but the document may still be missing. Ask again after a week.
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND
 
@@ -597,7 +597,7 @@ def collect_scheduled(state):
         if document_pause(bank):
             continue
         if pause.exists():
-            if date.fromtimestamp(pause.stat().st_mtime) == date.today():
+            if (date.today() - date.fromtimestamp(pause.stat().st_mtime)).days < 7:
                 continue
             pause.unlink()
         folder = PRIVATE
