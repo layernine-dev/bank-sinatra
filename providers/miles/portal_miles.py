@@ -11,7 +11,7 @@ from portal_session import CONSENT, auth, download, open_page, run, wait
 
 
 DATA_AUTH = 'BestSign möglich'
-DOCUMENT_AUTH = 'BestSign möglich'
+DOCUMENT_AUTH = 'BestSign'
 FYRST_DOCUMENT_AUTH = 'BestSign möglich'
 
 

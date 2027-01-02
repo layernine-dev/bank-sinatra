@@ -55,7 +55,7 @@ module here.
 | DKB scheduled transfers | Automatic with `SCHEDULED_DKB_ORDERS`. The bank can ask for app approval at any login. A missed one pauses the reader. | – |
 | FYRST mailbox | – | Automatic with `SCHEDULED_DOCUMENTS`. BestSign is possible. A missed approval pauses the reader. |
 | Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. The read waits for a requested approval. A missed one pauses the reader. | Automatic with `SCHEDULED_DOCUMENTS`, same FinTS login. |
-| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. The read waits for a requested approval. A missed one pauses the reader. | Automatic with `SCHEDULED_DOCUMENTS` in the card portal. BestSign is possible. A missed approval pauses the reader. |
+| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. The read waits for a requested approval. A missed one pauses the reader. | Owner start. The card portal requires BestSign at every login. |
 | Amazon Visa | Automatic with `CARD_LOGIN`, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
 | Amex | Automatic with `CARD_LOGIN` after device registration. A CAPTCHA can pause it. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
 | Sutor | Automatic with the stored login, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |

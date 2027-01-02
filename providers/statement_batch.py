@@ -25,7 +25,7 @@ MIN_PDFS = site.STATEMENT_MIN_PDFS
 AMEX_READY = STATE.with_name('amex-ready')
 READ_TIMEOUT = 480
 CLEANUP_TIMEOUT = 60
-PAUSE_SETTLED = 15 * 60
+PAUSE_SETTLED = 5 * 60  # Longer than a bank lets an approval wait
 ANSWERED = 'answered'  # The owner confirmed the approval, but the document may still be missing. Ask again after a week.
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND

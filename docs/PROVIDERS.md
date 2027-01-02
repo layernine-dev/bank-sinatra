@@ -78,7 +78,7 @@ Account selectors are unset in the distribution.
   reader behind a private wrapper script in `WEEKLY` instead. With `BATCH_VIEWER`
   the viewer offers them without a reminder. Otherwise `remind` sends one.
   Portals in `SCHEDULED_PORTAL_LOGINS` count as paused without a session marker.
-  A pause younger than 15 minutes is ignored, because a running read can set its
+  A pause younger than five minutes is ignored, because a running read can set its
   marker for a moment. For `FINTS_READERS` the batch and the refresh socket
   worker need the writer's `BANK_WRITER_CONFIG` and read access to its `store`.
   The portal collectors need Ardia and their own browser profile, private
@@ -165,7 +165,8 @@ delivers it through `PUBLISH` at once. A failed document leaves the finished
 data read valid and is tried again at the next slot. The owner batch offers
 these documents only while the reader is paused.
 
-The last four readers only collect documents. Run `statement_batch.py
+The last four readers only collect documents. Leave `Miles & More` in the owner
+batch, because its card portal requires BestSign at every login. Run `statement_batch.py
 scheduled-documents` after the other reads of each slot. It signs in only for a
 missing document and uses the batch lock. A bank may request an approval. The
 reader waits for it once. A missed approval or a rejected login leaves
