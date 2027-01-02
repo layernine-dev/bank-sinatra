@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from functools import partial
@@ -344,6 +344,29 @@ def preflight(card, *, scheduled):
 def require_batch():
     if os.environ.get('BANK_OWNER_STARTED') != '1':
         raise SystemExit('FinTS batch requires a fresh owner request')
+
+
+def document_pause(reader):
+    """Return the pause marker of an opted-in scheduled document read. Anything else needs the owner batch."""
+    if sys.argv[1:] == ['--scheduled'] and reader in site.SCHEDULED_DOCUMENTS:
+        return site.documents_pause(reader)
+    if sys.argv[1:]:
+        raise SystemExit(f'{reader} documents are not scheduled')
+    require_batch()
+    return None
+
+
+@contextmanager
+def pause_rejected_login(pause):
+    """Never repeat a rejected login unattended. python-fints hides its codes from callbacks during initialization."""
+    from fints.exceptions import FinTSClientPINError, FinTSClientTemporaryAuthError
+
+    try:
+        yield
+    except (FinTSClientPINError, FinTSClientTemporaryAuthError):
+        if pause:
+            pause.touch(mode=0o600)
+        raise
 
 
 def wait_for_app(client, response, allow_tan=True, *, scheduled=False):

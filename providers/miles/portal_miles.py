@@ -3,6 +3,7 @@ import json
 import os
 import re
 import subprocess
+import time
 from pathlib import Path
 import provider_settings as site
 import bank_transactions as bank
@@ -10,8 +11,8 @@ from portal_session import CONSENT, auth, download, open_page, run, wait
 
 
 DATA_AUTH = 'BestSign möglich'
-DOCUMENT_AUTH = 'BestSign'
-FYRST_DOCUMENT_AUTH = 'BestSign'
+DOCUMENT_AUTH = 'BestSign möglich'
+FYRST_DOCUMENT_AUTH = 'BestSign möglich'
 
 
 def miles_statements():
@@ -94,16 +95,19 @@ def fyrst_statements():
     run("""await page.evaluate(()=>document.querySelector('button[aria-label="Schließen"]').click());return true""")
 
 
-def fyrst():
-    mailbox('https://my.fyrst.de', site.FYRST_LOGIN, 'user', 'password', fyrst_statements)
+def fyrst(*, scheduled=False):
+    mailbox('https://my.fyrst.de', site.FYRST_LOGIN, 'user', 'password', fyrst_statements,
+            site.documents_pause('FYRST') if scheduled else None)
 
 
-def miles():
+def miles(*, scheduled=False):
     mailbox('https://banking.miles-and-more-kreditkarte.com', site.MILES_LOGIN,
-            'FINTS_USER_ID', 'FINTS_PIN', miles_statements)
+            'FINTS_USER_ID', 'FINTS_PIN', miles_statements,
+            site.documents_pause('Miles & More') if scheduled else None)
 
 
-def mailbox(origin, login, username, password, collect):
+def mailbox(origin, login, username, password, collect, pause=None):
+    """A scheduled read passes its pause marker. It stays if the portal does not confirm the login."""
     open_page(origin + '/')
     overview = "document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]')?.offsetWidth"
 
@@ -120,24 +124,48 @@ def mailbox(origin, login, username, password, collect):
           return document.elementFromPoint(box.x+box.width/2,box.y+box.height/2)===input
         }})()''')
         value = json.loads(login.read_text())[key]
+        if pause:
+            # The portal may send the request as soon as it knows the ID.
+            pause.touch(mode=0o600)
         run(f"""if(await page.evaluate(()=>location.origin)!=={json.dumps(origin)})throw Error('origin')
           await page.fill('input[name={field}]',{json.dumps(value)})
           await page.press('Enter')
           return true""")
+
+    asked = False
+
+    def confirm(condition):
+        nonlocal asked
+        site.batch_step('bestSign')
+        deadline = time.monotonic() + 210
+        while time.monotonic() < deadline:
+            try:
+                state = run(f"return await page.evaluate(()=>({condition})?'ready':"
+                            "/BestSign/i.test(document.body.innerText)?'approval':'')")
+                if state == 'ready':
+                    return
+                if state and not asked:
+                    asked = True
+                    auth('approval-required')
+            except RuntimeError:
+                pass  # The page is navigating.
+            time.sleep(1)
+        raise RuntimeError('Portal login was not confirmed')
 
     wait(f"document.querySelector('input[name=oneid]')||{overview}")
     if run("return await page.evaluate(()=>!!document.querySelector('input[name=oneid]'))"):
         auth('login')
         enter('oneid', username)
         # The portal may ask for the password or send the BestSign request right after the ID.
-        site.batch_step('bestSign')
-        wait(f"document.querySelector('input[name=password]')||{overview}", 210)
+        confirm(f"document.querySelector('input[name=password]')||{overview}")
         if run("return await page.evaluate(()=>!!document.querySelector('input[name=password]'))"):
             enter('password', password)
-            site.batch_step('bestSign')
+        confirm(overview)
+        auth('login-confirmed')
+        if pause and not asked:
+            pause.unlink(missing_ok=True)
     else:
         auth('session')
-    wait(overview, 210)
     site.batch_step('documents')
     run("await page.evaluate(()=>document.querySelector('[data-test=metaNavBarMenuMessagesMetaItem]').click());return true")
     collect()

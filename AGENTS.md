@@ -24,9 +24,10 @@ approvals. Scheduled reads may request an approval and wait for the owner
 when explicitly enabled in private settings. For scheduled portal logins
 use `SCHEDULED_PORTAL_LOGINS` with `tr` or `raisin`. Each login asks for
 approval at most once. Pause an unconfirmed login until an owner read and
-report the pause. Keep interactive document collection owner-started.
-`SCHEDULED_DOCUMENTS` allows documents only for readers that need no approval
-beyond their scheduled login. Accept all cookies in consent banners. Prefer a
+report the pause. `SCHEDULED_DOCUMENTS` also fetches missing documents on
+schedule. Use it for every reader whose bank does not demand an approval at each
+login. Ask the owner only after a missed approval or a rejected login. Keep
+other document collection owner-started. Accept all cookies in consent banners. Prefer a
 portal's own data service to clicks and page text. FinTS uses the private settings
 `SCHEDULED_ACCOUNT_HKTAN` and `SCHEDULED_CARD_HKTAN`, waits for a requested
 approval and pauses if it is missed.

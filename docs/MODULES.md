@@ -51,11 +51,11 @@ module here.
 | Module | Balances and bookings | Statements |
 | --- | --- | --- |
 | DKB, FYRST, PayPal, Trade Republic cash | Automatic through Enable Banking until the consent expires. | See the rows below. PayPal supplies none. |
-| DKB mailbox | – | Owner start with app approval. |
-| DKB scheduled transfers | Owner start in the weekly batch. The bank can ask for app approval at any login. Optionally scheduled with `SCHEDULED_DKB_ORDERS`. | – |
-| FYRST mailbox | – | Owner start with BestSign. |
-| Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. The read waits for a requested approval. A missed one pauses the reader. | Owner start with the same FinTS login. |
-| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. The read waits for a requested approval. A missed one pauses the reader. | Owner start with BestSign in the card portal. |
+| DKB mailbox | – | Automatic with `SCHEDULED_DOCUMENTS`. An app approval is possible. A missed one pauses the reader. |
+| DKB scheduled transfers | Automatic with `SCHEDULED_DKB_ORDERS`. The bank can ask for app approval at any login. A missed one pauses the reader. | – |
+| FYRST mailbox | – | Automatic with `SCHEDULED_DOCUMENTS`. BestSign is possible. A missed approval pauses the reader. |
+| Volksbank | Automatic with `RECENT_CAMT` and `SCHEDULED_ACCOUNT_HKTAN`. The bank usually waives the approval. The read waits for a requested approval. A missed one pauses the reader. | Automatic with `SCHEDULED_DOCUMENTS`, same FinTS login. |
+| Miles & More | Automatic with `SCHEDULED_CARD_HKTAN`. The bank usually waives BestSign. The read waits for a requested approval. A missed one pauses the reader. | Automatic with `SCHEDULED_DOCUMENTS` in the card portal. BestSign is possible. A missed approval pauses the reader. |
 | Amazon Visa | Automatic with `CARD_LOGIN`, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |
 | Amex | Automatic with `CARD_LOGIN` after device registration. A CAPTCHA can pause it. | Automatic with `SCHEDULED_DOCUMENTS`, same login. |
 | Sutor | Automatic with the stored login, no approval. | Automatic with `SCHEDULED_DOCUMENTS`, no approval. |

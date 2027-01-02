@@ -43,11 +43,12 @@ def main():
         if not doc:
             return None
         result = {k: doc[k] for k in ('reader', 'period', 'received', 'overdue', 'not_expected')}
-        if not paused and automatic_document(doc):
+        waits = paused or doc['reader'] in paused_readers
+        if not waits and automatic_document(doc):
             result['automatic'] = not doc['received'] and not doc['not_expected']
         elif site.BUNDLE_WEEKLY and deadline and not doc['received'] and not doc['not_expected']:
             # Missing documents wait for the same owner start as the weekly readers.
-            result['due_at'] = (now if doc['reader'] in pending else deadline).isoformat()
+            result['due_at'] = (now if waits or doc['reader'] in pending else deadline).isoformat()
         return result
 
     def plan(name, module, *, bank=None, reader=None, weekly=None, paused=False):

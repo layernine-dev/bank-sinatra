@@ -26,6 +26,7 @@ AMEX_READY = STATE.with_name('amex-ready')
 READ_TIMEOUT = 480
 CLEANUP_TIMEOUT = 60
 PAUSE_SETTLED = 15 * 60
+ANSWERED = 'answered'  # The owner confirmed today's approval. Do not ask again before tomorrow.
 if site.AMEX_COMMAND and AMEX_READY.exists():
     COMMANDS['Amex'] = site.AMEX_COMMAND
 
@@ -39,8 +40,26 @@ def save(state):
     os.replace(f.name, STATE)
 
 
+def document_pause(bank):
+    """The marker that holds back scheduled documents: its own or that of the reader sharing the login."""
+    sibling = {'Volksbank': site.ACCOUNT_READER, 'Miles & More': site.CARD_READER,
+               'DKB': next((name for name, command in COMMANDS.items()
+                            if 'dkb_orders.py' in [Path(part).name for part in command]), None)}.get(bank)
+    for marker in (site.documents_pause(bank), pause_marker(sibling) if sibling in COMMANDS else None):
+        try:
+            if marker and marker.read_text() != ANSWERED:
+                return marker
+        except FileNotFoundError:
+            pass
+    return None
+
+
 def pause_marker(bank):
     command = [Path(part).name for part in COMMANDS[bank]]
+    if bank in site.DOCUMENT_READERS:
+        # Without a missing document there is nothing to ask the owner for.
+        marker = document_pause(bank) if bank in site.SCHEDULED_DOCUMENTS else None
+        return marker if marker and scheduled_targets(bank) else None
     if 'dkb_orders.py' in command:
         return STATE.with_name('dkb-orders-paused')
     if bank in site.FINTS_READERS:
@@ -95,8 +114,18 @@ def paused_readers(minimum_age=0):
 
 
 def automatic_document(item):
-    """Scheduled reads fetch it. After a week without success the owner batch offers it as well."""
-    return item['reader'] in site.SCHEDULED_DOCUMENTS and not item['overdue']
+    """Scheduled reads fetch it. The owner batch offers it only while its reader is paused."""
+    return item['reader'] in site.SCHEDULED_DOCUMENTS
+
+
+def outstanding(plan, bank):
+    return {name: item for name, item in plan.items()
+            if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
+
+
+def target_env(missing):
+    return dict(BANK_STATEMENT_IBANS=','.join(item['iban'] for item in missing.values() if item['iban']),
+                BANK_STATEMENT_TARGETS=json.dumps({name: item['period'] for name, item in missing.items()}))
 
 
 def missing_documents():
@@ -109,8 +138,7 @@ def scheduled_targets(bank):
     if bank not in site.SCHEDULED_DOCUMENTS or not site.STATEMENT_PLAN:
         return {}
     try:
-        return {name: item['period'] for name, item in site.STATEMENT_PLAN().items()
-                if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
+        return {name: item['period'] for name, item in outstanding(site.STATEMENT_PLAN(), bank).items()}
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         print(f'{bank} statement plan unavailable ({type(error).__name__})', file=sys.stderr)
         return {}
@@ -452,10 +480,8 @@ def collect(state):
             env = dict(os.environ, DEST_FOLDER=str(folder), DEST_YEAR='false', BANK_OWNER_STARTED='1',
                        BANK_BATCH_SLOT=site.batch_slot(bank))
             if site.STATEMENT_PLAN:
-                missing = {name: item for name, item in plan.items()
-                           if item['reader'] == bank and not item['received'] and not item.get('not_expected')}
-                env['BANK_STATEMENT_IBANS'] = ','.join(item['iban'] for item in missing.values() if item['iban'])
-                env['BANK_STATEMENT_TARGETS'] = json.dumps({k: v['period'] for k, v in missing.items()})
+                missing = outstanding(plan, bank)
+                env.update(target_env(missing))
                 # A successful mailbox check may have no statement yet. The next batch
                 # rechecks the actual archive, independently of this run's PDF count.
                 minimum = 0
@@ -463,6 +489,8 @@ def collect(state):
                 automatic = bool(site.STATEMENT_PLAN and bank in site.WEEKLY and not missing)
                 read(COMMANDS[bank], env, folder)
                 automatic = False
+                if bank in site.DOCUMENT_READERS and site.documents_pause(bank).exists():
+                    site.documents_pause(bank).write_text(ANSWERED)
             files = [] if reader else [p for p, info in staged(folder).items() if before.get(p) != info]
             with guard:
                 if len(files) < minimum:
@@ -546,6 +574,65 @@ def collect(state):
     state['status'] = ('failed' if errors or set(selected) & set(state['pending']) else
                        resume if state['pending'] else 'done')
     save(state)
+    if errors:
+        raise SystemExit('\n'.join(errors))
+
+
+def collect_scheduled(state):
+    """Fetch missing documents at the regular slots. The caller holds the batch lock.
+
+    Only a missed approval or a rejected login waits for the owner. Technical failures are retried."""
+    if REQUEST.exists() or not site.STATEMENT_PLAN:
+        return
+    plan = site.STATEMENT_PLAN()
+    errors = []
+    for bank in COMMANDS:
+        if bank not in site.DOCUMENT_READERS or bank not in site.SCHEDULED_DOCUMENTS:
+            continue
+        pause = site.documents_pause(bank)
+        missing = outstanding(plan, bank)
+        if not missing:
+            pause.unlink(missing_ok=True)
+            continue
+        if document_pause(bank):
+            continue
+        if pause.exists():
+            if date.fromtimestamp(pause.stat().st_mtime) == date.today():
+                continue
+            pause.unlink()
+        folder = PRIVATE
+        if own_folder(bank):
+            folder = PRIVATE / site.batch_slot(bank)
+            folder.mkdir(mode=0o700, exist_ok=True)
+        env = dict(os.environ, DEST_FOLDER=str(folder), DEST_YEAR='false', **target_env(missing))
+        try:
+            read(COMMANDS[bank] + ['--scheduled'], env, folder)
+            if pause.exists():
+                pause.write_text(ANSWERED)
+            print(f'{bank} scheduled documents: checked', flush=True)
+        except (OSError, subprocess.SubprocessError) as error:
+            if pause.exists():
+                print(f'{bank} scheduled documents: paused until an owner start', flush=True)
+            else:
+                errors.append(f'{bank}: {type(error).__name__}')
+    # An unfinished owner batch still accounts for its own files.
+    claimed = state.get('delivery', {})
+    receipts = []
+    for path in staged():
+        if delivery_key(path) not in claimed:
+            try:
+                receipts.append(hand_over(path))
+                path.unlink()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                errors.append(f'Delivery failed ({type(error).__name__})')
+    print(f'Scheduled documents: {receipts.count(b"delivered")} delivered', flush=True)
+    if site.SYNC and b'delivered' in receipts:
+        subprocess.run(site.SYNC, check=True)
+    # The other readers keep a failed document out of their result. Report it here instead of asking the owner.
+    paused = paused_readers()
+    late = {item['reader'] for item in plan.values()
+            if item['overdue'] and automatic_document(item) and item['reader'] not in site.DOCUMENT_READERS}
+    errors += [f'{bank}: document overdue' for bank in sorted(late - paused)]
     if errors:
         raise SystemExit('\n'.join(errors))
 
@@ -699,6 +786,8 @@ def main():
             state = json.loads(STATE.read_text()) if STATE.exists() else {}
             if sys.argv[1] == 'collect':
                 collect(state)
+            elif sys.argv[1] == 'scheduled-documents':
+                collect_scheduled(state)
             elif sys.argv[1] in ('remind', 'prepare'):
                 remind(state, sys.argv[1] == 'prepare')
 

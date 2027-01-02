@@ -1,4 +1,4 @@
-"""Owner-started DKB PDF mailbox. Never schedule this reader."""
+"""DKB PDF mailbox for the owner batch or, with SCHEDULED_DOCUMENTS, for missing statements on schedule."""
 import base64
 import fcntl
 import hashlib
@@ -16,7 +16,7 @@ from fints.segments.base import FinTS3Segment
 
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
 from fints_backup import atomic_write, read_state
-from fints_sync import private_worker, require_batch, wait_for_app
+from fints_sync import document_pause, pause_rejected_login, private_worker, wait_for_app
 import provider_settings as site
 
 
@@ -48,9 +48,14 @@ class HKQTG1(FinTS3Segment):
 
 
 class Mailbox(FinTS3PinTanClient):
+    pause = None  # Marker of a scheduled read
+
     def resolve(self, result):
         if isinstance(result, NeedTANResponse):
-            result = wait_for_app(self, result)
+            if self.pause:
+                # Set before the wait, so that a missed approval is never requested again unattended.
+                self.pause.touch(mode=0o600)
+            result = wait_for_app(self, result, scheduled=bool(self.pause))
         site.batch_step('documents')
         return result
 
@@ -183,7 +188,7 @@ def recover(folder, records):
 
 
 def collect():
-    require_batch()
+    pause = document_pause('DKB')
     folder = Path(os.environ['DEST_FOLDER']).resolve(strict=True)
     if folder != Path.cwd() or os.environ.get('DEST_YEAR') != 'false':
         raise ValueError('Expected the persistent batch directory')
@@ -201,6 +206,7 @@ def collect():
         state = folder / '.dkb-client-state'
         client = Mailbox('12030000', values['DKB_USER'], values['DKB_PASSWORD'], 'https://fints.dkb.de/fints',
                          product_id=values['FINTS_PRODUCT_ID'], from_data=read_state(state))
+        client.pause = pause
         selected_method = client.get_current_tan_mechanism()
         if not selected_method:
             client.fetch_tan_mechanisms()
@@ -218,7 +224,7 @@ def collect():
                 client.set_tan_medium(medium)
             else:
                 client.selected_tan_medium = ''
-        with client:
+        with pause_rejected_login(pause), client:
             client.resolve(client.init_tan_response)
             accounts = client.resolve(client.get_sepa_accounts())
             for iban in selected:
@@ -231,6 +237,4 @@ def collect():
 
 if __name__ == '__main__':
     os.umask(0o077)
-    if sys.argv[1:]:
-        raise SystemExit('DKB statements take no arguments')
     private_worker(collect)

@@ -152,18 +152,29 @@ policy stops unattended sign-in. Technical failures exit unsuccessfully for
 monitoring and leave the data timer eligible to retry. If submission may have
 succeeded, the `-login-pending` marker restricts retries to session probes.
 A confirmed dashboard clears it. An unresolved probe fails for monitoring
-without resubmitting credentials. Interactive documents remain owner-started.
+without resubmitting credentials.
 No timer supplies an approval on the owner's behalf.
 
 ### Scheduled documents
 
 The private `SCHEDULED_DOCUMENTS` tuple lets scheduled reads also fetch missing
 statements where the same unattended login suffices. It supports `Amazon Visa`,
-`Amex`, `Sutor`, `Schwäbisch Hall` and `Trade Republic` and needs `STATEMENT_PLAN`. The default is
-empty. A read opens the document area only while a statement is missing and
+`Amex`, `Sutor`, `Schwäbisch Hall`, `Trade Republic`, `Volksbank`, `DKB`, `FYRST`
+and `Miles & More` and needs `STATEMENT_PLAN`. The default is empty. A read opens the document area only while a statement is missing and
 delivers it through `PUBLISH` at once. A failed document leaves the finished
 data read valid and is tried again at the next slot. The owner batch offers
-these documents only when the reader is paused or the statement is overdue.
+these documents only while the reader is paused.
+
+The last four readers only collect documents. Run `statement_batch.py
+scheduled-documents` after the other reads of each slot. It signs in only for a
+missing document and uses the batch lock. A bank may request an approval. The
+reader waits for it once. A missed approval or a rejected login leaves
+`NAME-documents-paused` beside `STATE` and the owner batch offers the reader.
+The pause of a reader with the same login also holds its documents back. A
+successful owner start resumes the schedule. If the owner confirmed an approval
+but the bank has no new document, the next attempt waits until the following
+day. Technical failures set no pause, except after a portal login was submitted.
+They fail the command, as does an overdue document of the other readers.
 
 Sutor's server omits its intermediate certificate. A browser that cannot fetch
 it shows a certificate error instead of the login. Give Chromium the issuing

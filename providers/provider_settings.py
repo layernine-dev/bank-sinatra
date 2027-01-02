@@ -93,6 +93,14 @@ def public_url():
     return PUBLIC_URL() if callable(PUBLIC_URL) else PUBLIC_URL
 
 
+# These readers only collect documents. Their pause is independent of the balance reads.
+DOCUMENT_READERS = {'Volksbank': 'volksbank', 'DKB': 'dkb', 'FYRST': 'fyrst', 'Miles & More': 'miles'}
+
+
+def documents_pause(reader):
+    return STATE.with_name(DOCUMENT_READERS[reader] + '-documents-paused')
+
+
 def batch_slot(bank):
     import hashlib
     return hashlib.sha256(bank.encode()).hexdigest()[:12]
