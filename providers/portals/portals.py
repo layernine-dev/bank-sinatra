@@ -29,7 +29,10 @@ if __name__ == '__main__':
     reusable = {'advanzia', 'raisin', 'tr'}
     session_only = len(sys.argv) == 3 and sys.argv[1] in reusable and sys.argv[2] == '--session-only'
     refresh = len(sys.argv) == 3 and sys.argv[1] in reusable and sys.argv[2] == '--scheduled'
-    scheduled = scheduled or session_only or refresh
+    mailbox = {'fyrst': 'FYRST', 'miles': 'Miles & More'}.get(sys.argv[1]) if sys.argv[2:] == ['--scheduled'] else None
+    if mailbox and mailbox not in site.SCHEDULED_DOCUMENTS:
+        raise SystemExit(f'{mailbox} documents are not scheduled')
+    scheduled = scheduled or session_only or refresh or bool(mailbox)
     if not scheduled and (len(sys.argv) != 2 or sys.argv[1] not in readers):
         raise SystemExit('Expected one supported portal')
     if not scheduled and os.environ.get('BANK_OWNER_STARTED') != '1':
@@ -65,6 +68,8 @@ if __name__ == '__main__':
                         session.require_owner()
                     session.auth('login-required')
                     sys.exit(0)
+            elif mailbox:
+                readers[provider](scheduled=True)
             elif scheduled:
                 readers[provider](documents=False)
             else:

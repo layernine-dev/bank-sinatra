@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
 from dotenv import dotenv_values
 from fints.client import NeedTANResponse
-from fints.exceptions import FinTSClientPINError, FinTSSCARequiredError
+from fints.exceptions import FinTSClientPINError
 from fints.fields import DataElementField, DataElementGroupField
 from fints.formals import KTI1
 from fints.segments.base import FinTS3Segment
@@ -127,7 +127,8 @@ def collect():
             with client:
                 client.resolve(client.init_tan_response)
                 orders = client.inventory(account['number'])
-        except (FinTSClientPINError, FinTSSCARequiredError):
+        except FinTSClientPINError:
+            # A refusal without an approval request is retried at the next slot.
             pause.touch(mode=0o600)
             raise
         snapshot = dict(account_key=bank.banking_ledger.account_key(account),

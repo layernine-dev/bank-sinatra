@@ -1,4 +1,4 @@
-"""List and retrieve Volksbank statements during an owner-started FinTS batch."""
+"""List and retrieve Volksbank statements over FinTS in the owner batch or on schedule."""
 import os
 from pathlib import Path
 import sys
@@ -9,11 +9,6 @@ DOCUMENT_AUTH = None
 
 
 def main():
-    if sys.argv[1:]:
-        raise SystemExit('Volksbank statements take no arguments')
-    if os.environ.get('BANK_OWNER_STARTED') != '1':
-        raise SystemExit('Volksbank statements require an owner-started batch')
-
     from fints.formals import StatementFormat
 
     sys.path.insert(0, os.environ.get('BANK_LIB', str(Path(__file__).absolute().parent)))
@@ -21,17 +16,22 @@ def main():
     import provider_settings as site
     import fints_sync as job
 
+    pause = job.document_pause('Volksbank')
     os.environ.update(job.login(), FINTS_STATE_FILE=str(job.bank_transactions.STORE / '.fints-client-state'))
     client = core.build_client()
-    core.bootstrap_client(client)
+    with job.pause_rejected_login(pause):
+        core.bootstrap_client(client)
 
     def resolve(result):
         if isinstance(result, core.NeedTANResponse):
-            result = job.wait_for_app(client, result)
+            if pause:
+                # Set before the wait, so that a missed approval is never requested again unattended.
+                pause.touch(mode=0o600)
+            result = job.wait_for_app(client, result, scheduled=bool(pause))
             site.batch_step('documents')
         return result
 
-    with client:
+    with job.pause_rejected_login(pause), client:
         resolve(client.init_tan_response)
         site.batch_step('documents')
         selected = os.getenv('BANK_STATEMENT_IBANS')

@@ -113,8 +113,8 @@ challenge during setup, browsing or reconciliation. Configure scheduled
 portal logins only with explicit owner consent to possible app or SMS requests.
 Use `--scheduled` with the private `SCHEDULED_PORTAL_LOGINS` allowlist for
 remembered-device PIN entry (`tr`) or saved credentials (`raisin`).
-Offer `SCHEDULED_DOCUMENTS` for readers whose unattended login also reaches
-the statements. Follow the [automation table](../../docs/MODULES.md#automation-and-approvals).
+Offer `SCHEDULED_DOCUMENTS` for every reader whose bank does not demand an
+approval at each login. Follow the [automation table](../../docs/MODULES.md#automation-and-approvals).
 Require an explicit owner start for interactive collection. Never automate a
 payment or retry a rejected approval.
 
